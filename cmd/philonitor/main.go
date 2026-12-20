@@ -69,7 +69,7 @@ commands:
   scan         scan files, directories or running processes (hash/intel, YARA, package integrity)
   quarantine   list | restore ID [-to PATH] | delete ID | add PATH
   block        list | add (-path P | -sha256 H) [-reason R] | remove PATH|SHA256
-  exclude      list | add [matchers] | remove ID|INDEX | test [matchers]  (allowlist false positives)
+  exclude      list | add [matchers] | remove ID|INDEX | test [matchers] | suggest | bundle  (allowlist false positives)
   intel        update | stats | lookup VALUE
   clamav       update | stats  (download and inspect ClamAV signature databases)
   mitre        ATT&CK coverage report (-gaps) or Navigator layer (-layer FILE)

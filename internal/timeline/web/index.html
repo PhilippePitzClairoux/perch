@@ -215,6 +215,11 @@
       <p class="hint">Rules that keep firing for one program — likely noise. Review before adding. Tamper and malware signals are never suggested.</p>
       <label class="chk">min repeats <input id="sMin" type="number" min="1" value="10" style="width:4em"></label>
       <div id="suggestions" class="suggestions"></div>
+
+      <h3 class="excl-h">Consolidate <span id="bCount" class="muted"></span></h3>
+      <p class="hint">Several path exclusions share a directory — bundle them into one prefix. Never widens into a shared directory (<code>/</code>, <code>/home/you</code>, <code>…/.local/share</code>).</p>
+      <label class="chk">min sharing <input id="bMin" type="number" min="2" value="3" style="width:4em"></label>
+      <div id="bundles" class="suggestions"></div>
     </aside>
   </div>
 </section>

@@ -56,6 +56,8 @@ func NewServer(store *Store, addr string, opt Options) *Server {
 	mux.HandleFunc("/api/connections", s.handleConnections)
 	mux.HandleFunc("/api/exclusions", s.handleExclusions)
 	mux.HandleFunc("/api/exclusions/delete", s.handleExclusionDelete)
+	mux.HandleFunc("/api/exclusions/bundles", s.handleBundles)
+	mux.HandleFunc("/api/exclusions/bundle", s.handleBundleApply)
 	mux.HandleFunc("/api/suggestions", s.handleSuggestions)
 	mux.HandleFunc("/api/hosts", s.handleHosts)
 	mux.HandleFunc("/api/series", s.handleSeries)
@@ -287,6 +289,89 @@ func (s *Server) handleExclusionDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]any{"total": len(kept), "exclusions": kept, "removed": removed})
+}
+
+// handleBundles proposes consolidating path exclusions that share a safe common
+// directory into one prefix exclusion (GET). min defaults to 3.
+func (s *Server) handleBundles(w http.ResponseWriter, r *http.Request) {
+	if s.opt.ExclusionsPath == "" {
+		writeJSON(w, map[string]any{"total": 0, "bundles": []any{}})
+		return
+	}
+	min := 3
+	if v := r.URL.Query().Get("min"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 2 {
+			min = n
+		}
+	}
+	set, err := exclude.Load(s.opt.ExclusionsPath)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	bundles := suggest.BundleExclusions(set.List(), min)
+	if bundles == nil {
+		bundles = []suggest.Bundle{}
+	}
+	writeJSON(w, map[string]any{"total": len(bundles), "bundles": bundles, "min": min})
+}
+
+// handleBundleApply replaces the exclusions of one bundle (identified by its
+// prefix) with the single merged prefix exclusion (POST {"prefix": "..."}). The
+// server recomputes bundles from the live file so a stale client index can
+// never delete the wrong entry.
+func (s *Server) handleBundleApply(w http.ResponseWriter, r *http.Request) {
+	if s.opt.ExclusionsPath == "" {
+		http.Error(w, "exclusion management disabled", http.StatusServiceUnavailable)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Prefix string `json:"prefix"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	set, err := exclude.Load(s.opt.ExclusionsPath)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	items := set.List()
+	var match *suggest.Bundle
+	for _, b := range suggest.BundleExclusions(items, 2) {
+		if b.Prefix == req.Prefix {
+			bb := b
+			match = &bb
+			break
+		}
+	}
+	if match == nil {
+		http.Error(w, "no such bundle (it may have changed)", http.StatusNotFound)
+		return
+	}
+	drop := map[int]bool{}
+	for _, i := range match.Indexes {
+		drop[i] = true
+	}
+	kept := make([]exclude.Exclusion, 0, len(items))
+	for i, e := range items {
+		if !drop[i] {
+			kept = append(kept, e)
+		}
+	}
+	merged := match.Exclusion()
+	merged.Added = time.Now()
+	kept = append(kept, merged)
+	if err := exclude.Save(s.opt.ExclusionsPath, kept); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]any{"total": len(kept), "exclusions": kept, "replaced": len(drop), "prefix": match.Prefix})
 }
 
 // handleSuggestions mines the timeline for recurring benign alerts and returns

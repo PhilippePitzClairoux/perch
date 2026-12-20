@@ -239,6 +239,81 @@ func TestExclusionAPI(t *testing.T) {
 	resp.Body.Close()
 }
 
+func TestBundleAPI(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "exclusions.yml")
+	s, _ := New(Config{Max: 10})
+	srv := NewServer(s, "127.0.0.1:0", Options{ExclusionsPath: path})
+	ts := httptest.NewServer(srv.srv.Handler)
+	defer ts.Close()
+
+	post := func(p, body string) *http.Response {
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+p, strings.NewReader(body))
+		req.Header.Set("X-Philonitor", "1")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	// Three Steam exclusions that share an app directory.
+	for _, p := range []string{
+		"/home/x/.local/share/Steam/steamapps/common/A/run",
+		"/home/x/.local/share/Steam/steamapps/common/B/run",
+		"/home/x/.local/share/Steam/steamapps/common/C/run",
+	} {
+		resp := post("/api/exclusions", `{"exe":["`+p+`"],"reason":"game"}`)
+		if resp.StatusCode != 200 {
+			t.Fatalf("add status %d", resp.StatusCode)
+		}
+		resp.Body.Close()
+	}
+
+	// They surface as one bundle.
+	resp, _ := http.Get(ts.URL + "/api/exclusions/bundles?min=3")
+	var bl struct {
+		Bundles []struct {
+			Prefix  string `json:"prefix"`
+			Pattern string `json:"pattern"`
+			Count   int    `json:"count"`
+		} `json:"bundles"`
+	}
+	json.NewDecoder(resp.Body).Decode(&bl)
+	resp.Body.Close()
+	if len(bl.Bundles) != 1 || bl.Bundles[0].Count != 3 ||
+		bl.Bundles[0].Prefix != "/home/x/.local/share/Steam/steamapps/common" {
+		t.Fatalf("bundles: %+v", bl.Bundles)
+	}
+
+	// Applying it replaces the three with one prefix exclusion.
+	resp = post("/api/exclusions/bundle", `{"prefix":"/home/x/.local/share/Steam/steamapps/common"}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("apply status %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	resp, _ = http.Get(ts.URL + "/api/exclusions")
+	var list struct {
+		Total      int `json:"total"`
+		Exclusions []struct {
+			Exe []string `json:"exe"`
+		} `json:"exclusions"`
+	}
+	json.NewDecoder(resp.Body).Decode(&list)
+	resp.Body.Close()
+	if list.Total != 1 || len(list.Exclusions[0].Exe) != 1 ||
+		list.Exclusions[0].Exe[0] != "/home/x/.local/share/Steam/steamapps/common/*" {
+		t.Fatalf("after bundle: %+v", list)
+	}
+
+	// A prefix that no longer corresponds to a bundle is a 404.
+	resp = post("/api/exclusions/bundle", `{"prefix":"/nope"}`)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("stale bundle apply should 404, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+}
+
 func TestExcludedAlertRecorded(t *testing.T) {
 	s, _ := New(Config{Max: 10})
 	s.AppendAlert(detect.Alert{

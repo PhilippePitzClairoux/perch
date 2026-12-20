@@ -514,6 +514,35 @@ async function loadSuggestions() {
     card.appendChild(add);
     box.appendChild(card);
   }
+  loadBundles();
+}
+
+async function loadBundles() {
+  const min = parseInt($("bMin").value, 10) || 3;
+  let d;
+  try { d = await (await fetch("/api/exclusions/bundles?min=" + min)).json(); }
+  catch { return; }
+  const list = d.bundles || [];
+  $("bCount").textContent = list.length ? "(" + list.length + ")" : "(none)";
+  const box = $("bundles"); box.textContent = "";
+  if (!list.length) { box.appendChild(el("p", "muted", "No path exclusions to consolidate.")); return; }
+  for (const b of list) {
+    const card = el("div", "sugg");
+    card.appendChild(el("div", "sugg-prog", b.pattern));
+    if (b.rules && b.rules.length) card.appendChild(el("div", "sugg-rule", b.rules.join(", ")));
+    const n = el("div", "sugg-count", "replaces " + b.count);
+    n.title = (b.members || []).join("\n");
+    card.appendChild(n);
+    const apply = el("button", "mini", "bundle");
+    apply.addEventListener("click", async () => {
+      apply.disabled = true;
+      const [ok, msg] = await post("/api/exclusions/bundle", { prefix: b.prefix });
+      if (ok) { xMsg("consolidated " + b.count + " exclusions into " + b.pattern, true); loadExclusions(); }
+      else { xMsg(msg, false); apply.disabled = false; }
+    });
+    card.appendChild(apply);
+    box.appendChild(card);
+  }
 }
 
 // --------------------------------------------------------------- plumbing
@@ -568,5 +597,6 @@ $("exclForm").addEventListener("submit", async (ev) => {
   else xMsg(msg, false);
 });
 $("sMin").addEventListener("change", loadSuggestions);
+$("bMin").addEventListener("change", loadBundles);
 
 refresh();

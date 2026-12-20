@@ -380,9 +380,10 @@ func runExclude(args []string) error {
 	uidF := fs.String("uid", "", "uid(s), comma separated")
 	tlFile := fs.String("timeline", "", "timeline NDJSON to analyse for suggestions (default <state-dir>/timeline.ndjson)")
 	minN := fs.Int("min", 25, "with suggest: minimum repeat count to propose an exclusion")
-	apply := fs.Bool("apply", false, "with suggest: append the proposed exclusions to the file")
+	groupMin := fs.Int("group-min", 3, "with bundle: minimum exclusions sharing a prefix to propose consolidation")
+	apply := fs.Bool("apply", false, "with suggest/bundle: write the proposed change to the file")
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: philonitor exclude [flags] list | add [matchers] | remove ID|INDEX | test [matchers] | suggest [-min N] [-apply]")
+		fmt.Fprintln(os.Stderr, "usage: philonitor exclude [flags] list | add [matchers] | remove ID|INDEX | test [matchers] | suggest [-min N] [-apply] | bundle [-group-min N] [-apply]")
 		fmt.Fprintln(os.Stderr, "matchers: -rule -comm -exe -cmdline -pid -uid (an alert matches when every set matcher matches)")
 		fs.PrintDefaults()
 	}
@@ -527,6 +528,61 @@ func runExclude(args []string) error {
 			return err
 		}
 		fmt.Printf("\napplied %d suggested exclusion(s) to %s (%d total); a running monitor picks them up within 10s\n", len(cands), path, len(items))
+
+	case "bundle", "consolidate":
+		items := set.List()
+		bundles := suggest.BundleExclusions(items, *groupMin)
+		if len(bundles) == 0 {
+			fmt.Printf("no consolidation suggestions: no %d+ path exclusions share a specific-enough directory\n", *groupMin)
+			return nil
+		}
+		tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(tw, "BUNDLE INTO\tRULES\tREPLACES\tMEMBERS")
+		for _, b := range bundles {
+			fmt.Fprintf(tw, "%s\t%s\t%d\t%s\n", b.Pattern, join(b.Rules), b.Count, strings.Join(b.Members, " "))
+		}
+		tw.Flush()
+		if !*apply {
+			fmt.Printf("\n%d consolidation(s). Review, then re-run with -apply. Each replaces the listed exclusions with one prefix; it never widens into a shared directory.\n", len(bundles))
+			return nil
+		}
+		// Apply non-overlapping bundles: an exclusion consumed by one bundle is
+		// not touched by another (rare, but an exe-multi-pattern entry could
+		// qualify for two anchors).
+		consumed := map[int]bool{}
+		var added []exclude.Exclusion
+		applied := 0
+		for _, b := range bundles {
+			overlap := false
+			for _, i := range b.Indexes {
+				if consumed[i] {
+					overlap = true
+					break
+				}
+			}
+			if overlap {
+				continue
+			}
+			for _, i := range b.Indexes {
+				consumed[i] = true
+			}
+			ex := b.Exclusion()
+			ex.Added = time.Now()
+			added = append(added, ex)
+			applied++
+		}
+		kept := make([]exclude.Exclusion, 0, len(items))
+		for i, e := range items {
+			if !consumed[i] {
+				kept = append(kept, e)
+			}
+		}
+		kept = append(kept, added...)
+		if err := exclude.Save(path, kept); err != nil {
+			return err
+		}
+		fmt.Printf("\napplied %d consolidation(s): replaced %d exclusions with %d prefix exclusion(s) (%d total); a running monitor picks them up within 10s\n",
+			applied, len(consumed), applied, len(kept))
 
 	default:
 		fs.Usage()

@@ -61,7 +61,7 @@ Blocking executables and `-protect` need the BPF LSM: the kernel must have `CONF
 | `philonitor scan [-yara DIR] [-intel FILE] [-procs] PATH…` | on-demand scan of files or running processes; exit code 2 if anything is flagged |
 | `philonitor quarantine list\|add PATH\|restore ID [-to P]\|delete ID` | manage quarantined files |
 | `philonitor block list\|add -path P [-hash]\|add -sha256 H\|remove V` | manage the executable blocklist (a running monitor picks up changes within 10s) |
-| `philonitor exclude list\|add\|remove\|test\|suggest [-apply]` | manage the allowlist; `suggest` proposes exclusions from recurring benign alerts |
+| `philonitor exclude list\|add\|remove\|test\|suggest [-apply]\|bundle [-apply]` | manage the allowlist; `suggest` proposes exclusions from recurring benign alerts, `bundle` consolidates path exclusions that share a directory |
 | `philonitor intel update\|stats\|lookup VALUE…` | download feeds, show counts, look up an IP/domain/URL/hash |
 | `philonitor mitre [-gaps] [-layer FILE]` | ATT&CK coverage report or Navigator layer |
 | `philonitor stop` | stop a running monitor through its control socket (needed with `-protect`) |
@@ -265,6 +265,17 @@ sudo ./bin/philonitor exclude suggest -min 25 -apply     # append them to the ex
 
 Tamper, self-protection, malware-identity (intel/YARA) and kernel-integrity signals are **never** suggested — silencing those is almost always wrong, so they must be excluded by hand if truly needed.
 
+### Consolidating exclusions
+
+Over time a path allowlist accumulates near-duplicates — one entry per Steam game, per plugin, per build output. `exclude bundle` finds groups of path (exe) exclusions that share a directory and proposes replacing each group with a single prefix exclusion:
+
+```sh
+sudo ./bin/philonitor exclude bundle -group-min 3          # review proposed consolidations
+sudo ./bin/philonitor exclude bundle -group-min 3 -apply   # replace each group with one prefix
+```
+
+So a dozen `…/Steam/steamapps/common/<game>/…` entries collapse into one `…/Steam/steamapps/common/*`. The suggested prefix is the groups' longest common directory, but it can **never widen into a shared directory**: it always stops one segment past the deepest "broad" directory, so `/`, `/home/<user>`, `/home/<user>/.local`, `/home/<user>/.local/share`, `/usr/bin`, `/opt` and the like are off-limits as bundle targets, and two unrelated apps under `~/.local/share` are never merged. Only exclusions constrained purely by path (optionally with the same rule set) are bundled; one that also narrows by comm/cmdline/pid/uid is left alone. The Exclusions tab of the web GUI shows the same proposals under **Consolidate**, each with a one-click **bundle** button.
+
 ## Timeline and web GUI
 
 With `-timeline`, philonitor keeps a complete record of everything it observes — every raw event, every alert, and every response action — and serves a local web console to search and investigate it.
@@ -283,8 +294,8 @@ sudo ./bin/philonitor run -rules rules -respond kill,quarantine,block -timeline
   - **Connections** — a live `netstat`-style view of TCP/UDP sockets (v4 and v6) read from `/proc/net`, each mapped to its owning pid/comm via socket inodes, with protocol / state / listening-only filters. When both ends of a connection are visible (e.g. a loopback pair) the **peer** column names the process on the other end, so inter-socket communication is easy to trace.
   - **Hosts** — a registry of every remote host the box has contacted, aggregated from the live stream: remote IP (flagged **foreign** when it is a routable public address, vs private / CGNAT / link-local / ULA), connection count, the set of ports and protocols, which local processes reached it, and first/last seen. Answers "what external hosts has this machine talked to, and who did it".
   - **Trends** — time-bucketed charts (inline SVG, no external code) over a selectable window: activity (events / alerts / responses), the process-creation vs network-connection rate, and the top remote hosts by connection count.
-  - **Exclusions** — manage the allowlist from the browser: see the current entries, add one with a form, remove one with a click, and one-click-accept the auto-suggestions mined from the timeline. It reads and writes the same YAML file as the CLI, so the running monitor reloads changes within ~10s. This is the one write-capable part of the GUI; see the hardening note below.
-- **JSON API** behind the GUI: `GET /api/events?q=&kind=&min_severity=&type=&pid=&since=&until=&limit=&offset=` (records newest-first), `GET /api/stats` (counts by kind/severity/type), `GET /api/processes` (process snapshot + per-pid alert counts), `GET /api/connections` (socket snapshot with pid/comm), `GET/POST /api/exclusions` (list / add), `POST /api/exclusions/delete`, `GET /api/suggestions` (proposed exclusions), `GET /api/hosts` (foreign-host registry), `GET /api/series?window=&buckets=` (time-bucketed trends).
+  - **Exclusions** — manage the allowlist from the browser: see the current entries, add one with a form, remove one with a click, one-click-accept the auto-suggestions mined from the timeline, and one-click-**consolidate** groups of path exclusions that share a directory. It reads and writes the same YAML file as the CLI, so the running monitor reloads changes within ~10s. This is the one write-capable part of the GUI; see the hardening note below.
+- **JSON API** behind the GUI: `GET /api/events?q=&kind=&min_severity=&type=&pid=&since=&until=&limit=&offset=` (records newest-first), `GET /api/stats` (counts by kind/severity/type), `GET /api/processes` (process snapshot + per-pid alert counts), `GET /api/connections` (socket snapshot with pid/comm), `GET/POST /api/exclusions` (list / add), `POST /api/exclusions/delete`, `GET /api/suggestions` (proposed exclusions), `GET /api/exclusions/bundles` + `POST /api/exclusions/bundle` (propose / apply path consolidations), `GET /api/hosts` (foreign-host registry), `GET /api/series?window=&buckets=` (time-bucketed trends).
 - **Exposure.** The GUI is read-only except for the Exclusions endpoints. Reads are `GET`/`HEAD`; every write is a `POST` that must carry a custom `X-Philonitor` header and, if an `Origin` is present, be same-origin — a cross-site page cannot set a custom header on a "simple" request without a CORS preflight the server never grants, so this blocks CSRF and DNS-rebinding writes. The server sets `nosniff`/CSP/`no-referrer` headers and renders untrusted strings with `textContent` so a crafted process name cannot run script in the browser. It has **no authentication**: it carries sensitive host telemetry (and now edits the allowlist) and is meant for a loopback bind. Binding `-timeline-addr` to a non-loopback address logs a warning — put it behind SSH port-forwarding or a reverse proxy with auth instead. Use `-timeline-addr ''` to record to disk without a GUI.
 
 ## Custom detections in YAML
