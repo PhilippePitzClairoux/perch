@@ -1,0 +1,103 @@
+# MITRE ATT&CK - Command and Control (TA0011)
+
+id: TUNNELING_TOOL
+name: Reverse tunnel / pivoting tool executed
+severity: high
+mitre: [T1572, T1090]
+event: exec
+detection:
+  tunnel:
+    - name|re: '^(ngrok|chisel|frpc|frps|gost|ligolo-ng|ligolo-agent|ligolo-proxy|sshuttle|iodine|iodined|dnscat2?|dns2tcpc|ptunnel-ng|icmpsh|revsocks|rpivot|pwncat-cs|bore|zrok|rathole|inlets|cloudflared)$'
+    - cmdline|re: '(?i)\b(ngrok|chisel|frpc|ligolo|sshuttle|iodine|dnscat2?|dns2tcp|ptunnel|icmpsh|revsocks|rpivot|regeorg|pwncat)\b|\bsocat\b.*(tcp-listen|openssl-listen|tcp6-listen).*fork.*(exec|system|tcp:|tcp4:|tcp6:)'
+  condition: tunnel
+message: "{cmdline}"
+dedup_key: "{pid}"
+---
+id: SSH_PORT_FORWARD_TUNNEL
+name: SSH remote/dynamic port forwarding or reverse tunnel
+severity: medium
+mitre: [T1572, T1090]
+event: exec
+detection:
+  ssh:
+    name: [ssh, autossh, dbclient, plink]
+    cmdline|re: '\s-[a-zA-Z]*[RD]\s*\S|\s-[a-zA-Z]*N[a-zA-Z]*\s.*-[a-zA-Z]*[RLD]|-o\s*(RemoteForward|DynamicForward|ProxyCommand=.*(nc|socat))'
+  condition: ssh
+message: "{cmdline}"
+dedup_key: "{pid}"
+---
+id: TOR_OR_PROXYCHAINS
+name: Tor or proxychains used to anonymise traffic
+severity: medium
+mitre: [T1090.003]
+event: exec
+detection:
+  tor:
+    name|re: '^(tor|torsocks|proxychains[0-9]?|torify|obfs4proxy|snowflake-client|lyrebird|meek-client|i2pd|i2prouter)$'
+  condition: tor
+message: "{cmdline}"
+dedup_key: "{ppid}|{name}"
+---
+id: REMOTE_ACCESS_SOFTWARE
+name: Remote desktop / remote access tool started
+severity: medium
+mitre: [T1219]
+event: exec
+detection:
+  rat:
+    name|re: '^(anydesk|teamviewer.*|rustdesk|x11vnc|tightvncserver|Xtightvnc|vncserver|Xvnc|x0vncserver|meshagent|ScreenConnect.*|connectwise.*|splashtop.*|dwagent|tacticalagent|remotely.*|atera.*|level-agent|netbird|zerotier-one|tailscaled|nomachine|nxserver|chrome-remote-desktop.*)$'
+  condition: rat
+message: "{name} started by {parent.name}: {cmdline}"
+dedup_key: "{name}"
+---
+id: DOWNLOAD_TO_TEMP_AND_EXECUTE
+name: File downloaded into a temp directory and made executable
+severity: high
+mitre: [T1105, T1059.004]
+event: exec
+detection:
+  dl:
+    cmdline|re: '\b(curl|wget|fetch|aria2c|busybox\s+wget)\b.*\s(-o|-O|--output(-document)?)[= ]?\s*["'']?(/tmp|/dev/shm|/var/tmp|/run/user/[0-9]+)/\S+.*(chmod\s+(\+x|[0-7]*[1357][0-7]{0,2}\s)|&&\s*["'']?(/tmp|/dev/shm|/var/tmp)/|;\s*["'']?(/tmp|/dev/shm|/var/tmp)/)'
+  condition: dl
+message: "{cmdline}"
+---
+id: DIRECT_DNS_TO_PUBLIC_RESOLVER
+name: Scripting tool sending DNS directly to a public resolver
+severity: low
+mitre: [T1071.004]
+event: net
+detection:
+  dns:
+    dir: udp_send
+    dst_port: 53
+    dst_private: false
+  tool:
+    name|re: '^(python[0-9.]*|perl|ruby|php[0-9.]*|nc|ncat|socat|bash|sh|dig|nslookup|host|drill|kdig)$'
+  condition: dns and tool
+message: "{name} -> {dst}:53 ({cmdline})"
+dedup_key: "{pid}|{dst}"
+---
+id: FILE_TRANSFER_SERVICE_DOWNLOAD
+name: Download from a paste or file sharing service by a shell tool
+severity: medium
+mitre: [T1105, T1102]
+event: exec
+detection:
+  dl:
+    name|re: '^(curl|wget|python[0-9.]*|perl|php[0-9.]*|aria2c)$'
+  site:
+    cmdline|re: '(?i)pastebin\.com|paste\.ee|hastebin|ghostbin|rentry\.co|transfer\.sh|file\.io|0x0\.st|temp\.sh|bashupload|catbox\.moe|anonfiles|gofile\.io|termbin|ix\.io|sprunge|raw\.githubusercontent\.com/[^/]+/[^/]+/[^/]+/.*\.(sh|py|elf|bin)|gist\.githubusercontent|discord(app)?\.com/attachments|cdn\.discordapp\.com|api\.telegram\.org/file'
+  condition: dl and site
+message: "{cmdline}"
+---
+id: OPENSSL_ENCRYPTED_SHELL
+name: Encrypted reverse shell over openssl/socat TLS
+severity: high
+mitre: [T1573.002, T1059.004]
+event: exec
+detection:
+  tls:
+    - cmdline|re: 'openssl\s+s_client\b.*(-quiet|-connect).*\|\s*(/bin/)?(ba|da|z)?sh\b|mkfifo\s+\S+.*openssl\s+s_client'
+    - cmdline|re: 'socat\b.*(openssl|ssl):[^\s]+.*exec:.*(sh|bash)'
+  condition: tls
+message: "{cmdline}"

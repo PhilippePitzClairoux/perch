@@ -1,0 +1,320 @@
+package timeline
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/philonitor/philonitor/internal/detect"
+	"github.com/philonitor/philonitor/internal/event"
+)
+
+func mkEvent(pid uint32, comm, file string) event.Event {
+	return &event.Exec{
+		Header:   event.Header{Type: event.TypeExec, Time: time.Now(), PID: pid, Comm: comm},
+		Filename: file, Args: []string{file, "--flag"},
+	}
+}
+
+func TestNilStoreSafe(t *testing.T) {
+	var s *Store
+	s.AppendEvent(mkEvent(1, "x", "/bin/x"))
+	s.AppendAlert(detect.Alert{})
+	s.AppendResponse("kill", "x", 1, nil)
+	if r := s.Query(Filter{}); r.Total != 0 {
+		t.Fatal("nil store should be empty")
+	}
+	if s.Stats().Total != 0 {
+		t.Fatal("nil stats")
+	}
+	s.Close()
+}
+
+func TestAppendQueryPersist(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "timeline.ndjson")
+	s, err := New(Config{File: file, Max: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.AppendEvent(mkEvent(100, "curl", "/usr/bin/curl"))
+	s.AppendAlert(detect.Alert{
+		Time: time.Now(), Rule: detect.Meta{ID: "EXEC_FROM_TMP", MITRE: []string{"T1059"}},
+		Severity: detect.SevHigh, PID: 101, Comm: "evil", Message: "executed /tmp/evil",
+	})
+	s.AppendEvent(mkEvent(102, "sshd", "/usr/sbin/sshd"))
+
+	// Newest first.
+	all := s.Query(Filter{})
+	if all.Total != 3 || len(all.Records) != 3 {
+		t.Fatalf("want 3 records, got total=%d len=%d", all.Total, len(all.Records))
+	}
+	if all.Records[0].Comm != "sshd" {
+		t.Fatalf("not newest-first: %q", all.Records[0].Comm)
+	}
+
+	// Kind filter.
+	if r := s.Query(Filter{Kinds: []string{KindAlert}}); r.Matched != 1 || r.Records[0].Type != "EXEC_FROM_TMP" {
+		t.Fatalf("kind filter: %+v", r)
+	}
+	// Severity filter excludes events.
+	if r := s.Query(Filter{MinSeverity: "medium"}); r.Matched != 1 {
+		t.Fatalf("severity filter matched %d", r.Matched)
+	}
+	// Text search hits the raw JSON (args), not just summary.
+	if r := s.Query(Filter{Text: "--flag"}); r.Matched != 2 {
+		t.Fatalf("text search matched %d", r.Matched)
+	}
+	// PID filter.
+	if r := s.Query(Filter{HasPID: true, PID: 101}); r.Matched != 1 {
+		t.Fatalf("pid filter matched %d", r.Matched)
+	}
+
+	s.Close()
+
+	// Persistence: a fresh store over the same file reloads history.
+	s2, err := New(Config{File: file, Max: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	if r := s2.Query(Filter{}); r.Total != 3 {
+		t.Fatalf("reload lost records: %d", r.Total)
+	}
+	// Seq continues after reload.
+	s2.AppendEvent(mkEvent(103, "bash", "/bin/bash"))
+	last := s2.Query(Filter{Limit: 1}).Records[0]
+	if last.Seq != 4 {
+		t.Fatalf("seq did not continue: %d", last.Seq)
+	}
+
+	// The on-disk file has one NDJSON line per record.
+	b, _ := os.ReadFile(file)
+	var lines int
+	for _, c := range b {
+		if c == '\n' {
+			lines++
+		}
+	}
+	if lines != 4 {
+		t.Fatalf("want 4 NDJSON lines, got %d", lines)
+	}
+}
+
+func TestRingEviction(t *testing.T) {
+	s, _ := New(Config{Max: 3})
+	for i := 0; i < 5; i++ {
+		s.AppendEvent(mkEvent(uint32(i), "p", "/bin/p"))
+	}
+	r := s.Query(Filter{})
+	if r.Total != 3 {
+		t.Fatalf("ring should hold 3, got %d", r.Total)
+	}
+	// Oldest two (pid 0,1) evicted; newest is pid 4.
+	if r.Records[0].PID != 4 {
+		t.Fatalf("newest pid = %d", r.Records[0].PID)
+	}
+}
+
+func TestServerAPI(t *testing.T) {
+	s, _ := New(Config{Max: 10})
+	s.AppendEvent(mkEvent(100, "curl", "/usr/bin/curl"))
+	s.AppendAlert(detect.Alert{Time: time.Now(), Rule: detect.Meta{ID: "R"}, Severity: detect.SevCritical, Message: "bad"})
+
+	srv := NewServer(s, "127.0.0.1:0", Options{})
+	ts := httptest.NewServer(srv.srv.Handler)
+	defer ts.Close()
+
+	// GUI index served.
+	resp, err := http.Get(ts.URL + "/")
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("index: %v status=%v", err, resp.StatusCode)
+	}
+
+	// Events API with a kind filter.
+	resp, _ = http.Get(ts.URL + "/api/events?kind=alert")
+	var res Result
+	json.NewDecoder(resp.Body).Decode(&res)
+	resp.Body.Close()
+	if res.Matched != 1 || res.Records[0].Type != "R" {
+		t.Fatalf("api events: %+v", res)
+	}
+
+	// Stats API.
+	resp, _ = http.Get(ts.URL + "/api/stats")
+	var st Stats
+	json.NewDecoder(resp.Body).Decode(&st)
+	resp.Body.Close()
+	if st.Total != 2 || st.Kinds["alert"] != 1 {
+		t.Fatalf("api stats: %+v", st)
+	}
+
+	// A POST without the custom header is refused (CSRF guard).
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/exclusions", nil)
+	resp, _ = http.DefaultClient.Do(req)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("headerless POST should be forbidden, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	// An unknown method is still refused.
+	req, _ = http.NewRequest(http.MethodPut, ts.URL+"/api/events", nil)
+	resp, _ = http.DefaultClient.Do(req)
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("PUT should be refused, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+}
+
+func TestExclusionAPI(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "exclusions.yml")
+	s, _ := New(Config{Max: 10})
+	srv := NewServer(s, "127.0.0.1:0", Options{ExclusionsPath: path})
+	ts := httptest.NewServer(srv.srv.Handler)
+	defer ts.Close()
+
+	post := func(p, body string) *http.Response {
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+p, strings.NewReader(body))
+		req.Header.Set("X-Philonitor", "1")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	// Add one.
+	resp := post("/api/exclusions", `{"id":"ci","reason":"CI runner","rules":["TMP_EXEC"],"exe":["/opt/ci/*"]}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("add status %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	// An invalid (empty) exclusion is rejected.
+	resp = post("/api/exclusions", `{}`)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty exclusion should be rejected, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	// List shows the one we added.
+	resp, _ = http.Get(ts.URL + "/api/exclusions")
+	var list struct {
+		Total      int                   `json:"total"`
+		Exclusions []struct{ ID string } `json:"exclusions"`
+	}
+	json.NewDecoder(resp.Body).Decode(&list)
+	resp.Body.Close()
+	if list.Total != 1 || list.Exclusions[0].ID != "ci" {
+		t.Fatalf("list: %+v", list)
+	}
+
+	// Delete by id.
+	resp = post("/api/exclusions/delete", `{"id":"ci"}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("delete status %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	resp, _ = http.Get(ts.URL + "/api/exclusions")
+	json.NewDecoder(resp.Body).Decode(&list)
+	resp.Body.Close()
+	if list.Total != 0 {
+		t.Fatalf("after delete total=%d", list.Total)
+	}
+
+	// Cross-origin write is refused.
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/exclusions", strings.NewReader(`{}`))
+	req.Header.Set("X-Philonitor", "1")
+	req.Header.Set("Origin", "http://evil.example")
+	resp, _ = http.DefaultClient.Do(req)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-origin should be forbidden, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+}
+
+func TestExcludedAlertRecorded(t *testing.T) {
+	s, _ := New(Config{Max: 10})
+	s.AppendAlert(detect.Alert{
+		Time: time.Now(), Rule: detect.Meta{ID: "R"}, Severity: detect.SevHigh,
+		Message: "x", Excluded: true, ExcludedBy: "ci",
+	})
+	r := s.Query(Filter{})
+	if len(r.Records) != 1 || !r.Records[0].Excluded {
+		t.Fatalf("excluded flag lost: %+v", r.Records)
+	}
+	// Searchable by the word "excluded".
+	if s.Query(Filter{Text: "excluded"}).Matched != 1 {
+		t.Fatal("excluded record not searchable by 'excluded'")
+	}
+}
+
+func TestGzipRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "timeline.ndjson.gz")
+	s, err := New(Config{File: path, Max: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.compress {
+		t.Fatal(".gz suffix should enable compression")
+	}
+	for i := 0; i < 20; i++ {
+		s.AppendAlert(detect.Alert{Time: time.Now(), Rule: detect.Meta{ID: "R"}, Severity: detect.SevHigh, Message: "m"})
+	}
+	s.Close()
+
+	// File must be a valid gzip stream (magic bytes).
+	raw, _ := os.ReadFile(path)
+	if len(raw) < 2 || raw[0] != 0x1f || raw[1] != 0x8b {
+		t.Fatal("file is not gzip")
+	}
+
+	// A fresh store loads the history back, then appends a new gzip member.
+	s2, err := New(Config{File: path, Max: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s2.Query(Filter{}).Total; got != 20 {
+		t.Fatalf("reloaded %d records, want 20", got)
+	}
+	s2.AppendAlert(detect.Alert{Time: time.Now(), Rule: detect.Meta{ID: "R2"}, Severity: detect.SevLow, Message: "m2"})
+	s2.Close()
+
+	// Everything (both members) reads back.
+	s3, _ := New(Config{File: path, Max: 100})
+	if got := s3.Query(Filter{}).Total; got != 21 {
+		t.Fatalf("after reopen %d records, want 21 (multistream append)", got)
+	}
+	s3.Close()
+}
+
+func TestSeries(t *testing.T) {
+	s, _ := New(Config{Max: 100})
+	now := time.Now()
+	mk := func(off time.Duration, k, typ string) {
+		s.append(Record{Time: now.Add(off), Kind: k, Type: typ})
+	}
+	mk(-50*time.Minute, KindEvent, "exec")
+	mk(-50*time.Minute, KindEvent, "net")
+	mk(-1*time.Minute, KindEvent, "exec")
+	mk(-1*time.Minute, KindAlert, "R")
+	res := s.Series(time.Hour, 60)
+	if len(res.Buckets) != 60 {
+		t.Fatalf("buckets=%d want 60", len(res.Buckets))
+	}
+	var exec, net, alert int
+	for _, b := range res.Buckets {
+		exec += b.Exec
+		net += b.Net
+		alert += b.Alert
+	}
+	if exec != 2 || net != 1 || alert != 1 {
+		t.Fatalf("totals exec=%d net=%d alert=%d", exec, net, alert)
+	}
+}

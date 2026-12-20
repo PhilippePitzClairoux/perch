@@ -1,0 +1,85 @@
+# MITRE ATT&CK - Collection (TA0009)
+
+id: SENSITIVE_DATA_ARCHIVED_TO_TEMP
+name: Sensitive directories archived into a temp location
+severity: medium
+mitre: [T1560.001, T1074.001, T1005, T1119]
+event: exec
+detection:
+  archiver:
+    name|re: '^(tar|zip|7z|7za|7zz|rar|gzip|bzip2|xz|zstd|cpio)$'
+  sensitive:
+    cmdline|re: '\s/(etc|root|home|var/lib/(mysql|postgresql|docker)|var/www|srv|opt)(/|\s|$)|\.ssh|\.gnupg|\.aws|\.kube'
+  staging:
+    cmdline|re: '(/tmp|/dev/shm|/var/tmp|/run/user/[0-9]+)/'
+  backup:
+    ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|backup-manager|borg|restic|duplicity|deja-dup|timeshift|bacula-fd|amanda|rsnapshot|etckeeper|cron|crond|anacron|logrotate)$'
+  condition: archiver and sensitive and staging and not backup
+message: "{cmdline}"
+---
+id: SCREEN_CAPTURE
+name: Screen captured from a script or remote session
+severity: medium
+mitre: [T1113]
+event: exec
+detection:
+  capture:
+    - name: [xwd, scrot, maim, grim, gnome-screenshot, spectacle, flameshot]
+    - name: import
+      cmdline|re: '-window\s+root'
+    - name: ffmpeg
+      cmdline|re: '-f\s+(x11grab|kmsgrab|fbdev)'
+  desktop:
+    ancestors.name|re: '^(gnome-shell|plasmashell|kwin.*|xfce4-.*|mate-.*|cinnamon|sway|Hyprland|i3|openbox|lxqt-.*|budgie-.*|xdg-desktop-portal.*)$'
+  condition: capture and not desktop
+message: "{cmdline} (parent {parent.name})"
+dedup_key: "{ppid}"
+---
+id: AUDIO_VIDEO_CAPTURE
+name: Microphone or camera recorded from a script or remote session
+severity: medium
+mitre: [T1123, T1125]
+event: exec
+detection:
+  rec:
+    - name: [arecord, parecord, pw-record, fswebcam, streamer]
+    - name: ffmpeg
+      cmdline|re: '-f\s+(alsa|pulse|v4l2|video4linux2|pipewire)'
+  desktop:
+    ancestors.name|re: '^(gnome-shell|plasmashell|kwin.*|xfce4-.*|sway|Hyprland|i3|obs|zoom|teams.*|discord|slack|firefox.*|chrome.*)$'
+  condition: rec and not desktop
+message: "{cmdline}"
+dedup_key: "{ppid}"
+---
+id: CLIPBOARD_READ_FROM_SCRIPT
+name: Clipboard contents read outside an interactive desktop
+severity: low
+mitre: [T1115]
+event: exec
+detection:
+  clip:
+    - name: xclip
+      cmdline|re: '\s-o\b|-out\b'
+    - name: xsel
+      cmdline|re: '\s-[a-zA-Z]*o'
+    - name: wl-paste
+  desktop:
+    ancestors.name|re: '^(gnome-shell|plasmashell|kwin.*|xfce4-.*|sway|Hyprland|i3|code|vim?|nvim|emacs|tmux|kitty|alacritty|wezterm.*|gnome-terminal.*|konsole|xterm)$'
+  condition: clip and not desktop
+message: "{cmdline}"
+dedup_key: "{ppid}"
+---
+id: DATABASE_DUMPED_TO_TEMP
+name: Database dumped into a temp location or piped to the network
+severity: medium
+mitre: [T1005, T1074.001]
+event: exec
+detection:
+  dump:
+    name|re: '^(mysqldump|mariadb-dump|pg_dump|pg_dumpall|mongodump|mongoexport|redis-cli|sqlite3)$'
+  where:
+    cmdline|re: '(/tmp|/dev/shm|/var/tmp)/|\|\s*(nc|ncat|curl|socat|ssh)\b|--rdb\b'
+  backup:
+    ancestors.name|re: '^(cron|crond|anacron|backup-manager|automysqlbackup|pgbackrest|barman|borg|restic|systemd)$'
+  condition: dump and where and not backup
+message: "{cmdline}"

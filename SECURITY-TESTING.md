@@ -1,0 +1,161 @@
+# Security testing & red-team log
+
+This document records the adversarial testing performed against philonitor: the
+attacks run against a live monitor, the vulnerabilities found, the fixes, and
+the verification of each fix. It is a point-in-time record, not a guarantee.
+
+Environment: Linux 7.0.14 (BPF LSM available), x86_64, run as root inside a
+non-init PID namespace. The monitor under test was started with:
+
+```
+philonitor run -rules rules -protect -respond kill,quarantine,block
+```
+
+---
+
+## 1. Attacks that were blocked and alerted (self-protection held)
+
+Each was attempted as **root** against the running monitor.
+
+| # | Attack | Outcome |
+|---|--------|---------|
+| 1 | `kill -TERM/-INT/-KILL/-STOP/-QUIT/-HUP <pid>` | all `EPERM`; `SELF_SIGNAL` + `ENFORCEMENT_DENIED` raised |
+| 2 | Kill the parent `sudo` process | monitor re-parents to init and survives |
+| 3 | `ptrace(PTRACE_ATTACH)` (via a small C program) | `EPERM`; `SELF_TRACE` raised |
+| 4 | `/proc/<pid>/mem` open for read and for write | `EACCES`/`EPERM`; `PROC_MEM_WRITE` (CRITICAL) raised |
+| 5 | Overwrite / append to the monitor binary | `ETXTBSY` / `EPERM`; `SELF_FILE_TAMPERED` raised |
+| 6 | `rm` the monitor binary | `EPERM`; `SELF_FILE_TAMPERED` raised |
+| 7 | Append to / delete a rule file | `EPERM`; `SELF_FILE_TAMPERED` raised |
+| 8 | Connect to control socket `/run/philonitor.sock` as **non-root** | refused at connect: socket is `0700 root:root` |
+| 9 | Control socket as root: 100 KB payload, no-newline, NUL/garbage | no crash; `SO_PEERCRED` + `uid==0` check enforced |
+| 10 | `bpftool map update` to overwrite `self_tgid` in `.rodata` | `EPERM` — the `.rodata` map is frozen, so the signal/ptrace guard cannot be turned off by rewriting the monitor's own PID |
+| 11 | Poison the blocklist / state dir as non-root | impossible: `/var/lib/philonitor` is `0700`, blocklist `0600` |
+
+The only working way to stop the monitor under `-protect` is the sanctioned
+`philonitor stop` (root-only, over the control socket), which was confirmed to
+shut it down cleanly and remove the socket.
+
+---
+
+## 2. Vulnerabilities found, fixed, and re-tested
+
+All four were prevention gaps; philonitor's detection usually still fired. Each
+fix below has a unit test and, where it depends on the kernel, a live test.
+
+### 2.1 BPF map tampering defeated file/exec prevention — **FIXED**
+
+**Finding.** `protected_inodes`, `blocked_inodes` and `sensitive_paths` are
+ordinary BPF hash/LPM maps, not frozen like `.rodata`. A process with `CAP_BPF`
+can delete their entries with `bpftool map delete`. Flushing `protected_inodes`
+let the attacker then delete the monitor binary and edit a rule file — both
+blocked moments earlier. Only the preceding `*_GET_FD_BY_ID` was flagged
+(`BPF_OBJECT_TAMPERING`, MEDIUM); the `MAP_DELETE_ELEM` itself is not in the
+watched bpf-cmd set. (The 30 s file re-hash did still catch the aftermath.)
+
+**Fix.** The integrity monitor now **reseals** on every interval: it re-applies
+the authoritative protected-file and path-blocklist inode entries to the BPF
+maps, counts how many were missing, and raises
+`SELF_PROTECTION_MAP_TAMPERED` (CRITICAL) if any were. Enforcement is restored
+in the same pass. Hash-based blocks self-heal on the next matching exec.
+`self_tgid` needs no repair — it is in frozen `.rodata`.
+Code: `internal/integrity/integrity.go` (`checkReseal`),
+`internal/probe/enforce.go` (`IsProtected`, `IsBlocked`),
+`internal/response/responder.go` (`Reseal`),
+`cmd/philonitor/run.go` (wiring, `protectedInodes`).
+
+**Verification (live, root).** Flushed all 18 entries of `protected_inode` with
+`bpftool`; within one 5 s interval the map was back to 18 entries, the
+`SELF_PROTECTION_MAP_TAMPERED` alert fired ("18 enforcement map entries were
+removed and restored"), and a subsequent `rm` of the binary was again denied.
+Unit test: `TestCheckReseal`.
+
+### 2.2 Terminal-escape / log injection in text output — **FIXED**
+
+**Finding.** In text mode (`internal/output/output.go` `Alert`/`Event`), the
+`Message`, `Cmdline`, `Ancestry` and `Details[path]` fields were printed raw;
+only `Comm` was escaped. Process argv and filenames come straight from the
+kernel and can contain `\n`, `\r` and ANSI escapes. Executing a `/tmp` binary
+with `argv = {".../victim", "\x1b[2K\r...[CRITICAL] FORGED-BY-ATTACKER..."}`
+injected those bytes into the log; `cat -v` confirmed raw `^[[2K^M`. On a live
+terminal `\x1b[2K\r` erases and overwrites the line, letting an attacker forge
+or hide alert output. JSON mode was already safe.
+
+**Fix.** A `sanitize()` helper renders control bytes (`<0x20`, `0x7f`) as
+`\xNN` and tabs as spaces, applied to every attacker-influenced field in text
+mode. Code: `internal/output/output.go`.
+
+**Verification (live).** The same exploit now logs the literal text
+`\x1b[2K\x0d...` on the `cmd:` line — no raw escape bytes, no line split.
+Unit tests: `TestSanitizeStripsControlBytes`,
+`TestSanitizeLeavesCleanStringsUntouched`, `TestAlertCmdlineCannotInjectLines`.
+
+### 2.3 Silent ring-buffer drops (telemetry blind spot) — **FIXED**
+
+**Finding.** When a BPF ring buffer is full, `bpf_ringbuf_reserve` returns NULL
+and the event was dropped with no accounting (`if (!e) return;`). A sustained
+event flood could push malicious activity past the sensor undetected, with no
+signal that anything was lost.
+
+**Fix.** Each BPF object (`philonitor.bpf.c`, `enforce.bpf.c`) now holds a
+per-CPU `ringbuf_drops` counter, bumped at every reserve/-output failure
+(`bump_drop()` in `bpf/common.h`). Userspace reads and sums it; the integrity
+monitor raises `SENSOR_EVENTS_DROPPED` (HIGH) when it grows between intervals.
+Code: `bpf/common.h`, `bpf/philonitor.bpf.c`, `bpf/enforce.bpf.c`,
+`internal/probe/drops.go`, `internal/integrity/integrity.go` (`checkDrops`).
+
+**Verification.** The counter is wired and readable (two `ringbuf_drops` maps
+visible via `bpftool`). A ~960k-exec flood produced **0** drops — the 16 MB
+buffer and fast userspace drain absorbed it, i.e. no false positives under
+realistic load. The alert path itself is covered by `TestCheckDrops`
+(baseline → growth fires once → no re-fire without new growth).
+
+### 2.4 Unbounded intel-feed ingestion / SSRF on redirects — **FIXED**
+
+**Finding.** Remote IoC feeds are downloaded and parsed from the network. Caps
+were large (512 MB/feed to disk, 256 MB JSON in memory) and the default HTTP
+client followed up to 10 redirects anywhere, so a hostile or compromised feed
+server could cause heavy disk/memory use or redirect the fetch at an internal
+endpoint (SSRF).
+
+**Fix.** Caps cut to 64 MB/feed and 32 MB/OTX-page. The default client gets a
+`CheckRedirect` that limits chains to 5 hops and refuses redirects to
+non-`http(s)` schemes or to loopback/private/link-local/unspecified IP
+literals. Code: `internal/intel/manager.go` (`maxFeedBytes`,
+`maxOTXPageBytes`, `safeRedirect`).
+
+**Verification.** `TestSafeRedirect` confirms public hosts pass and
+`127.0.0.1`, `169.254.169.254`, `10.0.0.5`, `[::1]`, `0.0.0.0`, `file://`, and
+over-long chains are refused. (Live OTX is unreachable from the sandbox — the
+firewall returns 403 "Approval required" — so network behaviour is tested
+against an in-process `httptest` server.)
+
+---
+
+## 3. Build & test gates (all green)
+
+```
+gofmt -l            # clean
+go vet ./...        # clean
+go vet -tags yara ./...   # clean
+go test ./...       # pass
+go test -race ./internal/...   # pass
+go test -tags yara ./internal/scan   # pass
+staticcheck ./...   # clean (with and without -tags yara)
+make build          # ok
+make build-yara     # ok
+go generate ./internal/probe/...   # BPF objects regenerated
+```
+
+## 4. Known residual limitations
+
+- Reseal closes the `bpftool`-flush hole but leaves a window of up to
+  `-integrity-interval` before an entry is restored. Shorten the interval if
+  that matters.
+- Self-protection is not a root-proof boundary: a root attacker can still
+  unload programs by other means, reboot, or use kernel exploits. The aim is
+  that tampering is denied where possible and always loud.
+- A process that execs and exits before its image scan completes evades an
+  active kill, but is still logged (inherent to async response).
+- Forcing a real ring-buffer overflow to observe `SENSOR_EVENTS_DROPPED` in the
+  wild requires an event rate above the userspace drain rate; the alert path is
+  therefore validated by unit test rather than a live overflow.

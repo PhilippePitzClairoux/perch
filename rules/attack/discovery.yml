@@ -1,0 +1,198 @@
+# MITRE ATT&CK - Discovery (TA0007)
+# Single discovery commands are everyday admin work; these rules look for
+# attacker-specific tooling and patterns. The built-in DISCOVERY_BURST rule
+# catches bursts of generic recon commands.
+
+id: PRIVESC_ENUMERATION_SCRIPT
+name: Privilege escalation enumeration script
+severity: high
+mitre: [T1082, T1083, T1069.001, T1518]
+event: exec
+detection:
+  script:
+    - cmdline|re: '(?i)\b(linpeas|linenum|lse\.sh|linux-exploit-suggester|les\.sh|linux-smart-enumeration|unix-privesc-check|pspy(32|64)?|linuxprivchecker|traitor|beroot|peass|deepce|cdk\s+evaluate|amicontained)\b'
+    - name|re: '^(pspy(32|64)?s?|traitor|cdk|deepce\.sh|amicontained)$'
+  condition: script
+message: "{cmdline}"
+---
+id: SUID_BINARY_SEARCH
+name: Search for setuid/setgid or capability binaries
+severity: medium
+mitre: [T1083, T1548.001]
+event: exec
+detection:
+  find:
+    name: [find, bfs, fd]
+    cmdline|re: '-perm\s+(-|/|\+)?(u=s|g=s|[0-7]?[246]000|-4000|/6000)'
+  getcap:
+    name: getcap
+    cmdline|re: '\s-r\s'
+  condition: find or getcap
+message: "{cmdline}"
+dedup_key: "{ppid}"
+---
+id: NETWORK_SCANNER
+name: Network scanning tool executed
+severity: medium
+mitre: [T1046, T1018]
+event: exec
+detection:
+  scanner:
+    - name|re: '^(nmap|masscan|zmap|rustscan|naabu|unicornscan|hping3|fping|arp-scan|nbtscan|netdiscover|onesixtyone|enum4linux.*|smbmap|crackmapexec|nxc|netexec|nuclei|zgrab2?)$'
+    - name|re: '^(nc|ncat|netcat|nc\.openbsd|nc\.traditional)$'
+      cmdline|re: '\s-[a-zA-Z]*z'
+  condition: scanner
+message: "{cmdline}"
+dedup_key: "{ppid}|{name}"
+---
+id: SECURITY_SOFTWARE_DISCOVERY
+name: Processes or services searched for security software
+severity: medium
+mitre: [T1518.001]
+event: exec
+detection:
+  search:
+    name|re: '^(ps|pgrep|pkill|grep|egrep|systemctl|service|pidof|rpm|dpkg|dpkg-query)$'
+  target:
+    cmdline|re: '(?i)\b(falco|osquery|auditd|wazuh|ossec|crowdstrike|falcon|sentinel|carbonblack|cbagent|cylance|sophos|clamav|clamd|aide|tripwire|tetragon|tracee|sysdig|philonitor|elastic-agent|auditbeat|qualys|mdatp|eset|trend|aliyun|qcloud|bcm-agent|yunjing)\b'
+  condition: search and target
+message: "{cmdline}"
+dedup_key: "{ppid}"
+---
+id: CONTAINER_ENVIRONMENT_DISCOVERY
+name: Container or cluster environment probed
+severity: low
+mitre: [T1613, T1082]
+event: exec
+detection:
+  probe:
+    - cmdline|re: '/\.dockerenv|/proc/1/cgroup|/proc/self/cgroup|/run/\.containerenv|/var/run/secrets/kubernetes\.io|KUBERNETES_SERVICE_HOST|capsh\s+--print'
+    - name: kubectl
+      cmdline|re: 'auth\s+can-i|get\s+(secrets?|nodes|pods\s+(-A|--all-namespaces))'
+  admin:
+    ancestors.name|re: '^(containerd-shim.*|runc|kubelet|dockerd|systemd-detect-virt)$'
+  condition: probe and not admin
+message: "{cmdline}"
+dedup_key: "{ppid}"
+---
+id: KUBERNETES_SECRETS_LISTED
+name: Kubernetes secrets read with kubectl
+severity: high
+mitre: [T1552.007, T1613]
+event: exec
+detection:
+  k:
+    name|re: '^(kubectl|oc|k9s)$'
+    cmdline|re: '\bget\s+secrets?\b.*(-o\s*(yaml|json|jsonpath)|--output)|\bdescribe\s+secrets?\b'
+  condition: k
+message: "{cmdline}"
+---
+id: EXTERNAL_IP_LOOKUP
+name: Public IP address / geolocation lookup
+severity: medium
+mitre: [T1016, T1614]
+event: exec
+detection:
+  lookup:
+    cmdline|re: '(?i)\b(ifconfig\.me|ifconfig\.co|icanhazip\.com|ipinfo\.io|ipecho\.net|ip-api\.com|api\.ipify\.org|checkip\.amazonaws\.com|myexternalip\.com|wtfismyip\.com|ipapi\.co|ident\.me|whatismyip|freegeoip|geoip\.\w+|ip\.sb)\b'
+  condition: lookup
+message: "{cmdline}"
+dedup_key: "{ppid}"
+---
+id: PASSWORD_POLICY_DISCOVERY
+name: Password policy inspected
+severity: low
+mitre: [T1201]
+event: exec
+detection:
+  policy:
+    - name: chage
+      cmdline|re: '\s-l\b'
+    - cmdline|re: '\b(cat|grep|less|more)\b.*(/etc/login\.defs|/etc/security/pwquality\.conf|/etc/pam\.d/common-password|/etc/pam\.d/system-auth)'
+  condition: policy
+message: "{cmdline}"
+dedup_key: "{ppid}"
+---
+id: ACCOUNT_ENUMERATION
+name: Local accounts and groups enumerated
+severity: low
+mitre: [T1087.001, T1069.001]
+event: exec
+detection:
+  enum:
+    - cmdline|re: '\b(cat|less|more|head|awk|cut|grep)\b.*\s/etc/(passwd|group|sudoers)(\s|$)'
+    - name: getent
+      argv1: [passwd, group, shadow]
+    - name: lastlog
+    - name: [compgen]
+  admin:
+    ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|systemd|cron|crond|sshd|login|gdm.*|lightdm|sddm)$'
+  condition: enum and not admin
+message: "{cmdline}"
+dedup_key: "{ppid}"
+---
+id: PING_SWEEP
+name: Many hosts pinged in a short time
+severity: medium
+mitre: [T1018]
+event: exec
+detection:
+  ping:
+    name: [ping, ping6, arping]
+  condition: ping
+threshold: {count: 10, window: 30s, group_by: [ppid], distinct: cmdline}
+message: "{count} distinct ping targets from {parent.name}({ppid})"
+---
+id: SERVICE_ENUMERATION
+name: Running services enumerated
+severity: low
+mitre: [T1007]
+event: exec
+detection:
+  svc:
+    - name: systemctl
+      cmdline|re: 'list-(units|unit-files)|--type[= ]service'
+    - name: service
+      args: [--status-all]
+    - name: chkconfig
+      args: [--list]
+  admin:
+    ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|systemd|cron|crond|ansible.*|puppet|salt-minion|cockpit.*|gnome-.*|landscape-.*)$'
+  condition: svc and not admin
+message: "{cmdline}"
+dedup_key: "{ppid}"
+---
+id: SENSITIVE_FILE_SEARCH
+name: File system searched for keys, wallets or secrets
+severity: medium
+mitre: [T1083, T1552.001, T1552.004]
+event: exec
+detection:
+  search:
+    name|re: '^(find|locate|mlocate|plocate|grep|egrep|rg|ag|fd)$'
+  target:
+    cmdline|re: '(?i)id_(rsa|dsa|ecdsa|ed25519)|\*\.(pem|key|kdbx|ppk|p12|pfx|ovpn)|wallet\.dat|\.env\b|authorized_keys|known_hosts|credentials|\bpassw(or)?d\s*=|-r[a-z]*\s+["'']?pass(word)?'
+  wide:
+    cmdline|re: '\s/(\s|$)|\s/(home|root|etc|var|opt|srv)(/|\s|$)'
+  condition: search and target and wide
+message: "{cmdline}"
+dedup_key: "{ppid}"
+---
+id: NETWORK_CONNECTIONS_DISCOVERY
+name: Network connections listed from a non-interactive context
+severity: low
+mitre: [T1049]
+event: exec
+detection:
+  tool:
+    - name: [netstat, ss]
+      cmdline|re: '\s-[a-zA-Z]*[at][a-zA-Z]*'
+    - name: lsof
+      cmdline|re: '\s-i\b'
+  interactive:
+    parent.name|re: '^(bash|zsh|fish|sh|dash|tmux.*|screen|sudo|su|watch|sshd|login)$'
+  monitoring:
+    ancestors.name|re: '^(zabbix.*|nagios.*|telegraf|collectd|netdata|node_exporter|osqueryd|prometheus.*|NetworkManager|systemd)$'
+  condition: tool and not interactive and not monitoring
+message: "{cmdline} (parent {parent.name})"
+dedup_key: "{ppid}"

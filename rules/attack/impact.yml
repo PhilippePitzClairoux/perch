@@ -1,0 +1,189 @@
+# MITRE ATT&CK - Impact (TA0040)
+
+id: DISK_WIPE
+name: Raw disk overwritten or wiped
+severity: critical
+mitre: [T1561.001, T1561.002]
+event: exec
+detection:
+  wipe:
+    - name: dd
+      cmdline|re: 'of=/dev/(sd[a-z]|nvme[0-9]|vd[a-z]|xvd[a-z]|hd[a-z]|mmcblk[0-9]|md[0-9]|dm-[0-9]|mapper/)'
+    - name: [shred, wipe, scrub]
+      cmdline|re: '/dev/(sd|nvme|vd|xvd|hd|mmcblk|md|dm-|mapper/)'
+    - name: [wipefs, blkdiscard, sgdisk]
+      cmdline|re: '\s(-a|--all|-Z|--zap-all|-o|--clear|-f|--force)\b|blkdiscard'
+  installer:
+    ancestors.name|re: '^(anaconda|ubiquity|calamares|subiquity|curtin|debian-installer|archinstall|cloud-init|kubelet)$'
+  condition: wipe and not installer
+message: "{cmdline}"
+---
+id: MASS_DATA_DESTRUCTION
+name: Recursive deletion of the root file system or key directories
+severity: critical
+mitre: [T1485]
+event: exec
+detection:
+  rm:
+    - name: rm
+      cmdline|re: '\s-[a-zA-Z]*r[a-zA-Z]*\s+.*(--no-preserve-root|\s/\*?(\s|$)|\s/(etc|usr|var|home|boot|bin|lib|opt|srv|root)/?\*?(\s|$))'
+    - name: find
+      cmdline|re: '^find\s+/(\s|\s+-[a-z]).*-delete'
+  condition: rm
+message: "{cmdline}"
+---
+id: FILES_ENCRYPTED_IN_BULK
+name: Files encrypted in bulk with openssl/gpg (ransomware behaviour)
+severity: high
+mitre: [T1486]
+event: exec
+detection:
+  enc:
+    cmdline|re: '\b(find|xargs|for\s+\w+\s+in|parallel)\b.*\b(openssl\s+(enc|aes|des|chacha)|gpg\s+(-c|--symmetric|-e|--encrypt)|ccrypt|age\s+-e|7z\s+a\s+-p)'
+  condition: enc
+message: "{cmdline}"
+---
+id: RANSOM_NOTE_OR_EXTENSION
+name: Ransomware-style rename or ransom note in a monitored directory
+severity: high
+mitre: [T1486]
+paths:
+  - {prefix: /etc/, write_only: true}
+  - {prefix: /var/www/, write_only: true}
+  - {prefix: /root/, write_only: true}
+event: file
+detection:
+  note:
+    - path|re: '(?i)/(how_to_decrypt|readme_for_decrypt|restore_files|decrypt_instructions|!!!readme|recover_files|_readme)[^/]*\.(txt|html|hta)$'
+    - path2|re: '(?i)\.(locked|encrypted|crypt|enc|crypted|lockbit|conti|ryuk|babuk|akira|blackcat|alphv|royal|play|darkside|blackbasta|hive)$'
+  condition: note
+message: "{name} {op} {path} {path2}"
+dedup_key: "{pid}"
+---
+id: RECOVERY_INHIBITED
+name: Backups, snapshots or boot files destroyed
+severity: high
+mitre: [T1490]
+event: exec
+detection:
+  destroy:
+    - name: [lvremove, vgremove]
+    - name: zfs
+      cmdline|re: '\bdestroy\b'
+    - name: btrfs
+      cmdline|re: 'subvolume\s+delete'
+    - name: [timeshift, snapper]
+      cmdline|re: '\b(--delete(-all)?|delete)\b'
+    - name: rm
+      cmdline|re: '-[a-zA-Z]*r[a-zA-Z]*\s+.*(/boot\b|/var/backups|\.snapshots|/backup)'
+  pkg:
+    ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|snapper|timeshift|zfs-auto-snap.*|zrepl|sanoid|syncoid)$'
+  condition: destroy and not pkg
+message: "{cmdline}"
+---
+id: SERVICES_STOPPED_IN_BULK
+name: Many services stopped in a short time
+severity: medium
+mitre: [T1489]
+event: exec
+detection:
+  stop:
+    name|re: '^(systemctl|service|rc-service)$'
+    cmdline|re: '\b(stop|kill|disable|mask)\b'
+  condition: stop
+threshold: {count: 5, window: 1m, group_by: [ppid], distinct: cmdline}
+message: "{count} services stopped by {parent.name}({ppid})"
+---
+id: DATABASE_OR_BACKUP_SERVICE_KILLED
+name: Database or backup service stopped (pre-encryption step)
+severity: medium
+mitre: [T1489, T1490]
+event: exec
+detection:
+  stop:
+    - name|re: '^(systemctl|service)$'
+      cmdline|re: '\b(stop|kill)\b'
+    - name|re: '^(pkill|killall)$'
+  target:
+    cmdline|re: '\b(mysqld?|mariadb|postgresql|postgres|mongod|redis(-server)?|elasticsearch|cassandra|oracle|vmware.*|esxi|veeam.*|bacula.*|borg|restic|docker|containerd|libvirtd|qemu.*)\b'
+  pkg:
+    ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|unattended-upgr|packagekitd|needrestart)$'
+  condition: stop and target and not pkg
+message: "{cmdline}"
+---
+id: SYSTEM_SHUTDOWN_REBOOT
+name: System shutdown or reboot requested
+severity: low
+mitre: [T1529]
+event: exec
+detection:
+  down:
+    - name: [shutdown, reboot, halt, poweroff]
+    - name: systemctl
+      cmdline|re: '\b(reboot|poweroff|halt|kexec|isolate\s+(reboot|poweroff))\b'
+    - name: [init, telinit]
+      argv1: ['0', '6']
+  condition: down
+message: "{cmdline} by {user}"
+---
+id: ACCOUNT_ACCESS_REMOVED
+name: User account locked, expired or deleted
+severity: medium
+mitre: [T1531]
+event: exec
+detection:
+  lock:
+    - name: passwd
+      cmdline|re: '\s(-l|--lock|-d|--delete|-e|--expire)\b'
+    - name: usermod
+      cmdline|re: '\s(-L|--lock|-e\s*[01]\b|--expiredate\s*[01]\b|-s\s*/(usr/)?s?bin/(nologin|false))'
+    - name: chage
+      cmdline|re: '\s-E\s*0\b'
+    - name: [userdel, deluser]
+  admin:
+    ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|ansible.*|puppet|chef-client|salt-minion|cloud-init)$'
+  condition: lock and not admin
+message: "{cmdline}"
+---
+id: CRYPTOMINER_EXECUTED
+name: Cryptocurrency miner executed
+severity: high
+mitre: [T1496]
+event: exec
+detection:
+  miner:
+    - name|re: '^(xmrig.*|xmr-stak.*|minerd|cpuminer.*|nbminer|t-rex|lolminer|ethminer|phoenixminer|gminer|teamredminer|srbminer.*|nanominer|bminer|ccminer|cgminer|bfgminer|kawpowminer|xmrigDaemon|kdevtmpfsi|kinsing)$'
+    - cmdline|re: 'stratum\+(tcp|ssl|tls)://|--donate-level|--coin[= ](monero|xmr)|-a\s+(rx/0|randomx|cryptonight|kawpow|ethash)\b|\bpool\.(minexmr|supportxmr|hashvault|nanopool|2miners|f2pool)'
+  condition: miner
+message: "{cmdline}"
+dedup_key: "{exe}"
+---
+id: FORK_BOMB
+name: Fork bomb
+severity: high
+mitre: [T1499]
+event: exec
+detection:
+  bomb:
+    cmdline|re: '[\w:.-]+\(\)\s*\{\s*[\w:.-]+\s*\|\s*[\w:.-]+\s*&\s*\}\s*;\s*[\w:.-]'
+  condition: bomb
+message: "{cmdline}"
+---
+id: HOSTS_OR_RESOLVER_TAMPERING
+name: /etc/hosts or resolver configuration modified
+severity: medium
+mitre: [T1565.001, T1562.001]
+paths:
+  - {prefix: /etc/hosts, write_only: true}
+  - {prefix: /etc/resolv.conf, write_only: true}
+  - {prefix: /etc/nsswitch.conf, write_only: true}
+event: file
+detection:
+  w:
+    write: true
+  net:
+    - name|re: '^(NetworkManager|systemd-resolve.*|systemd-network.*|dhclient|dhcpcd|dhcpcd-run-hooks|resolvconf|netconfig|cloud-init|dockerd|containerd|podman|conmon|crun|runc|lxd|incus|wsl.*|dpkg|rpm|dnf|yum|connmand|netplan|wicked|tailscaled|NetworkManager-dispatcher|nm-dispatcher|ifup|vpnc.*|openvpn|wg-quick|update-resolv-conf|libvirtd)$'
+    - ancestors.name|re: '^(NetworkManager|dhclient|dhcpcd|cloud-init|dpkg|apt|apt-get|rpm|dnf|yum|containerd-shim.*|openvpn|wg-quick|nm-dispatcher)$'
+  condition: w and not net
+message: "{name} {op} {path}"
+dedup_key: "{path}"

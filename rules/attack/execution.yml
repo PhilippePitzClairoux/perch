@@ -1,0 +1,229 @@
+# MITRE ATT&CK - Execution (TA0002)
+
+id: PYTHON_INLINE_EXEC
+name: Python one-liner executing decoded or dynamic code
+severity: medium
+mitre: [T1059.006, T1140]
+event: exec
+detection:
+  python:
+    name|re: '^python[0-9.]*$'
+    args: [-c]
+  dynamic:
+    cmdline|re: '(exec|eval)\s*\(|base64|b64decode|zlib\.decompress|marshal\.loads|__import__\(.os.\)\.system|pty\.spawn|subprocess\.(call|Popen|run)'
+  condition: python and dynamic
+message: "python inline code: {cmdline}"
+---
+id: SCRIPT_INLINE_SOCKET
+name: Perl/Ruby/PHP/Lua one-liner opening a network socket
+severity: high
+mitre: [T1059, T1095]
+event: exec
+detection:
+  interp:
+    name|re: '^(perl|ruby|php[0-9.]*|lua[0-9.]*|tclsh[0-9.]*|node|nodejs)$'
+  inline:
+    args: [-e, -r, -c, --eval]
+  sock:
+    cmdline|re: 'IO::Socket|Socket::|TCPSocket|fsockopen|socket\.connect|net\.connect|require\(.net.\)|socket\(|socket_create'
+  condition: interp and inline and sock
+message: "{name} inline network code: {cmdline}"
+---
+id: AWK_SHELL_OR_SOCKET
+name: awk spawning a shell or using /inet sockets
+severity: high
+mitre: [T1059.004, T1095]
+event: exec
+detection:
+  awk:
+    name|re: '^(awk|gawk|mawk|nawk|busybox)$'
+  payload:
+    cmdline|re: '/inet/(tcp|udp)/|system\(\s*"(/bin/)?(ba|da|z)?sh'
+  condition: awk and payload
+message: "awk shell/socket: {cmdline}"
+---
+id: GTFOBINS_SHELL_ESCAPE
+name: Shell spawned through a GTFOBins-style escape
+severity: high
+mitre: [T1059.004, T1548]
+event: exec
+detection:
+  escape:
+    cmdline|re: '\bfind\b.*-exec\s+(/bin/|/usr/bin/)?(ba|da|z)?sh\b|\btar\b.*--checkpoint-action=exec|\bzip\b.*-TT\s|\brsync\b.*-e\s+.?(/bin/)?sh\s+-c|\bvim?\b.*-c\s*.?:?!\s*(/bin/)?(ba|da|z)?sh|\bnmap\b.*--interactive|\bexpect\b.*spawn\s+(/bin/)?(ba|da|z)?sh|\bgit\b.*-c\s+core\.(pager|sshCommand)=.*sh|\bless\b.*!(/bin/)?sh|\bscript\b.*-c\s+(/bin/)?(ba|da|z)?sh|\bflock\b.*-u\s*/\s+(/bin/)?sh'
+  condition: escape
+message: "shell escape: {cmdline}"
+---
+id: AT_JOB_SCHEDULED
+name: Job scheduled with at/batch
+severity: medium
+mitre: [T1053.002]
+event: exec
+detection:
+  at:
+    name: [at, batch]
+  query:
+    args: [-l, -r, -d, -c]
+  condition: at and not query
+message: "{name} job scheduled: {cmdline}"
+---
+id: SYSTEMD_RUN_TRANSIENT_TIMER
+name: Transient systemd timer or service created with systemd-run
+severity: medium
+mitre: [T1053.006, T1543.002]
+event: exec
+detection:
+  run:
+    name: systemd-run
+  timer:
+    cmdline|re: '--on-(calendar|active|boot|startup|unit-active|unit-inactive)|--unit[= ]|--remain-after-exit|--uid=0'
+  condition: run and timer
+message: "systemd-run: {cmdline}"
+---
+id: CRONTAB_INSTALLED_FROM_FILE
+name: Crontab replaced from a file or stdin
+severity: medium
+mitre: [T1053.003]
+event: exec
+detection:
+  crontab:
+    name: crontab
+  install:
+    cmdline|re: '^crontab\s+(-u\s+\S+\s+)?(-|/\S+)$'
+  condition: crontab and install
+message: "crontab installed: {cmdline} (cwd {cwd})"
+---
+id: PRIVILEGED_CONTAINER_START
+name: Container started with host-level privileges
+severity: high
+mitre: [T1610, T1611]
+event: exec
+detection:
+  runtime:
+    name|re: '^(docker|podman|nerdctl|ctr|crictl)$'
+  run:
+    args: [run, create]
+  privileged:
+    cmdline|re: '--privileged|--pid[= ]host|--ipc[= ]host|--uts[= ]host|--userns[= ]host|--cap-add[= ](ALL|SYS_ADMIN|SYS_PTRACE|SYS_MODULE|DAC_READ_SEARCH)|(-v|--volume|--mount)[= ]\S*(=|\s)?/(:|,|\s)|-v\s*/:/|security-opt[= ](apparmor|seccomp)[=:]unconfined|--device[= ]/dev/(sd|nvme|vd|xvd|mem|kmem)'
+  condition: runtime and run and privileged
+message: "privileged container: {cmdline}"
+---
+id: CONTAINER_EXEC_SHELL
+name: Interactive shell opened inside a container
+severity: low
+mitre: [T1609]
+event: exec
+detection:
+  cli:
+    name|re: '^(docker|podman|kubectl|nerdctl|crictl|oc)$'
+    args: [exec]
+  shell:
+    cmdline|re: '\s(/bin/|/usr/bin/)?(ba|da|z|a)?sh(\s|$)'
+  condition: cli and shell
+message: "container shell: {cmdline}"
+---
+id: COMPILE_IN_TEMP
+name: Compiler producing output in a world-writable directory
+severity: low
+mitre: [T1027.004]
+event: exec
+detection:
+  compiler:
+    name|re: '^(gcc|g\+\+|cc|c\+\+|clang|clang\+\+|tcc|x86_64-linux-gnu-gcc(-[0-9]+)?)$'
+  tmp:
+    cmdline|re: '-o\s*(/tmp|/dev/shm|/var/tmp|/run/user/[0-9]+)/'
+  condition: compiler and tmp
+message: "compile into temp dir: {cmdline}"
+---
+id: COMPILE_BY_SERVICE
+name: Compiler run by a network service (exploit compilation)
+severity: high
+mitre: [T1027.004, T1190]
+event: exec
+detection:
+  compiler:
+    name|re: '^(gcc|cc|clang|tcc|as|ld)$'
+  service:
+    ancestors.name|re: '^(nginx|apache2?|httpd|php-fpm[0-9.]*|php-cgi|java|tomcat[0-9]*|node|gunicorn|uwsgi|postgres|mysqld|redis-server)$'
+  condition: compiler and service
+message: "{name} run under a server process: {cmdline}"
+---
+id: DYNAMIC_LOADER_DIRECT_EXEC
+name: Program executed through the dynamic loader
+severity: medium
+mitre: [T1202, T1574]
+event: exec
+detection:
+  loader:
+    name|re: '^ld-linux(-x86-64)?\.so\.[0-9]+$|^ld\.so$|^ld64\.so\.[0-9]+$'
+  target:
+    argc|gt: 1
+  version:
+    args: [--version, --help, --list, --verify]
+  condition: loader and target and not version
+message: "binary run via loader (bypasses noexec/exec checks): {cmdline}"
+---
+id: BUSYBOX_NETWORK_APPLET
+name: busybox network applet (nc/telnetd/httpd) used
+severity: medium
+mitre: [T1059.004, T1095]
+event: exec
+detection:
+  bb:
+    name: busybox
+  applet:
+    argv1: [nc, telnetd, httpd, ftpd, tftpd, udpsvd, tcpsvd]
+  condition: bb and applet
+message: "busybox {argv1}: {cmdline}"
+---
+id: EXEC_WITH_EMPTY_ARGV
+name: Program executed with an empty argv (PwnKit-style)
+severity: high
+mitre: [T1068]
+event: exec
+detection:
+  empty:
+    argc: 0
+  condition: empty
+message: "{exe} executed with argc=0 by {parent.name}"
+---
+id: SHELL_FROM_PACKAGE_INSTALL
+name: Package install script fetching or running remote code
+severity: high
+mitre: [T1195.002, T1105]
+event: exec
+detection:
+  installer:
+    ancestors.name|re: '^(npm|npx|yarn|pnpm|pip[0-9.]*|gem|bundle|composer|cargo|go)$'
+  fetch:
+    - name: [curl, wget, nc, ncat, netcat, socat]
+    - cmdline|re: 'base64\s+(-d|--decode)|/dev/tcp/|\|\s*(ba|da)?sh\b'
+  condition: installer and fetch
+message: "{name} run by a package installer ({ancestors.name}): {cmdline}"
+---
+id: NODE_INLINE_EXEC
+name: Node.js inline code spawning shells or sockets
+severity: medium
+mitre: [T1059.007]
+event: exec
+detection:
+  node:
+    name|re: '^(node|nodejs|deno|bun)$'
+    cmdline|re: '\s(-e|--eval|-p|--print)\s'
+  bad:
+    cmdline|re: 'child_process|\bexecSync\b|\bspawn\(|net\.(connect|Socket|createConnection)|require\(["''](net|dgram|child_process)["'']\)|Buffer\.from\([^)]*base64'
+  condition: node and bad
+message: "{cmdline}"
+---
+id: SYSTEMD_SERVICE_STARTED_FROM_TEMP_UNIT
+name: Transient or freshly written service started with systemd-run/systemctl
+severity: medium
+mitre: [T1569, T1543.002]
+event: exec
+detection:
+  run:
+    - name: systemd-run
+      cmdline|re: '(/tmp|/dev/shm|/var/tmp)/|bash\s+-c|sh\s+-c|curl|wget|base64'
+    - name: systemctl
+      cmdline|re: '\b(start|enable|restart)\b.*(/tmp|/dev/shm|/var/tmp)/'
+  condition: run
+message: "{cmdline}"

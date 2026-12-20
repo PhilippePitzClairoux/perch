@@ -1,0 +1,49 @@
+# Network detections. Run `philonitor -list-fields net` to see the fields.
+# dir is one of: connect, accept, listen, udp_send.
+
+id: LATERAL_SSH_SWEEP
+name: One process connecting to SSH on many internal hosts
+severity: high
+mitre: [T1021.004, T1046]
+event: net
+detection:
+  ssh_internal:
+    dir: connect
+    dst_port: 22
+    dst_private: true
+  condition: ssh_internal
+threshold:
+  count: 10
+  window: 60s
+  group_by: [pid]
+  distinct: dst          # count distinct hosts, not connections
+message: "{name} connected to SSH on {count} distinct internal hosts in 60s"
+---
+id: DOWNLOADER_ODD_PORT
+name: curl/wget to a public address on a non-web port
+severity: low
+mitre: [T1105, T1571]
+event: net
+detection:
+  downloader:
+    dir: connect
+    comm: [curl, wget]
+  web_or_private:
+    - dst_port: [80, 443, 8080, 8443, 3128]
+    - dst_private: true
+  condition: downloader and not web_or_private
+message: "{comm} fetching from {dst}:{dst_port}: {cmdline}"
+---
+id: INTERPRETER_LISTENING_PUBLICLY
+name: Scripting runtime listening on all interfaces
+severity: medium
+mitre: [T1571]
+event: net
+detection:
+  listen_any:
+    dir: listen
+    src|cidr: [0.0.0.0/32, "::/128"]
+  interpreter:
+    name|re: '^(python[0-9.]*|perl|ruby|php[0-9.]*)$'
+  condition: listen_any and interpreter
+message: "{name} listening on *:{src_port}: {cmdline}"

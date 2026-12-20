@@ -1,0 +1,351 @@
+package timeline
+
+import (
+	"context"
+	"embed"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/philonitor/philonitor/internal/exclude"
+	"github.com/philonitor/philonitor/internal/netmon"
+	"github.com/philonitor/philonitor/internal/suggest"
+	"github.com/philonitor/philonitor/internal/sysmon"
+)
+
+//go:embed web/*
+var webFS embed.FS
+
+// Options configures optional, write-capable features of the server.
+type Options struct {
+	ExclusionsPath string           // enables the exclusion-management API when non-empty
+	TimelinePath   string           // timeline NDJSON path, mined for exclusion suggestions
+	SuggestMin     int              // minimum repeat count for a suggestion (default 10)
+	Net            *netmon.Registry // foreign-host registry for /api/hosts (optional)
+}
+
+// Server exposes the timeline over a local HTTP API and GUI.
+type Server struct {
+	store *Store
+	srv   *http.Server
+	addr  string
+	opt   Options
+}
+
+// NewServer builds a server bound to addr (e.g. 127.0.0.1:7117). It does not
+// start listening until Start is called.
+func NewServer(store *Store, addr string, opt Options) *Server {
+	if opt.SuggestMin <= 0 {
+		opt.SuggestMin = 10
+	}
+	mux := http.NewServeMux()
+	s := &Server{store: store, addr: addr, opt: opt, srv: &http.Server{
+		Handler:           secure(mux),
+		ReadHeaderTimeout: 10 * time.Second,
+	}}
+	mux.HandleFunc("/api/events", s.handleEvents)
+	mux.HandleFunc("/api/stats", s.handleStats)
+	mux.HandleFunc("/api/processes", s.handleProcesses)
+	mux.HandleFunc("/api/connections", s.handleConnections)
+	mux.HandleFunc("/api/exclusions", s.handleExclusions)
+	mux.HandleFunc("/api/exclusions/delete", s.handleExclusionDelete)
+	mux.HandleFunc("/api/suggestions", s.handleSuggestions)
+	mux.HandleFunc("/api/hosts", s.handleHosts)
+	mux.HandleFunc("/api/series", s.handleSeries)
+	sub, _ := fs.Sub(webFS, "web")
+	mux.Handle("/", http.FileServer(http.FS(sub)))
+	return s
+}
+
+// secure adds hardening headers, limits reads to GET/HEAD, and admits a
+// mutation (POST) only when it carries the custom X-Philonitor header and, if
+// an Origin is present, that Origin is same-origin. A cross-site page cannot
+// set a custom header on a "simple" request without a CORS preflight this
+// server never grants, so this blocks CSRF and DNS-rebinding writes while the
+// bind stays loopback-only. The data is sensitive and root-owned.
+func secure(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		switch r.Method {
+		case http.MethodGet, http.MethodHead:
+		case http.MethodPost:
+			if r.Header.Get("X-Philonitor") == "" {
+				http.Error(w, "missing X-Philonitor header", http.StatusForbidden)
+				return
+			}
+			if o := r.Header.Get("Origin"); o != "" && !sameOrigin(o, r.Host) {
+				http.Error(w, "cross-origin request refused", http.StatusForbidden)
+				return
+			}
+		default:
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+// sameOrigin reports whether an Origin header matches the request's own Host.
+func sameOrigin(origin, host string) bool {
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	return u.Host == host
+}
+
+// Start begins serving in a goroutine and stops when ctx is cancelled.
+// It returns the resolved address (useful when addr uses :0).
+func (s *Server) Start(ctx context.Context) (string, error) {
+	ln, err := net.Listen("tcp", s.addr)
+	if err != nil {
+		return "", err
+	}
+	go func() {
+		<-ctx.Done()
+		sh, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		s.srv.Shutdown(sh)
+	}()
+	go func() {
+		if err := s.srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			// Serve errors are non-fatal to the monitor.
+			_ = err
+		}
+	}()
+	return ln.Addr().String(), nil
+}
+
+func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	f := Filter{
+		Kinds:       splitCSV(q.Get("kind")),
+		Types:       splitCSV(q.Get("type")),
+		MinSeverity: strings.ToLower(q.Get("min_severity")),
+		Text:        q.Get("q"),
+	}
+	if v := q.Get("pid"); v != "" {
+		if n, err := strconv.ParseUint(v, 10, 32); err == nil {
+			f.PID, f.HasPID = uint32(n), true
+		}
+	}
+	if v := q.Get("since"); v != "" {
+		if t, err := time.Parse(time.RFC3339, v); err == nil {
+			f.Since = t
+		}
+	}
+	if v := q.Get("until"); v != "" {
+		if t, err := time.Parse(time.RFC3339, v); err == nil {
+			f.Until = t
+		}
+	}
+	f.Limit = atoiDefault(q.Get("limit"), 200)
+	f.Offset = atoiDefault(q.Get("offset"), 0)
+	writeJSON(w, s.store.Query(f))
+}
+
+func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, s.store.Stats())
+}
+
+// procRow is a process plus the count of alerts philonitor has recorded for it.
+type procRow struct {
+	sysmon.Process
+	Alerts int `json:"alerts,omitempty"`
+}
+
+func (s *Server) handleProcesses(w http.ResponseWriter, r *http.Request) {
+	procs := sysmon.Processes()
+	alerts := s.store.AlertCountsByPID()
+	rows := make([]procRow, len(procs))
+	for i, p := range procs {
+		rows[i] = procRow{Process: p, Alerts: alerts[uint32(p.PID)]}
+	}
+	writeJSON(w, map[string]any{"total": len(rows), "processes": rows})
+}
+
+func (s *Server) handleConnections(w http.ResponseWriter, r *http.Request) {
+	conns := sysmon.Connections()
+	writeJSON(w, map[string]any{"total": len(conns), "connections": conns})
+}
+
+// handleHosts returns the registry of remote hosts contacted (foreign-host
+// tracking); empty when no registry is wired.
+func (s *Server) handleHosts(w http.ResponseWriter, r *http.Request) {
+	hosts := s.opt.Net.Snapshot()
+	if hosts == nil {
+		hosts = []netmon.HostView{}
+	}
+	writeJSON(w, map[string]any{"total": len(hosts), "hosts": hosts})
+}
+
+// handleSeries returns time-bucketed activity for the trends charts.
+func (s *Server) handleSeries(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	window := time.Hour
+	if v := q.Get("window"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			window = d
+		}
+	}
+	buckets := atoiDefault(q.Get("buckets"), 60)
+	writeJSON(w, s.store.Series(window, buckets))
+}
+
+// handleExclusions lists (GET) or adds (POST) exclusions, reading and writing
+// the same YAML file the CLI and the running monitor use; the monitor reloads
+// it within ~10s.
+func (s *Server) handleExclusions(w http.ResponseWriter, r *http.Request) {
+	if s.opt.ExclusionsPath == "" {
+		http.Error(w, "exclusion management disabled (run with -exclusions/-timeline)", http.StatusServiceUnavailable)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		set, err := exclude.Load(s.opt.ExclusionsPath)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		items := set.List()
+		writeJSON(w, map[string]any{"total": len(items), "exclusions": items, "path": s.opt.ExclusionsPath})
+	case http.MethodPost:
+		var in exclude.Exclusion
+		if err := decodeJSON(w, r, &in); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		in.Added = time.Now()
+		if err := in.Validate(); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		set, err := exclude.Load(s.opt.ExclusionsPath)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		items := append(set.List(), in)
+		if err := exclude.Save(s.opt.ExclusionsPath, items); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, map[string]any{"total": len(items), "exclusions": items})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// handleExclusionDelete removes one exclusion by id or list index (POST).
+func (s *Server) handleExclusionDelete(w http.ResponseWriter, r *http.Request) {
+	if s.opt.ExclusionsPath == "" {
+		http.Error(w, "exclusion management disabled", http.StatusServiceUnavailable)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		ID    string `json:"id"`
+		Index *int   `json:"index"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	set, err := exclude.Load(s.opt.ExclusionsPath)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	items := set.List()
+	kept := make([]exclude.Exclusion, 0, len(items))
+	removed := 0
+	for i, e := range items {
+		if (req.Index != nil && i == *req.Index) || (req.ID != "" && e.ID == req.ID) {
+			removed++
+			continue
+		}
+		kept = append(kept, e)
+	}
+	if removed == 0 {
+		http.Error(w, "no matching exclusion", http.StatusNotFound)
+		return
+	}
+	if err := exclude.Save(s.opt.ExclusionsPath, kept); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]any{"total": len(kept), "exclusions": kept, "removed": removed})
+}
+
+// handleSuggestions mines the timeline for recurring benign alerts and returns
+// proposed exclusions not already covered by the current set (GET).
+func (s *Server) handleSuggestions(w http.ResponseWriter, r *http.Request) {
+	if s.opt.ExclusionsPath == "" || s.opt.TimelinePath == "" || s.opt.TimelinePath == "-" {
+		writeJSON(w, map[string]any{"total": 0, "suggestions": []any{}})
+		return
+	}
+	min := s.opt.SuggestMin
+	if v := r.URL.Query().Get("min"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			min = n
+		}
+	}
+	cur, _ := exclude.Load(s.opt.ExclusionsPath)
+	cands, err := suggest.FromTimeline(s.opt.TimelinePath, min, cur)
+	if err != nil {
+		writeJSON(w, map[string]any{"total": 0, "suggestions": []any{}})
+		return
+	}
+	writeJSON(w, map[string]any{"total": len(cands), "suggestions": cands, "min": min})
+}
+
+// decodeJSON reads a small JSON body into v, rejecting oversize or junk input.
+func decodeJSON(w http.ResponseWriter, r *http.Request, v any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if dec.More() {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(v)
+}
+
+func splitCSV(s string) []string {
+	if s == "" {
+		return nil
+	}
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func atoiDefault(s string, def int) int {
+	if n, err := strconv.Atoi(s); err == nil {
+		return n
+	}
+	return def
+}

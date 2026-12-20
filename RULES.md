@@ -1,0 +1,169 @@
+# Writing YAML detections
+
+philonitor loads detection rules from YAML files and runs them next to the built-in Go rules. The format is close to [Sigma](https://sigmahq.io). You write named **selections** of field matchers and combine them with a boolean **condition**.
+
+```sh
+sudo philonitor -rules rules/                 # files and/or directories, comma separated
+sudo philonitor -rules rules/ -no-builtin     # only your YAML rules
+philonitor -rules rules/ -validate            # check rules without loading BPF (no root)
+philonitor -list-fields exec                  # fields available for an event type
+philonitor -rules rules/ -list-rules          # everything that would run, with source file
+```
+
+Directories are searched recursively for `*.yml` / `*.yaml`. One file can hold several rules separated by `---`. If any rule is invalid, philonitor refuses to start and lists every error with its file, rule and line. Unknown keys such as a misspelt `severty:` are errors too.
+
+## Anatomy of a rule
+
+```yaml
+id: SUDO_SHELL_ESCAPE                 # required, unique, letters/digits/_ . -
+name: Root shell spawned from a pager or editor
+description: optional free text
+severity: high                        # info|low|medium (default)|high|critical
+mitre: [T1548.003]
+enabled: true                         # set false to keep a rule on disk but off
+event: exec                           # exec|exit|fork|net|file|syscall|any
+
+detection:
+  root_shell:                         # a selection: every key must match (AND)
+    euid: 0
+    name: [sh, bash, zsh]             # a list means any value (OR)
+  escape_parent:
+    parent.name: [vim, less, man, find]
+  launched_by_sudo:
+    ancestors.name: sudo              # list fields match if any element matches
+  condition: root_shell and escape_parent and launched_by_sudo
+
+message: "root shell via {parent.name}: {parent.cmdline}"   # {field} placeholders
+dedup_key: "{pid}"                    # optional; repeats with the same key are suppressed (-dedup)
+```
+
+### Selections
+
+- **Mapping:** every `field: value` pair must match (AND).
+- **List of mappings:** any one mapping must match (OR).
+
+  ```yaml
+  interactive:
+    - argc: 1
+    - args: [-i, --login]
+  ```
+- **List of values:** any value may match. Add `|all` to require every value.
+
+### Field modifiers
+
+You can chain modifiers onto a field name: `field|op|flag|flag`.
+
+| modifier | meaning |
+|---|---|
+| *(none)* / `eq` | equality: numbers compare numerically, booleans as booleans, `null` matches a missing or empty field |
+| `contains`, `startswith`, `endswith` | substring tests |
+| `re` | Go regular expression (RE2), unanchored, so use `^…$` to anchor |
+| `cidr` | IP address in a prefix, e.g. `dst\|cidr: [10.0.0.0/8, "fd00::/8"]` |
+| `gt`, `gte`, `lt`, `lte` | numeric comparison |
+| `exists` | `true` / `false`: field present and non-empty |
+| `anybits`, `allbits` | numeric bit tests, e.g. `arg2\|anybits: 0o6000` (setuid/setgid bit in a chmod mode) |
+| `all` | every listed value must match (default: any) |
+| `i` / `nocase` | case-insensitive |
+
+### Condition
+
+```
+selection
+a and b
+a and not (b or c)
+1 of sel_*        # any selection whose name matches the glob
+all of sel_*
+1 of them         # any selection
+```
+
+Precedence is `not` > `and` > `or`. If a rule has a single selection, you can leave out `condition`.
+
+### Thresholds (aggregation)
+
+With a `threshold`, a rule fires only when its condition has matched `count` times within `window`, per `group_by` key. Add `distinct` to count distinct values of that field instead of matches. It fires once per window per key, and `{count}` is available in the message.
+
+```yaml
+threshold:
+  count: 10
+  window: 60s
+  group_by: [pid]
+  distinct: dst
+```
+
+### Telemetry a rule needs
+
+The kernel only sends some data to userspace on request. A rule declares what it needs, and philonitor configures the kernel side at startup:
+
+```yaml
+syscalls: [userfaultfd, process_vm_writev]   # for event: syscall rules
+paths:                                       # for event: file rules
+  - prefix: /root/.aws/                      # report any open
+  - prefix: /etc/docker/
+    write_only: true                         # only write/create/truncate opens
+```
+
+A prefix may contain shell globs (`/home/*/.config/autostart/`). Globs are expanded against the file system at startup, because the kernel filter matches literal prefixes only.
+
+**A `file` rule with `paths` only sees events under its own paths.** The kernel filter is shared by every rule, so without this scoping a rule that only says `write: true` would also fire for files that other rules asked for. A prefix marked `write_only` admits only modifying events.
+
+Without these, `syscall` and `file` rules only see the built-in watch list. That list covers ptrace, module loads, `memfd_create`, the setuid family and `bpf`, plus files like shadow, sudoers, cron, systemd, `ld.so.preload` and `.ssh`. Keep watched syscalls rare. Each call of a watched syscall crosses into userspace.
+
+## Fields
+
+Every event type has these:
+
+| field | type | notes |
+|---|---|---|
+| `event` | string | exec, exit, fork, net, file, syscall, enforce |
+| `pid` `tid` `ppid` `uid` `euid` `cgroup_id` | int | uid = real uid, euid = effective uid |
+| `comm` | string | kernel task name (15 chars) |
+| `user` `parent.user` | string | user name for uid (from `/etc/passwd`) |
+| `cwd` | string | working directory, read from `/proc` when first needed |
+| `exe` `name` `cmdline` `args` `argc` | string/list/int | process image; `name` = basename of exe |
+| `parent.pid` `parent.uid` `parent.euid` `parent.comm` `parent.exe` `parent.name` `parent.cmdline` `parent.args` | | |
+| `ancestors.name` `ancestors.exe` `ancestors.cmdline` | list | up to 16 ancestors; matches if any ancestor matches |
+
+Per event type:
+
+| event | fields |
+|---|---|
+| `exec` | `filename`, `args_truncated`, `argv0`–`argv9`, `prev.exe` `prev.name` `prev.cmdline` (the image that called execve) |
+| `exit` | `exit_code`, `signal` (non-zero if killed by a signal, e.g. 11 = SIGSEGV) |
+| `fork` | common fields only (the child; `ppid` is the forking process) |
+| `net` | `dir` (connect, accept, listen, udp_send), `initiated` (bool: connect or udp_send), `protocol` (tcp, udp), `src` `src_port` `dst` `dst_port`, `dst_loopback` `dst_private` `src_loopback` (bool) |
+| `file` | `path`, `path2` (rename/link destination, symlink target), `op` (open, unlink, rename, link, symlink, chmod, chown, utime, truncate, mknod), `syscall`, `flags` (open flags, int), `mode` (chmod/creat mode, int), `write` (bool: any modification, or an open for write/create/truncate) |
+| `syscall` | `syscall` (name), `nr`, `arg0`–`arg5` (raw integers), `str` (string argument, where captured) |
+| `enforce` | `action` (deny_exec, deny_mmap, deny_open, deny_signal, deny_ptrace, deny_write), `object` (file name), `ino`, `target` (pid for signals/ptrace) |
+
+On a `listen` event the bound address is in `src` / `src_port`.
+
+## Sigma rules
+
+`-sigma DIR` imports [Sigma](https://github.com/SigmaHQ/sigma) rules, for example the `rules/linux` tree of SigmaHQ. Rules that philonitor cannot observe are skipped and listed by `-validate`, along with the reason.
+
+| Sigma log source | philonitor event | notable field mappings |
+|---|---|---|
+| `category: process_creation` | exec | `Image`→exe, `CommandLine`→cmdline, `ParentImage`→parent.exe, `User`→user, `CurrentDirectory`→cwd |
+| `category: network_connection` | net | `DestinationIp`→dst, `DestinationPort`→dst_port, `Initiated`→initiated |
+| `category: file_event` / `file_create` / `file_change` | file (writes) | `TargetFilename`→path |
+| `category: file_delete` / `file_rename` | file (op unlink / rename) | `TargetFilename`→path |
+| `service: auditd` | EXECVE→exec, PATH→file, SYSCALL→syscall | `a0`…`a9`→argv, `name`→path, `SYSCALL`→syscall |
+
+Supported: modifiers `contains startswith endswith re (i/m/s) cidr base64 base64offset windash gt gte lt lte exists all cased`, the `*` and `?` wildcards, keyword lists, and the full condition grammar. Matching is case-insensitive, as in Sigma. `attack.tNNNN` tags become MITRE ids, and the level becomes the severity. File rules ask for their path prefixes automatically, and syscall rules for their syscalls (except very frequent ones such as `execve`). Rule ids are `SIGMA-<uuid>`.
+
+Flags: `-sigma-min-severity` (default low), `-sigma-all-statuses` (also deprecated/unsupported rules).
+
+## ATT&CK coverage
+
+`philonitor mitre -rules rules [-sigma …]` prints the techniques covered by the loaded rules, one block per tactic, against a catalog of Linux techniques that are observable from this telemetry. `-gaps` also lists uncovered techniques. `-layer coverage.json` writes an [ATT&CK Navigator](https://mitre-attack.github.io/attack-navigator/) layer. Unknown or non-Linux technique ids are reported, which catches typos.
+
+## Examples
+
+`rules/` contains working examples for every event type, including thresholds and rules that request extra telemetry. `./scripts/simulate.sh yaml` triggers most of them harmlessly.
+
+## When to write Go instead
+
+YAML handles stateless matching and count/distinct thresholds over one kind of event. Write a Go rule in `internal/detect/rules.go` when you need any of these:
+- correlation across event types (for example, connect then exec)
+- reading `/proc` at alert time
+- custom state

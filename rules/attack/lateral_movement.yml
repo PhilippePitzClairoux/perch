@@ -1,0 +1,52 @@
+# MITRE ATT&CK - Lateral Movement (TA0008)
+
+id: SSH_PASSWORD_ON_CMDLINE
+name: SSH used with a password on the command line
+severity: medium
+mitre: [T1021.004, T1078]
+event: exec
+detection:
+  sshpass:
+    name: sshpass
+  condition: sshpass
+message: "{cmdline}"
+dedup_key: "{ppid}"
+---
+id: SSH_NONINTERACTIVE_SPRAY
+name: Non-interactive SSH to many hosts with host key checking disabled
+severity: medium
+mitre: [T1021.004]
+event: exec
+detection:
+  ssh:
+    name: [ssh, sshpass]
+    cmdline|re: 'StrictHostKeyChecking=(no|off)|UserKnownHostsFile=/dev/null|BatchMode=yes'
+  condition: ssh
+threshold: {count: 5, window: 2m, group_by: [ppid], distinct: cmdline}
+message: "{count} SSH sessions with host key checking disabled from {parent.name}"
+---
+id: TOOL_PUSHED_TO_REMOTE_TEMP
+name: File copied to a remote host's temp directory
+severity: low
+mitre: [T1570]
+event: exec
+detection:
+  copy:
+    name: [scp, rsync, sftp, pscp]
+    cmdline|re: '\S+@?\S+:(/tmp|/dev/shm|/var/tmp)/'
+  condition: copy
+message: "{cmdline}"
+dedup_key: "{ppid}"
+---
+id: REMOTE_EXEC_FRAMEWORK
+name: Remote execution framework used
+severity: medium
+mitre: [T1021, T1072]
+event: exec
+detection:
+  rce:
+    - name|re: '^(pssh|parallel-ssh|pdsh|clush|evil-winrm|impacket-.*|psexec\.py|wmiexec\.py|smbexec\.py)$'
+    - cmdline|re: '(?i)(psexec|wmiexec|smbexec|atexec|dcomexec)\.py'
+  condition: rce
+message: "{cmdline}"
+dedup_key: "{ppid}"

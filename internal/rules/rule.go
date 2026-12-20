@@ -1,0 +1,347 @@
+package rules
+
+import (
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/philonitor/philonitor/internal/detect"
+	"github.com/philonitor/philonitor/internal/event"
+	"github.com/philonitor/philonitor/internal/syscalls"
+)
+
+var idRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]*$`)
+
+// maxSelections bounds the selections of one rule so that OnEvent can
+// cache their results in a bitmask.
+const maxSelections = 64
+
+// placeholder matches {field} in message / dedup_key templates.
+var placeholder = regexp.MustCompile(`\{([a-z0-9_.]+)\}`)
+
+// Rule is a compiled YAML rule. It implements detect.Rule and
+// detect.AnyRule.
+type Rule struct {
+	meta       detect.Meta
+	File       string
+	kind       string
+	typ        event.Type  // 0 for "any"
+	selections []selection // indexed as in cond
+	cond       cond
+	message    string
+	dedupKey   string
+	threshold  *threshold
+	// Telemetry the rule needs from the kernel.
+	syscalls []string
+	paths    []PathSpec
+	// scope restricts file events to the rule's own paths: the kernel
+	// filter is shared by all rules, so other rules' prefixes reach us too.
+	scope []pathScope
+	// Format is "yaml" for native rules and "sigma" for imported ones.
+	Format string
+}
+
+// Syscalls returns the syscalls the rule needs emitted as events.
+func (r *Rule) Syscalls() []string { return r.syscalls }
+
+// Paths returns the path prefixes the rule needs monitored.
+func (r *Rule) Paths() []PathSpec { return r.paths }
+
+type pathScope struct {
+	prefix    string
+	glob      *regexp.Regexp // non-nil for patterns with * ? [
+	writeOnly bool
+}
+
+func (s pathScope) match(path string) bool {
+	if s.glob != nil {
+		return s.glob.MatchString(path)
+	}
+	return strings.HasPrefix(path, s.prefix)
+}
+
+// globPrefix compiles a path glob into a regexp matching paths that start
+// with it; wildcards do not cross "/".
+func globPrefix(p string) *regexp.Regexp {
+	var b strings.Builder
+	b.WriteByte('^')
+	for i := 0; i < len(p); i++ {
+		switch c := p[i]; c {
+		case '*':
+			b.WriteString(`[^/]*`)
+		case '?':
+			b.WriteString(`[^/]`)
+		case '[':
+			j := strings.IndexByte(p[i:], ']')
+			if j < 0 {
+				b.WriteString(`\[`)
+				continue
+			}
+			class := p[i+1 : i+j]
+			if strings.HasPrefix(class, "!") {
+				class = "^" + class[1:]
+			}
+			b.WriteString("[" + class + "]")
+			i += j
+		default:
+			b.WriteString(regexp.QuoteMeta(string(c)))
+		}
+	}
+	return regexp.MustCompile(b.String())
+}
+
+// inScope reports whether a file event concerns one of the rule's paths.
+func (r *Rule) inScope(e *event.File) bool {
+	for _, s := range r.scope {
+		if s.writeOnly && !e.Write() {
+			continue
+		}
+		if s.match(e.Path) || e.Path2 != "" && s.match(e.Path2) {
+			return true
+		}
+	}
+	return false
+}
+
+type threshold struct {
+	count    int
+	window   time.Duration
+	groupBy  []string
+	distinct string
+	buckets  map[string]*bucket
+}
+
+type bucket struct {
+	start    time.Time
+	n        int
+	distinct map[string]struct{}
+	fired    bool
+}
+
+// Meta implements detect.Rule.
+func (r *Rule) Meta() detect.Meta { return r.meta }
+
+// Compile validates and compiles a spec.
+func Compile(s Spec) (*Rule, error) {
+	if !idRe.MatchString(s.ID) {
+		return nil, fmt.Errorf("id %q must start with a letter and contain only letters, digits, _ . -", s.ID)
+	}
+	r := &Rule{
+		meta:     detect.Meta{ID: s.ID, Name: s.Name, MITRE: s.MITRE, Description: s.Description, Severity: detect.SevMedium},
+		kind:     strings.ToLower(s.Event),
+		message:  s.Message,
+		dedupKey: s.DedupKey,
+		syscalls: slices.Clone(s.Syscalls),
+		paths:    slices.Clone(s.Paths),
+	}
+	if r.meta.Name == "" {
+		r.meta.Name = s.ID
+	}
+	if s.Severity != "" {
+		sev, err := detect.ParseSeverity(s.Severity)
+		if err != nil {
+			return nil, err
+		}
+		r.meta.Severity = sev
+	}
+	if _, ok := eventFields[r.kind]; !ok {
+		return nil, fmt.Errorf("event must be one of exec, exit, fork, net, file, syscall, enforce, any; got %q", s.Event)
+	}
+	r.typ = eventTypes[r.kind]
+
+	for _, sc := range s.Syscalls {
+		if _, ok := syscalls.Number(sc); !ok {
+			return nil, fmt.Errorf("unknown syscall %q in syscalls", sc)
+		}
+	}
+	for _, p := range s.Paths {
+		if !strings.HasPrefix(p.Prefix, "/") || len(p.Prefix) >= 256 {
+			return nil, fmt.Errorf("paths: prefix %q must be an absolute path shorter than 256 bytes", p.Prefix)
+		}
+		if _, err := filepath.Match(p.Prefix, ""); err != nil {
+			return nil, fmt.Errorf("paths: bad glob %q: %w", p.Prefix, err)
+		}
+		sc := pathScope{prefix: p.Prefix, writeOnly: p.WriteOnly}
+		if strings.ContainsAny(p.Prefix, "*?[") {
+			sc.glob = globPrefix(p.Prefix)
+		}
+		r.scope = append(r.scope, sc)
+	}
+
+	// detection: { <name>: selection..., condition: "..." }
+	d := &s.Detection
+	if d.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("detection must be a mapping of selections plus a condition")
+	}
+	var condSrc string
+	var names []string
+	for i := 0; i+1 < len(d.Content); i += 2 {
+		k, v := d.Content[i], d.Content[i+1]
+		if k.Value == "condition" {
+			if v.Kind != yaml.ScalarNode {
+				return nil, fmt.Errorf("line %d: condition must be a string", v.Line)
+			}
+			condSrc = v.Value
+			continue
+		}
+		if slices.Contains(names, k.Value) {
+			return nil, fmt.Errorf("line %d: duplicate selection %q", k.Line, k.Value)
+		}
+		if k.Value == "them" || k.Value == "not" || k.Value == "and" || k.Value == "or" {
+			return nil, fmt.Errorf("line %d: %q is reserved", k.Line, k.Value)
+		}
+		sel, err := compileSelection(r.kind, v)
+		if err != nil {
+			return nil, fmt.Errorf("selection %q: %w", k.Value, err)
+		}
+		r.selections = append(r.selections, sel)
+		names = append(names, k.Value)
+	}
+	if len(names) == 0 {
+		return nil, fmt.Errorf("detection has no selections")
+	}
+	if len(names) > maxSelections {
+		return nil, fmt.Errorf("detection has %d selections; at most %d are allowed", len(names), maxSelections)
+	}
+	if condSrc == "" {
+		if len(names) != 1 {
+			return nil, fmt.Errorf("detection has several selections but no condition")
+		}
+		condSrc = names[0]
+	}
+	c, err := parseCondition(condSrc, names)
+	if err != nil {
+		return nil, err
+	}
+	r.cond = c
+
+	if t := s.Threshold; t != nil {
+		if t.Count < 1 {
+			return nil, fmt.Errorf("threshold.count must be >= 1")
+		}
+		w, err := time.ParseDuration(t.Window)
+		if err != nil || w <= 0 {
+			return nil, fmt.Errorf("threshold.window: invalid duration %q", t.Window)
+		}
+		for _, f := range t.GroupBy {
+			if !validField(r.kind, f) {
+				return nil, fmt.Errorf("threshold.group_by: unknown field %q", f)
+			}
+		}
+		if t.Distinct != "" && !validField(r.kind, t.Distinct) {
+			return nil, fmt.Errorf("threshold.distinct: unknown field %q", t.Distinct)
+		}
+		r.threshold = &threshold{count: t.Count, window: w, groupBy: t.GroupBy, distinct: t.Distinct, buckets: map[string]*bucket{}}
+	}
+
+	for _, tmpl := range []string{r.message, r.dedupKey} {
+		for _, m := range placeholder.FindAllStringSubmatch(tmpl, -1) {
+			if m[1] != "count" && !validField(r.kind, m[1]) {
+				return nil, fmt.Errorf("template placeholder {%s} is not a field of event %q", m[1], r.kind)
+			}
+		}
+	}
+	return r, nil
+}
+
+// OnEvent implements detect.AnyRule.
+func (r *Rule) OnEvent(c *detect.Ctx, ev event.Event) *detect.Finding {
+	if r.typ != 0 && ev.Hdr().Type != r.typ {
+		return nil
+	}
+	if f, ok := ev.(*event.File); ok && len(r.scope) > 0 && !r.inScope(f) {
+		return nil
+	}
+	res := &resolver{ev: ev, ctx: c}
+	var done, val uint64 // per-selection cache, bit i = selection i
+	matched := r.cond.eval(func(i int) bool {
+		bit := uint64(1) << i
+		if done&bit == 0 {
+			done |= bit
+			if r.selections[i].match(res) {
+				val |= bit
+			}
+		}
+		return val&bit != 0
+	})
+	if !matched {
+		return nil
+	}
+
+	f := &detect.Finding{}
+	count := 1
+	if t := r.threshold; t != nil {
+		var key strings.Builder
+		for _, g := range t.groupBy {
+			v, _ := res.get(g)
+			key.WriteString(toString(v))
+			key.WriteByte(0)
+		}
+		k := key.String()
+		now := ev.Hdr().Time
+		b := t.buckets[k]
+		if b == nil || now.Sub(b.start) > t.window {
+			b = &bucket{start: now}
+			if t.distinct != "" {
+				b.distinct = map[string]struct{}{}
+			}
+			t.buckets[k] = b
+		}
+		if t.distinct != "" {
+			v, _ := res.get(t.distinct)
+			b.distinct[toString(v)] = struct{}{}
+			b.n = len(b.distinct)
+		} else {
+			b.n++
+		}
+		if b.fired || b.n < t.count {
+			return nil
+		}
+		b.fired = true
+		count = b.n
+		f.Key = strings.ReplaceAll(k, "\x00", "|")
+		f.Details = map[string]any{"count": b.n, "window": t.window.String()}
+	}
+
+	if r.message != "" {
+		f.Message = expand(r.message, res, count)
+	} else {
+		f.Message = r.meta.Name
+	}
+	if r.dedupKey != "" {
+		f.Key = expand(r.dedupKey, res, count)
+	}
+	return f
+}
+
+// GC drops expired threshold buckets; called by the engine.
+func (r *Rule) GC(now time.Time) {
+	if r.threshold == nil {
+		return
+	}
+	for k, b := range r.threshold.buckets {
+		if now.Sub(b.start) > 2*r.threshold.window {
+			delete(r.threshold.buckets, k)
+		}
+	}
+}
+
+func expand(tmpl string, res *resolver, count int) string {
+	return placeholder.ReplaceAllStringFunc(tmpl, func(m string) string {
+		name := m[1 : len(m)-1]
+		if name == "count" {
+			return strconv.Itoa(count)
+		}
+		v, ok := res.get(name)
+		if !ok {
+			return "<none>"
+		}
+		return toString(v)
+	})
+}

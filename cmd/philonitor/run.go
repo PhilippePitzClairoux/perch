@@ -1,0 +1,793 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/cilium/ebpf"
+
+	"github.com/philonitor/philonitor/internal/behavior"
+	"github.com/philonitor/philonitor/internal/detect"
+	"github.com/philonitor/philonitor/internal/event"
+	"github.com/philonitor/philonitor/internal/exclude"
+	"github.com/philonitor/philonitor/internal/integrity"
+	"github.com/philonitor/philonitor/internal/intel"
+	"github.com/philonitor/philonitor/internal/netmon"
+	"github.com/philonitor/philonitor/internal/output"
+	"github.com/philonitor/philonitor/internal/probe"
+	"github.com/philonitor/philonitor/internal/proc"
+	"github.com/philonitor/philonitor/internal/response"
+	"github.com/philonitor/philonitor/internal/rules"
+	"github.com/philonitor/philonitor/internal/scan"
+	"github.com/philonitor/philonitor/internal/suggest"
+	"github.com/philonitor/philonitor/internal/timeline"
+)
+
+func runMonitor(args []string) error {
+	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	var (
+		jsonOut    = fs.Bool("json", false, "emit JSON lines instead of text")
+		showEvents = fs.String("events", "", "raw event types to print: comma list of exec,exit,fork,net,file,syscall,enforce or 'all'")
+		pidFilter  = fs.Uint("pid", 0, "only print raw events for this pid (alerts unaffected)")
+		minSev     = fs.String("min-severity", "low", "minimum alert severity: info|low|medium|high|critical")
+		disable    = fs.String("disable", "", "comma separated rule IDs to disable")
+		dedup      = fs.Duration("dedup", time.Minute, "suppress repeated identical alerts within this window")
+		statsEvery = fs.Duration("stats", 0, "print syscall statistics at this interval (0 = off)")
+		top        = fs.Int("top", 8, "number of entries in statistics output")
+		rateLimit  = fs.Float64("syscall-rate", 100000, "SYSCALL_FLOOD threshold in syscalls/sec per process (0 = off)")
+		extraWatch = fs.String("watch", "", "extra syscalls to emit as events (comma separated names)")
+		extraPaths = fs.String("paths", "", "extra sensitive path prefixes to monitor for any access (comma separated)")
+		listRules  = fs.Bool("list-rules", false, "list detection rules and exit")
+		validate   = fs.Bool("validate", false, "load and validate -rules/-sigma, then exit (no root needed)")
+		listFields = fs.String("list-fields", "", "print the fields rules can match for an event type (exec|exit|fork|net|file|syscall|enforce|any) and exit")
+		verbose    = fs.Bool("v", false, "verbose logging")
+
+		stateDir    = fs.String("state-dir", defaultStateDir, "directory for quarantine, blocklist and intel cache")
+		doScan      = fs.Bool("scan", true, "hash and inspect every executed image (intel hashes, YARA, package integrity, packers)")
+		sweep       = fs.Bool("sweep", true, "scan the images of already running processes at startup")
+		verifyPkgs  = fs.Bool("verify-packages", true, "check executed system binaries against the dpkg/rpm database")
+		yaraPaths   = fs.String("yara", "", "YARA rule files or directories (comma separated; needs a -tags yara build)")
+		clamavPaths = fs.String("clamav", "", "ClamAV hash-signature DBs — .hdb/.hsb or .cvd/.cld (comma-separated files or dirs)")
+		scanWorkers = fs.Int("scan-workers", 2, "concurrent file scanners")
+		scanMax     = fs.Int64("scan-max-size", 128<<20, "largest file (bytes) to hash/YARA-scan")
+		scanExcl    = fs.String("scan-exclude", "", "path prefixes not to scan (comma separated)")
+
+		respond    = fs.String("respond", "", "active responses to malicious images: comma list of kill,quarantine,block (off by default)")
+		killRules  = fs.String("kill-on", "", "also kill processes that trigger these rule IDs (needs -respond kill)")
+		respondSev = fs.String("respond-severity", "high", "minimum scanner verdict severity that triggers -respond")
+		respExcl   = fs.String("respond-exclude", "", "path prefixes never killed/quarantined (comma separated)")
+		protect    = fs.Bool("protect", false, "BPF LSM self-protection: deny signals, ptrace and writes to philonitor's process and files")
+		enforce    = fs.Bool("enforce", true, "load the BPF LSM blocker when -respond block or a blocklist is used")
+
+		integ      = fs.Bool("integrity", true, "periodic tamper checks: own files, canary, BPF programs, kprobes, taint, hidden modules/processes")
+		integEvery = fs.Duration("integrity-interval", 30*time.Second, "interval of the integrity checks")
+		ctlPath    = fs.String("control", defaultControlSocket, "control socket for \"philonitor stop\" ('' = off)")
+
+		exclFile     = fs.String("exclusions", "", "YAML exclusions (allowlist) file; suppresses matching alerts and response (default <state-dir>/exclusions.yml)")
+		showExcluded = fs.Bool("show-excluded", false, "still print alerts suppressed by exclusions (dimmed, no response)")
+
+		behave       = fs.Bool("behavior", true, "behavioural analytics: learn a per-executable baseline and flag novel child processes and outbound ports")
+		behaveState  = fs.String("behavior-state", "", "behavioural baseline file (default <state-dir>/behavior.json)")
+		behaveMinObs = fs.Uint64("behavior-min-obs", 30, "observations before a program's baseline is trusted (warm-up)")
+		behaveMinAge = fs.Duration("behavior-min-age", 15*time.Minute, "age before a program's baseline is trusted (warm-up)")
+		suggestExcl  = fs.Bool("suggest-exclusions", true, "log an exclusion suggestion when a non-malware rule repeatedly fires for the same program")
+		suggestAfter = fs.Int("suggest-threshold", 25, "alerts for the same (rule, program) before a suggestion is logged")
+
+		tl         = fs.Bool("timeline", false, "record every event, alert and response to a durable timeline and serve a local web GUI")
+		tlAddr     = fs.String("timeline-addr", "127.0.0.1:7117", "address for the timeline web GUI ('' = persist only, no GUI); bind to loopback only")
+		tlFile     = fs.String("timeline-file", "", "timeline NDJSON path (default <state-dir>/timeline.ndjson; '-' disables disk persistence)")
+		tlCompress = fs.Bool("timeline-compress", false, "gzip the on-disk timeline (also implied when -timeline-file ends in .gz)")
+		tlMax      = fs.Int("timeline-max", 50000, "events kept in memory for the GUI (all are still written to disk)")
+		tlMaxSize  = fs.Int64("timeline-max-size", 512<<20, "rotate the timeline file past this many bytes (one .1 kept)")
+	)
+	rf := addRuleFlags(fs)
+	inf := addIntelFlags(fs)
+	fs.Parse(args)
+	setupLog(*verbose)
+
+	sev, err := detect.ParseSeverity(*minSev)
+	if err != nil {
+		return err
+	}
+	if *listFields != "" {
+		for _, f := range rules.FieldsFor(*listFields) {
+			fmt.Println(f)
+		}
+		return nil
+	}
+	ruleSet, err := rf.load()
+	if err != nil {
+		return err
+	}
+	if *validate {
+		for _, r := range ruleSet.Rules {
+			m := r.Meta()
+			fmt.Printf("ok  %-40s %-9s %s\n", m.ID, m.Severity, r.File)
+		}
+		for _, s := range ruleSet.Skipped {
+			fmt.Printf("skip %s (%s): %s\n", s.File, s.Title, s.Reason)
+		}
+		fmt.Printf("%d rule(s) valid", len(ruleSet.Rules))
+		if len(ruleSet.Skipped) > 0 {
+			fmt.Printf(", %d skipped", len(ruleSet.Skipped))
+		}
+		if len(ruleSet.Syscalls) > 0 {
+			fmt.Printf("; extra syscalls: %s", strings.Join(ruleSet.Syscalls, ","))
+		}
+		if len(ruleSet.Paths) > 0 {
+			fmt.Printf("; extra paths: %d", len(ruleSet.Paths))
+		}
+		fmt.Println()
+		return nil
+	}
+	actions := map[string]bool{}
+	for _, a := range splitList(*respond) {
+		if a != "kill" && a != "quarantine" && a != "block" {
+			return fmt.Errorf("-respond: unknown action %q (valid: kill, quarantine, block)", a)
+		}
+		actions[a] = true
+	}
+	respSev, err := detect.ParseSeverity(*respondSev)
+	if err != nil {
+		return err
+	}
+
+	// ---- threat intel
+	icfg, err := inf.config(*stateDir)
+	if err != nil {
+		return err
+	}
+	intelMgr := intel.NewManager(icfg)
+
+	// ---- protected files: binary, rules, feeds, state
+	self, _ := os.Executable()
+	protectedFiles := integrity.ExpandFiles(append(append([]string{self}, rf.paths()...),
+		append(append(splitList(*yaraPaths), splitList(*clamavPaths)...), icfg.Files...)...))
+	protectedPrefixes := slices.Clone(protectedFiles)
+
+	procs := proc.NewTable()
+	extra := make([]detect.Rule, 0, len(ruleSet.Rules)+8)
+	for _, r := range ruleSet.Rules {
+		extra = append(extra, r)
+	}
+	if intelMgr.Enabled() {
+		extra = append(extra, intel.Rules(intelMgr)...)
+	}
+	extra = append(extra, integrity.Rules(protectedPrefixes)...)
+
+	// ---- behavioural analytics: per-executable statistical baselines
+	var profiler *behavior.Profiler
+	if *behave {
+		bpath := *behaveState
+		if bpath == "" {
+			bpath = filepath.Join(*stateDir, "behavior.json")
+		}
+		profiler = behavior.New(behavior.Config{Path: bpath, MinObs: *behaveMinObs, MinAge: *behaveMinAge})
+		extra = append(extra, behavior.Rules(profiler)...)
+	}
+
+	engine := detect.NewEngine(procs, detect.Options{
+		MinSeverity: sev, Dedup: *dedup, Disabled: splitList(*disable), NoBuiltin: *rf.noBuiltin, Extra: extra,
+	})
+
+	if *listRules {
+		src := map[string]string{}
+		for _, r := range engine.Rules() {
+			if yr, ok := r.(*rules.Rule); ok {
+				src[r.Meta().ID] = yr.File
+			}
+		}
+		for _, m := range allMetas(engine, *rateLimit) {
+			s := src[m.ID]
+			if s == "" {
+				s = "builtin"
+			}
+			fmt.Printf("%-34s %-9s %-60s %-28s %s\n", m.ID, m.Severity, trunc(m.Name, 60), strings.Join(m.MITRE, ","), s)
+		}
+		return nil
+	}
+
+	if os.Geteuid() != 0 {
+		return fmt.Errorf("must run as root (or with CAP_BPF+CAP_PERFMON+CAP_SYS_RESOURCE)")
+	}
+	printEv, err := parseEventTypes(*showEvents)
+	if err != nil {
+		return err
+	}
+	printer := output.New(os.Stdout, *jsonOut)
+
+	// ---- telemetry configuration
+	cfg := probe.Config{WatchSyscalls: defaultWatch(), SensitivePaths: defaultPaths()}
+	for name, mode := range integrity.WatchSyscalls {
+		if mode == "self0" {
+			if cfg.WatchSyscalls[name]&probe.WatchEmit == 0 {
+				cfg.WatchSyscalls[name] |= probe.WatchSelf0
+			}
+		} else {
+			cfg.WatchSyscalls[name] |= probe.WatchEmit
+		}
+	}
+	for _, s := range splitList(*extraWatch) {
+		cfg.WatchSyscalls[s] |= probe.WatchEmit
+	}
+	for _, p := range splitList(*extraPaths) {
+		cfg.SensitivePaths = append(cfg.SensitivePaths, probe.SensitivePath{Prefix: p})
+	}
+	for _, sc := range ruleSet.Syscalls {
+		cfg.WatchSyscalls[sc] |= probe.WatchEmit
+	}
+	for _, p := range protectedPrefixes {
+		cfg.SensitivePaths = append(cfg.SensitivePaths, probe.SensitivePath{Prefix: p, WriteOnly: true})
+	}
+	cfg.SensitivePaths = mergePaths(cfg.SensitivePaths, rules.ExpandPaths(ruleSet.Paths))
+
+	if err := procs.Seed(); err != nil {
+		slog.Warn("seeding process table from /proc failed", "err", err)
+	}
+	p, err := probe.Load(cfg)
+	if err != nil {
+		return err
+	}
+
+	// ---- BPF LSM enforcer
+	var enf *probe.Enforcer
+	blocklistFile := filepath.Join(*stateDir, "blocklist.json")
+	_, haveBlocklist := os.Stat(blocklistFile)
+	wantBlock := *enforce && (actions["block"] || haveBlocklist == nil)
+	if wantBlock || *protect {
+		if ok, known := probe.LSMAvailable(); known && !ok {
+			slog.Warn("BPF LSM is not enabled (boot with lsm=...,bpf); blocking falls back to kill-on-exec, -protect is unavailable")
+		} else if enf, err = probe.LoadEnforcer(probe.EnforceConfig{Block: wantBlock, Protect: *protect}); err != nil {
+			slog.Warn("BPF LSM enforcer unavailable; blocking falls back to kill-on-exec", "err", err)
+			enf = nil
+		}
+	}
+	if enf != nil {
+		for _, sk := range enf.Skipped {
+			slog.Warn("LSM hook unavailable on this kernel", "detail", sk)
+		}
+	}
+	var protectedInodes []probe.Inode
+	if enf != nil && *protect {
+		for _, f := range protectedFiles {
+			if in, err := probe.InodeOf(f); err == nil {
+				enf.Protect(in)
+				protectedInodes = append(protectedInodes, in)
+			}
+		}
+	}
+
+	// ---- responder (also needed to enforce an existing blocklist)
+	var resp *response.Responder
+	if len(actions) > 0 || haveBlocklist == nil {
+		resp, err = response.New(response.Config{
+			Kill: actions["kill"], Quarantine: actions["quarantine"], Block: actions["block"],
+			KillRules: splitList(*killRules), MinSeverity: respSev, Exclude: splitList(*respExcl), StateDir: *stateDir,
+		}, enf)
+		if err != nil {
+			return err
+		}
+		for _, a := range resp.LoadBlocklist() {
+			printer.Record("response", a.String(), a)
+		}
+	}
+
+	// ---- exclusions (allowlist): suppress matching alerts and response.
+	exclPath := *exclFile
+	if exclPath == "" {
+		exclPath = filepath.Join(*stateDir, "exclusions.yml")
+	}
+	var exclSet atomic.Pointer[exclude.Set]
+	exclSet.Store(exclude.NewSet(nil))
+	var exclMtime time.Time
+	loadExclusions := func() {
+		st, err := os.Stat(exclPath)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				slog.Warn("exclusions", "err", err)
+			}
+			return
+		}
+		if st.ModTime().Equal(exclMtime) {
+			return
+		}
+		set, err := exclude.Load(exclPath)
+		if err != nil {
+			slog.Warn("exclusions", "err", err)
+			return
+		}
+		exclMtime = st.ModTime()
+		exclSet.Store(set)
+		slog.Info("exclusions loaded", "file", exclPath, "count", set.Len())
+	}
+	loadExclusions()
+	engine.SetExclude(func(ruleID, comm, exe, cmdline string, pid, uid uint32) (bool, string) {
+		return exclSet.Load().Match(ruleID, comm, exe, cmdline, pid, uid)
+	})
+	resp.SetExcluded(func(exe, comm string, pid, uid uint32) bool {
+		ok, _ := exclSet.Load().Match("", comm, exe, "", pid, uid)
+		return ok
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Declared here so the scanner/alert closures below capture it; created
+	// further down once stateDir and ctx are settled.
+	var tlStore *timeline.Store
+	hostReg := netmon.New(netmon.Config{}) // foreign-host registry (fed below)
+
+	// ---- intel + YARA
+	if intelMgr.Enabled() {
+		if err := intelMgr.Rebuild(); err != nil {
+			slog.Warn("threat intel", "err", err)
+		}
+	}
+	yr, err := loadYara(splitList(*yaraPaths), intelMgr.Store().Yara)
+	if err != nil {
+		return err
+	}
+	for _, s := range yr.Skipped() {
+		slog.Warn("YARA rule skipped", "rule", s)
+	}
+	clamDB, err := loadClam(splitList(*clamavPaths))
+	if err != nil {
+		return err
+	}
+	if clamDB != nil {
+		st := clamDB.Stats()
+		slog.Info("ClamAV signatures loaded", "files", st.Files, "md5", st.MD5, "sha1", st.SHA1,
+			"sha256", st.SHA256, "allow", st.Allow, "skipped", st.Skipped)
+	}
+
+	// ---- scanner
+	var scanner *scan.Scanner
+	var scanWG sync.WaitGroup
+	if *doScan {
+		scanner = scan.New(scan.Config{
+			Workers: *scanWorkers, MaxSize: *scanMax, Intel: intelMgr.Store, Yara: yr, Clam: clamDB,
+			Packages: *verifyPkgs, Exclude: splitList(*scanExcl),
+		})
+		scanner.Start(ctx, func(r scan.Result) {
+			alerts := scan.Findings(r)
+			h := &event.Header{PID: r.PID, Comm: r.Comm, Time: time.Now()}
+			if pr, ok := procs.Get(r.PID); ok {
+				h.PPID, h.UID, h.EUID = pr.PPID, pr.UID, pr.EUID
+			}
+			for _, a := range alerts {
+				engine.Raise(a.Meta, a.Finding, h)
+			}
+			for _, a := range resp.OnScan(r, alerts) {
+				printer.Record("response", a.String(), a)
+				tlStore.AppendResponse(a.Kind, a.String(), a.PID, a)
+			}
+		})
+	}
+	var yaraMu sync.Mutex
+	intelMgr.OnUpdate = func(s *intel.Store) {
+		slog.Info("threat intel loaded", "indicators", s.Len(), "yara_rules", len(s.Yara), "by_kind", fmt.Sprint(s.Counts()))
+		if scanner == nil {
+			return
+		}
+		scanner.Invalidate()
+		if len(s.Yara) > 0 && scan.YaraSupported {
+			yaraMu.Lock()
+			defer yaraMu.Unlock()
+			if y, err := loadYara(splitList(*yaraPaths), s.Yara); err == nil {
+				// The previous rule set may still be in use by a worker: leak
+				// it rather than risk a use-after-free (updates are hourly).
+				scanner.SetYara(y)
+			}
+		}
+	}
+	if intelMgr.Enabled() && (len(icfg.URLs) > 0 || icfg.OTXKey != "") {
+		go func() {
+			if err := intelMgr.Update(ctx); err != nil {
+				slog.Warn("threat intel update", "err", err)
+			}
+			intelMgr.Run(ctx, *inf.refresh)
+		}()
+	}
+
+	// ---- integrity
+	var integMon *integrity.Monitor
+	var integWG sync.WaitGroup
+	if *integ {
+		integMon = integrity.New(integrity.Config{
+			Interval: *integEvery, Files: protectedFiles, Canary: true, LivePIDs: procs.Live,
+			ProgramIDs: func() []ebpf.ProgramID {
+				ids := p.ProgramIDs()
+				if enf != nil {
+					ids = append(ids, enf.ProgramIDs()...)
+				}
+				return ids
+			},
+			// Re-apply enforcement-map entries an attacker may have flushed
+			// (e.g. bpftool map delete), and report how many were missing.
+			Reseal: func() int {
+				n := 0
+				if enf != nil {
+					for _, in := range protectedInodes {
+						if !enf.IsProtected(in) {
+							n++
+						}
+						enf.Protect(in)
+					}
+				}
+				n += resp.Reseal()
+				return n
+			},
+			// Sum of events dropped by a full ring buffer, across sensors.
+			Drops: func() uint64 {
+				d := p.Drops()
+				if enf != nil {
+					d += enf.Drops()
+				}
+				return d
+			},
+		}, func(m detect.Meta, f *detect.Finding) {
+			engine.Raise(m, f, &event.Header{PID: uint32(os.Getpid()), Comm: "philonitor", Time: time.Now()})
+		})
+		integMon.Baseline()
+	}
+
+	slog.Info("philonitor running", "rules", len(engine.Rules()), "yaml_rules", len(ruleSet.Rules),
+		"sigma_skipped", len(ruleSet.Skipped), "processes", procs.Len(), "watched_syscalls", len(cfg.WatchSyscalls),
+		"sensitive_paths", len(cfg.SensitivePaths), "scan", scanner != nil, "yara_rules", yr.Count(),
+		"intel_indicators", intelMgr.Store().Len(), "enforcer", enf != nil, "respond", *respond, "protect", enf != nil && *protect)
+
+	// ---- timeline (durable record of every event/alert + local web GUI)
+	if *tl {
+		file := *tlFile
+		switch file {
+		case "":
+			file = filepath.Join(*stateDir, "timeline.ndjson")
+		case "-":
+			file = "" // memory only
+		}
+		tlStore, err = timeline.New(timeline.Config{File: file, Max: *tlMax, MaxFileBytes: *tlMaxSize, Compress: *tlCompress})
+		if err != nil {
+			return fmt.Errorf("timeline: %w", err)
+		}
+		defer tlStore.Close()
+		if *tlAddr != "" {
+			if host, _, e := net.SplitHostPort(*tlAddr); e == nil {
+				if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+					slog.Warn("timeline web GUI is not bound to loopback; it exposes sensitive host telemetry with no authentication", "addr", *tlAddr)
+				}
+			}
+			srv := timeline.NewServer(tlStore, *tlAddr, timeline.Options{
+				ExclusionsPath: exclPath, TimelinePath: file, SuggestMin: *suggestAfter, Net: hostReg,
+			})
+			if addr, e := srv.Start(ctx); e != nil {
+				slog.Warn("timeline web GUI", "err", e)
+			} else {
+				slog.Info("timeline web GUI", "url", "http://"+addr)
+			}
+		}
+		if file != "" {
+			slog.Info("timeline recording", "file", file, "memory", *tlMax)
+		}
+	}
+
+	// ---- automatic exclusion suggestions from the live alert stream
+	var sugg *suggest.Tracker
+	if *suggestExcl {
+		sugg = suggest.NewTracker(*suggestAfter)
+	}
+
+	// ---- alert consumer
+	var alertWG sync.WaitGroup
+	alertWG.Add(1)
+	go func() {
+		defer alertWG.Done()
+		for a := range engine.Alerts() {
+			tlStore.AppendAlert(a) // recorded even when excluded, for audit
+			if a.Excluded {
+				if *showExcluded {
+					printer.Alert(a)
+				}
+				continue // suppressed: no console noise, no response
+			}
+			printer.Alert(a)
+			if c, ok := sugg.Observe(a.Rule.ID, a.Exe, a.Comm, a.Time); ok {
+				hint := "philonitor exclude add -rule " + c.Rule
+				if c.Exe != "" {
+					hint += " -exe " + c.Exe
+				} else {
+					hint += " -comm " + c.Comm
+				}
+				slog.Info("exclusion suggestion: rule keeps firing for one program; review and run the hint if benign",
+					"rule", c.Rule, "exe", c.Exe, "comm", c.Comm, "count", c.Count, "hint", hint)
+			}
+			for _, act := range resp.OnAlert(a) {
+				printer.Record("response", act.String(), act)
+				tlStore.AppendResponse(act.Kind, act.String(), act.PID, act)
+			}
+		}
+	}()
+
+	// ---- producers: closing events only after every producer returned
+	events := make(chan event.Event, 8192)
+	var prodWG sync.WaitGroup
+	prodWG.Add(1)
+	go func() {
+		defer prodWG.Done()
+		if err := p.Run(events); err != nil {
+			slog.Error("event reader stopped", "err", err)
+		}
+	}()
+	if enf != nil {
+		prodWG.Add(1)
+		go func() {
+			defer prodWG.Done()
+			if err := enf.Run(events); err != nil {
+				slog.Error("enforcer reader stopped", "err", err)
+			}
+		}()
+	}
+	go func() { prodWG.Wait(); close(events) }()
+
+	if integMon != nil {
+		integWG.Add(1)
+		go func() { defer integWG.Done(); integMon.Run(ctx) }()
+	}
+	if scanner != nil && *sweep {
+		scanWG.Add(1)
+		go func() {
+			defer scanWG.Done()
+			n := scanner.Sweep(ctx, os.Getpid())
+			slog.Info("startup sweep queued", "images", n)
+		}()
+	}
+
+	var closing bool
+	ctlReqs := make(chan controlReq)
+	if *ctlPath != "" {
+		ctl, err := listenControl(*ctlPath)
+		if err != nil {
+			slog.Warn("control socket", "err", err)
+		} else {
+			defer ctl.close()
+			go ctl.serve(ctlReqs)
+		}
+	}
+
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	stop := func() {
+		closing = true
+		slog.Info("shutting down")
+		cancel()
+		if err := profiler.Save(); err != nil {
+			slog.Warn("behavior baseline save", "err", err)
+		}
+		p.Close() // closes the ring buffer; Run returns
+		if enf != nil {
+			enf.Close()
+		}
+	}
+	sample := 2 * time.Second
+	if *statsEvery > 0 {
+		sample = *statsEvery
+	}
+	sampleTick := time.NewTicker(sample)
+	gcTick := time.NewTicker(10 * time.Second)
+	defer sampleTick.Stop()
+	defer gcTick.Stop()
+
+	rates := detect.NewRateMonitor(engine, *rateLimit)
+	prevGlobal, _ := p.SyscallCounts()
+
+loop:
+	for {
+		select {
+		case ev, ok := <-events:
+			if !ok {
+				break loop
+			}
+			if integMon != nil && integMon.FilterCanary(ev) {
+				continue
+			}
+			h := ev.Hdr()
+			if printEv[h.Type] && (*pidFilter == 0 || h.PID == uint32(*pidFilter)) {
+				printer.Event(ev)
+			}
+			tlStore.AppendEvent(ev)
+			engine.Handle(ev)
+			if n, ok := ev.(*event.Net); ok && n.Dir == event.NetConnect {
+				hostReg.Observe(n.Dst, n.DstPort, n.Protocol, n.PID, n.Comm, n.Time)
+			}
+			if scanner != nil && !closing {
+				switch x := ev.(type) {
+				case *event.Exec:
+					scanner.SubmitExec(x.PID, x.Comm, x.Filename)
+				case *event.Syscall:
+					if x.Name == "finit_module" {
+						scanner.SubmitFD(x.PID, x.Comm, int(int32(x.Args[0])), "module")
+					}
+				}
+			}
+
+		case <-sampleTick.C:
+			if closing {
+				continue // maps are closed; wait for the readers to drain
+			}
+			counts, err := p.ProcSyscalls()
+			if err != nil {
+				slog.Warn("read per-process syscall counts", "err", err)
+				continue
+			}
+			r := rates.Sample(counts, time.Now())
+			if *statsEvery > 0 {
+				if global, err := p.SyscallCounts(); err == nil {
+					printer.Stats(global, prevGlobal, sample, r, procs.Len(), *top)
+					prevGlobal = global
+				}
+			}
+
+		case <-gcTick.C:
+			engine.GC()
+			if !closing {
+				for _, a := range resp.ReloadIfChanged() {
+					printer.Record("response", a.String(), a)
+					tlStore.AppendResponse(a.Kind, a.String(), a.PID, a)
+				}
+				loadExclusions()
+				if err := profiler.Save(); err != nil {
+					slog.Warn("behavior baseline save", "err", err)
+				}
+				if scanner != nil {
+					scanner.LogStats()
+				}
+			}
+
+		case req := <-ctlReqs:
+			if req.cmd != "stop" {
+				req.reply("error: unknown command " + strconv.Quote(req.cmd))
+				continue
+			}
+			engine.Raise(integrity.MetaStop, &detect.Finding{
+				Message: fmt.Sprintf("stop requested by %s(%d) uid=%d exe=%s", req.comm, req.pid, req.uid, req.exe),
+				Key:     strconv.Itoa(int(req.pid)),
+			}, &event.Header{PID: uint32(req.pid), UID: uint32(req.uid), Comm: req.comm, Time: time.Now()})
+			req.reply("stopping")
+			if !closing {
+				stop()
+			}
+
+		case <-sig:
+			if closing {
+				os.Exit(1)
+			}
+			stop()
+		}
+	}
+
+	// Stop every goroutine that can raise alerts before closing the engine.
+	integWG.Wait()
+	scanWG.Wait()
+	if scanner != nil {
+		scanner.Wait()
+	}
+	engine.Close()
+	alertWG.Wait()
+	return nil
+}
+
+func trunc(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n-1] + "…"
+}
+
+// defaultWatch lists syscalls that are emitted as individual events. Keep
+// these rare: every call crosses into userspace.
+func defaultWatch() map[string]uint32 {
+	e, s0 := probe.WatchEmit, probe.WatchStr0
+	return map[string]uint32{
+		"ptrace":            e,
+		"init_module":       e,
+		"finit_module":      e,
+		"delete_module":     e | s0,
+		"memfd_create":      e | s0,
+		"setuid":            e,
+		"setgid":            e,
+		"setreuid":          e,
+		"setregid":          e,
+		"setresuid":         e,
+		"setresgid":         e,
+		"bpf":               e,
+		"mount":             e,
+		"umount2":           e,
+		"unshare":           e,
+		"setns":             e,
+		"kexec_load":        e,
+		"kexec_file_load":   e,
+		"process_vm_readv":  e,
+		"process_vm_writev": e,
+	}
+}
+
+// defaultPaths lists sensitive path prefixes. "any" prefixes report every
+// open; the rest only modifications.
+func defaultPaths() []probe.SensitivePath {
+	anyAccess := []string{
+		"/etc/shadow", "/etc/gshadow", "/etc/security/opasswd", "/etc/ssh/ssh_host_", "/root/.ssh/",
+	}
+	homes, _ := filepath.Glob("/home/*")
+	for _, h := range homes {
+		anyAccess = append(anyAccess, h+"/.ssh/")
+	}
+	var out []probe.SensitivePath
+	for _, p := range anyAccess {
+		out = append(out, probe.SensitivePath{Prefix: p})
+	}
+	for _, p := range detect.PersistencePrefixes {
+		if rest, ok := strings.CutPrefix(p, "~/"); ok {
+			out = append(out, probe.SensitivePath{Prefix: "/root/" + rest, WriteOnly: true})
+			for _, h := range homes {
+				out = append(out, probe.SensitivePath{Prefix: h + "/" + rest, WriteOnly: true})
+			}
+			continue
+		}
+		out = append(out, probe.SensitivePath{Prefix: p, WriteOnly: true})
+	}
+	return out
+}
+
+// mergePaths adds rule-requested prefixes. If a prefix is requested both
+// write-only and for any access, any access wins.
+func mergePaths(base []probe.SensitivePath, add []rules.PathSpec) []probe.SensitivePath {
+	idx := map[string]int{}
+	for i, p := range base {
+		idx[p.Prefix] = i
+	}
+	for _, p := range add {
+		if i, ok := idx[p.Prefix]; ok {
+			base[i].WriteOnly = base[i].WriteOnly && p.WriteOnly
+			continue
+		}
+		idx[p.Prefix] = len(base)
+		base = append(base, probe.SensitivePath{Prefix: p.Prefix, WriteOnly: p.WriteOnly})
+	}
+	return base
+}
+
+func parseEventTypes(s string) (map[event.Type]bool, error) {
+	out := map[event.Type]bool{}
+	for _, name := range splitList(s) {
+		if name == "all" {
+			for _, t := range event.Types {
+				out[t] = true
+			}
+			continue
+		}
+		t, ok := event.ParseType(name)
+		if !ok {
+			var keys []string
+			for _, t := range event.Types {
+				keys = append(keys, t.String())
+			}
+			sort.Strings(keys)
+			return nil, fmt.Errorf("unknown event type %q (valid: %s, all)", name, strings.Join(keys, ", "))
+		}
+		out[t] = true
+	}
+	return out, nil
+}

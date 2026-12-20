@@ -1,0 +1,100 @@
+# Process-execution detections. Run `philonitor -list-fields exec` to see
+# every field you can match on.
+
+id: INTERPRETER_SCRIPT_FROM_TMP
+name: Interpreter running a script from a world-writable directory
+severity: medium
+mitre: [T1059.006, T1059]
+event: exec
+detection:
+  interpreter:
+    name|re: '^(python[0-9.]*|perl|ruby|php[0-9.]*|node|lua)$'
+  script_in_tmp:
+    args|startswith: [/tmp/, /var/tmp/, /dev/shm/]
+  condition: interpreter and script_in_tmp
+message: "{name} executing script from temp dir: {cmdline}"
+dedup_key: "{pid}"
+---
+id: FAKE_KERNEL_THREAD
+name: User process disguised as a kernel thread
+description: >
+  Malware often sets argv[0] to something like "[kworker/0:1]" so it blends
+  in with kernel threads in ps output. Real kernel threads are never exec'd.
+severity: high
+mitre: [T1036.004]
+event: exec
+detection:
+  bracketed:
+    cmdline|re: '^\[[a-z0-9_/:.-]+\]'
+  condition: bracketed
+message: "{exe} started with argv[0] disguised as a kernel thread: {cmdline}"
+---
+id: CRON_SPAWNS_DOWNLOADER
+name: Scheduled task downloading content
+severity: high
+mitre: [T1053.003, T1105]
+event: exec
+detection:
+  scheduler:
+    ancestors.name: [cron, crond, atd, anacron]
+  downloader:
+    name: [curl, wget, tftp, ftp, scp, rsync]
+  condition: scheduler and downloader
+message: "{name} launched from a scheduled task: {cmdline}"
+---
+id: SUDO_SHELL_ESCAPE
+name: Root shell spawned from a pager, editor or other GTFOBin
+description: >
+  `sudo vim` followed by `:!sh`, `sudo less` + `!sh`, `sudo find -exec sh`
+  and the like. These give a root shell through an allowed sudo command.
+severity: high
+mitre: [T1548.003]
+event: exec
+detection:
+  root_shell:
+    euid: 0
+    name: [sh, bash, dash, zsh, ksh, fish]
+  escape_parent:
+    parent.name: [vi, vim, nvim, less, more, man, find, awk, gawk, nmap, ftp, gdb, tar, zip, git, env, python3, perl, ruby, lua, journalctl, systemctl]
+  launched_by_sudo:
+    ancestors.name: [sudo, doas, run0]
+  condition: root_shell and escape_parent and launched_by_sudo
+message: "root shell via {parent.name} (sudo escape): {parent.cmdline}"
+---
+id: SERVICE_ACCOUNT_SHELL
+name: Interactive shell under a system service account
+severity: medium
+mitre: [T1078.003, T1059.004]
+event: exec
+detection:
+  service_uid:
+    uid|gt: 0
+    uid|lt: 1000
+  shell:
+    name: [sh, bash, dash, zsh, ksh]
+  interactive:
+    - argc: 1
+    - args: [-i, -l, --login]
+  expected_parent:
+    parent.name: [systemd, sshd, sshd-session, su, sudo, login, cron, crond]
+  condition: service_uid and shell and interactive and not expected_parent
+message: "uid {uid} got an interactive {name} from {parent.name}"
+---
+id: CRASH_LOOP
+name: Repeated crashes of the same program
+description: >
+  Many processes with the same name dying from SIGSEGV/SIGABRT/SIGILL/SIGBUS
+  in a short window. This is typical of exploit or fuzzing attempts
+  (e.g. brute-forcing ASLR against a forking service).
+severity: medium
+mitre: [T1203, T1068]
+event: exit
+detection:
+  crashed:
+    signal: [4, 6, 7, 11]
+  condition: crashed
+threshold:
+  count: 5
+  window: 60s
+  group_by: [name]
+message: "{name} crashed {count} times within a minute (last signal {signal})"

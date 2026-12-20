@@ -1,0 +1,520 @@
+package scan
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/philonitor/philonitor/internal/clamav"
+	"github.com/philonitor/philonitor/internal/detect"
+	"github.com/philonitor/philonitor/internal/intel"
+	"github.com/philonitor/philonitor/internal/pathclass"
+)
+
+// Match is a YARA rule match.
+type Match struct {
+	Rule      string            `json:"rule"`
+	Namespace string            `json:"namespace,omitempty"`
+	Tags      []string          `json:"tags,omitempty"`
+	Meta      map[string]string `json:"meta,omitempty"`
+}
+
+// Result describes one scanned file.
+type Result struct {
+	Path   string             `json:"path"`
+	PID    uint32             `json:"pid,omitempty"`
+	Comm   string             `json:"comm,omitempty"`
+	Reason string             `json:"reason"`          // exec, sweep, module, manual
+	Class  string             `json:"class,omitempty"` // coarse path category (SYSTEM, HOME, TMP, …)
+	Key    FileKey            `json:"-"`
+	Size   int64              `json:"size"`
+	Hashes *Digests           `json:"hashes,omitempty"`
+	Intel  []*intel.Indicator `json:"intel,omitempty"`
+	Yara   []Match            `json:"yara,omitempty"`
+	Clam   string             `json:"clamav,omitempty"` // ClamAV signature name, if matched
+	Pkg    PkgResult          `json:"package,omitzero"`
+	Traits Traits             `json:"traits"`
+	// Module signature state for kernel modules (Reason "module").
+	ModuleSigned *bool  `json:"module_signed,omitempty"`
+	Deleted      bool   `json:"deleted,omitempty"` // image unlinked or memfd
+	Err          string `json:"error,omitempty"`
+}
+
+// Malicious reports whether the file matched an indicator, YARA rule or
+// ClamAV signature.
+func (r *Result) Malicious() bool { return len(r.Intel) > 0 || len(r.Yara) > 0 || r.Clam != "" }
+
+// Config configures a Scanner.
+type Config struct {
+	Workers int
+	// MaxSize bounds the bytes hashed / YARA-scanned per file (default 128 MiB).
+	MaxSize int64
+	// Intel returns the current indicator store (may be nil).
+	Intel func() *intel.Store
+	// Yara is the compiled rule set (may be nil). Replace it with SetYara.
+	Yara *Yara
+	// Clam is a ClamAV hash-signature database (may be nil). Replace with SetClam.
+	Clam *clamav.DB
+	// Packages enables package-manager verification.
+	Packages bool
+	// Exclude path prefixes from scanning.
+	Exclude []string
+}
+
+// Scanner scans files asynchronously; results go to the handler passed to
+// Start. Identical file versions are scanned once.
+type Scanner struct {
+	cfg     Config
+	yara    atomic.Pointer[Yara]
+	clam    atomic.Pointer[clamav.DB]
+	gen     atomic.Uint64 // bumped when rules change, invalidates verdicts
+	pkgs    *Packages
+	jobs    chan job
+	mu      sync.Mutex
+	cache   map[FileKey]cached
+	Dropped atomic.Uint64
+	wg      sync.WaitGroup
+	pending sync.WaitGroup // queued or in-flight jobs
+}
+
+type cached struct {
+	gen uint64
+	res Result
+}
+
+type job struct {
+	f   *os.File
+	res Result
+}
+
+// New returns a scanner.
+func New(cfg Config) *Scanner {
+	if cfg.Workers <= 0 {
+		cfg.Workers = 2
+	}
+	if cfg.MaxSize <= 0 {
+		cfg.MaxSize = 128 << 20
+	}
+	s := &Scanner{cfg: cfg, jobs: make(chan job, 256), cache: map[FileKey]cached{}}
+	if cfg.Packages {
+		s.pkgs = NewPackages()
+	}
+	s.yara.Store(cfg.Yara)
+	s.clam.Store(cfg.Clam)
+	return s
+}
+
+// SetYara swaps the YARA rules (e.g. after an intel update); the previous
+// set is returned for the caller to Close once in-flight scans finish.
+func (s *Scanner) SetYara(y *Yara) *Yara {
+	old := s.yara.Swap(y)
+	s.gen.Add(1)
+	return old
+}
+
+// SetClam swaps the ClamAV signature database and invalidates cached verdicts.
+func (s *Scanner) SetClam(db *clamav.DB) {
+	s.clam.Store(db)
+	s.gen.Add(1)
+}
+
+// Invalidate forgets cached verdicts (call after an intel update).
+func (s *Scanner) Invalidate() { s.gen.Add(1) }
+
+// Start runs the workers until ctx is done; handle is called from worker
+// goroutines for every result.
+func (s *Scanner) Start(ctx context.Context, handle func(Result)) {
+	for range s.cfg.Workers {
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case j := <-s.jobs:
+					r := s.scanOpen(j.f, j.res)
+					j.f.Close()
+					handle(r)
+					s.pending.Done()
+				}
+			}
+		}()
+	}
+}
+
+// Wait blocks until the workers have exited.
+func (s *Scanner) Wait() {
+	s.wg.Wait()
+	for {
+		select {
+		case j := <-s.jobs:
+			j.f.Close()
+			s.pending.Done()
+		default:
+			return
+		}
+	}
+}
+
+// Drain blocks until every queued job has been handled.
+func (s *Scanner) Drain() { s.pending.Wait() }
+
+// SubmitPath queues a file, blocking while the queue is full (for bulk
+// on-demand scans; the event path uses the non-blocking submitters).
+func (s *Scanner) SubmitPath(path string) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	s.pending.Add(1)
+	s.jobs <- job{f, Result{Path: path, Reason: "manual"}}
+}
+
+func (s *Scanner) excluded(path string) bool {
+	for _, p := range s.cfg.Exclude {
+		if strings.HasPrefix(path, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// skip reports whether an event-path scan of this image should be dropped
+// before any I/O: either it lives on a pseudo-filesystem where whole-file
+// hashing is pointless (/proc, /sys, device nodes) or it matches an operator
+// exclude prefix. A deleted or memory-backed image is always inspected — those
+// are inherently suspicious — so it is never skipped for being on a pseudo-fs.
+func (s *Scanner) skip(path string, deleted bool) bool {
+	if !deleted && pathclass.SkipScan(path) {
+		return true
+	}
+	return s.excluded(path)
+}
+
+// SubmitExec queues the image of a just-executed process. It opens
+// /proc/<pid>/exe immediately, so the file is scanned even if the process
+// exits or unlinks it; filename is the fallback if the process is gone.
+// It never blocks: when the queue is full the scan is dropped.
+func (s *Scanner) SubmitExec(pid uint32, comm, filename string) {
+	exe := "/proc/" + strconv.FormatUint(uint64(pid), 10) + "/exe"
+	path, _ := os.Readlink(exe)
+	f, err := os.Open(exe)
+	if err != nil {
+		if filename == "" || !filepath.IsAbs(filename) {
+			return
+		}
+		path = filename
+		if f, err = os.Open(filename); err != nil {
+			return
+		}
+	}
+	if path == "" {
+		path = filename
+	}
+	del, memfd := deletedOrMemfd(path)
+	path = strings.TrimSuffix(path, " (deleted)")
+	if s.skip(path, del || memfd) {
+		f.Close()
+		return
+	}
+	s.submit(f, Result{Path: path, PID: pid, Comm: comm, Reason: "exec", Deleted: del || memfd})
+
+	// A script run through its shebang: the image is the interpreter, the
+	// payload is the script itself.
+	if filename != "" && filename != path {
+		script := filename
+		if !filepath.IsAbs(script) {
+			cwd, err := os.Readlink("/proc/" + strconv.FormatUint(uint64(pid), 10) + "/cwd")
+			if err != nil {
+				return
+			}
+			script = filepath.Join(cwd, script)
+		}
+		if real, err := filepath.EvalSymlinks(script); err == nil && real != path && !s.skip(real, false) {
+			if sf, err := os.Open(real); err == nil {
+				s.submit(sf, Result{Path: real, PID: pid, Comm: comm, Reason: "script"})
+			}
+		}
+	}
+}
+
+// SubmitFD queues the file behind a process' file descriptor (e.g. the fd
+// passed to finit_module).
+func (s *Scanner) SubmitFD(pid uint32, comm string, fd int, reason string) {
+	link := fmt.Sprintf("/proc/%d/fd/%d", pid, fd)
+	path, _ := os.Readlink(link)
+	f, err := os.Open(link)
+	if err != nil {
+		return
+	}
+	s.submit(f, Result{Path: path, PID: pid, Comm: comm, Reason: reason})
+}
+
+func (s *Scanner) submit(f *os.File, r Result) {
+	s.pending.Add(1)
+	select {
+	case s.jobs <- job{f, r}:
+	default:
+		s.pending.Done()
+		s.Dropped.Add(1)
+		f.Close()
+	}
+}
+
+// ScanPath scans one file synchronously.
+func (s *Scanner) ScanPath(path string) Result {
+	r := Result{Path: path, Reason: "manual"}
+	f, err := os.Open(path)
+	if err != nil {
+		r.Err = err.Error()
+		return r
+	}
+	defer f.Close()
+	return s.scanOpen(f, r)
+}
+
+func (s *Scanner) scanOpen(f *os.File, r Result) Result {
+	key, st, err := KeyOf(f)
+	if err != nil {
+		r.Err = err.Error()
+		return r
+	}
+	if !st.Mode().IsRegular() {
+		r.Err = "not a regular file"
+		return r
+	}
+	r.Key, r.Size, r.Class = key, st.Size(), pathclass.Of(r.Path).String()
+	gen := s.gen.Load()
+	s.mu.Lock()
+	c, hit := s.cache[key]
+	s.mu.Unlock()
+	if hit && c.gen == gen && r.Reason != "module" {
+		out := c.res
+		out.Path, out.PID, out.Comm, out.Reason, out.Deleted = r.Path, r.PID, r.Comm, r.Reason, r.Deleted
+		out.Class = r.Class
+		out.Intel = s.lookup(out.Hashes)
+		return out
+	}
+
+	r.Traits = imageTraits(f, r.Size)
+	if r.Size <= s.cfg.MaxSize {
+		if _, err := f.Seek(0, io.SeekStart); err == nil {
+			if d, err := HashReader(io.LimitReader(f, s.cfg.MaxSize)); err == nil {
+				r.Hashes = &d
+			} else {
+				r.Err = err.Error()
+			}
+		}
+		if y := s.yara.Load(); y != nil {
+			m, err := y.ScanFile(f, r.Path)
+			if err != nil {
+				r.Err = errors.Join(errors.New(r.Err), err).Error()
+			}
+			r.Yara = m
+		}
+	}
+	if c := s.clam.Load(); c != nil && r.Hashes != nil {
+		if name, ok := c.Match(r.Hashes.MD5, r.Hashes.SHA1, r.Hashes.SHA256, r.Size); ok {
+			r.Clam = name
+		}
+	}
+	if s.pkgs != nil && r.Hashes != nil && !r.Deleted {
+		r.Pkg = s.pkgs.Check(r.Path, r.Hashes.MD5)
+	}
+	if r.Reason == "module" {
+		signed, known := ModuleSigned(f)
+		if known {
+			r.ModuleSigned = &signed
+		}
+	}
+	r.Intel = s.lookup(r.Hashes)
+
+	s.mu.Lock()
+	if len(s.cache) >= 16384 {
+		clear(s.cache)
+	}
+	s.cache[key] = cached{gen: gen, res: r}
+	s.mu.Unlock()
+	return r
+}
+
+func (s *Scanner) lookup(d *Digests) []*intel.Indicator {
+	if d == nil || s.cfg.Intel == nil {
+		return nil
+	}
+	st := s.cfg.Intel()
+	if st == nil {
+		return nil
+	}
+	for _, h := range []string{d.SHA256, d.SHA1, d.MD5} {
+		if m := st.MatchHash(h); len(m) > 0 {
+			return m
+		}
+	}
+	return nil
+}
+
+// Sweep queues the image of every running process (an initial scan that
+// covers processes started before the monitor), skipping kernel threads.
+func (s *Scanner) Sweep(ctx context.Context, self int) int {
+	ents, err := os.ReadDir("/proc")
+	if err != nil {
+		return 0
+	}
+	n := 0
+	seen := map[string]bool{}
+	for _, e := range ents {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid == self {
+			continue
+		}
+		link, err := os.Readlink("/proc/" + e.Name() + "/exe")
+		if err != nil || seen[link] {
+			continue // kernel thread or gone
+		}
+		seen[link] = true
+		comm, _ := os.ReadFile("/proc/" + e.Name() + "/comm")
+		// Block (with the context) rather than drop: the sweep is not on
+		// the event path.
+		f, err := os.Open("/proc/" + e.Name() + "/exe")
+		if err != nil {
+			continue
+		}
+		del, memfd := deletedOrMemfd(link)
+		r := Result{Path: strings.TrimSuffix(link, " (deleted)"), PID: uint32(pid),
+			Comm: strings.TrimSpace(string(comm)), Reason: "sweep", Deleted: del || memfd}
+		if s.skip(r.Path, del || memfd) {
+			f.Close()
+			continue
+		}
+		s.pending.Add(1)
+		select {
+		case s.jobs <- job{f, r}:
+			n++
+		case <-ctx.Done():
+			s.pending.Done()
+			f.Close()
+			return n
+		}
+	}
+	return n
+}
+
+// ---------------------------------------------------------------- findings
+
+// Rule metadata for scanner alerts.
+var (
+	MetaYara = detect.Meta{ID: "YARA_MATCH", Name: "Executable matches a YARA rule",
+		Severity: detect.SevHigh, MITRE: []string{"T1204.002", "T1027"}}
+	MetaClamAV = detect.Meta{ID: "CLAMAV_SIGNATURE_MATCH", Name: "File matches a ClamAV malware signature",
+		Severity: detect.SevHigh, MITRE: []string{"T1204.002", "T1027"}}
+	MetaModified = detect.Meta{ID: "BINARY_MODIFIED", Name: "Packaged binary differs from the package database",
+		Severity: detect.SevHigh, MITRE: []string{"T1554", "T1036.005"}}
+	MetaUnpackaged = detect.Meta{ID: "UNPACKAGED_SYSTEM_BINARY", Name: "Executable in a system directory is owned by no package",
+		Severity: detect.SevMedium, MITRE: []string{"T1036.005", "T1543"}}
+	MetaPacked = detect.Meta{ID: "PACKED_EXECUTABLE", Name: "Packed or section-stripped executable started",
+		Severity: detect.SevMedium, MITRE: []string{"T1027.002"}}
+	MetaDeleted = detect.Meta{ID: "PROCESS_IMAGE_DELETED", Name: "Running process image deleted or memory-backed",
+		Severity: detect.SevHigh, MITRE: []string{"T1620", "T1070.004"}}
+	MetaUnsignedModule = detect.Meta{ID: "UNSIGNED_KERNEL_MODULE", Name: "Unsigned kernel module loaded",
+		Severity: detect.SevHigh, MITRE: []string{"T1547.006", "T1014"}}
+)
+
+// Metas lists every scanner rule (for listings and coverage).
+func Metas() []detect.Meta {
+	return []detect.Meta{intel.MetaHash, MetaYara, MetaClamAV, MetaModified, MetaUnpackaged, MetaPacked, MetaDeleted, MetaUnsignedModule}
+}
+
+// Alert is a finding with its rule.
+type Alert struct {
+	Meta    detect.Meta
+	Finding *detect.Finding
+}
+
+// Findings converts a result into alerts.
+func Findings(r Result) []Alert {
+	var out []Alert
+	key := r.Path
+	if r.Hashes != nil {
+		key = r.Hashes.SHA256
+	}
+	details := func() map[string]any {
+		d := map[string]any{"path": r.Path, "reason": r.Reason}
+		if r.Class != "" {
+			d["class"] = r.Class
+		}
+		if r.Hashes != nil {
+			d["sha256"] = r.Hashes.SHA256
+		}
+		if r.Pkg.Package != "" {
+			d["package"] = r.Pkg.Package
+		}
+		return d
+	}
+	if len(r.Intel) > 0 {
+		f := intel.Finding(r.Path, r.Intel, key)
+		f.Details["path"] = r.Path
+		out = append(out, Alert{intel.MetaHash, f})
+	}
+	if r.Clam != "" {
+		d := details()
+		d["signature"] = r.Clam
+		out = append(out, Alert{MetaClamAV, &detect.Finding{Key: key, Details: d,
+			Message: fmt.Sprintf("%s matches ClamAV signature %s", r.Path, r.Clam)}})
+	}
+	if len(r.Yara) > 0 {
+		var names []string
+		sev := detect.Severity(0)
+		for _, m := range r.Yara {
+			names = append(names, m.Rule)
+			if s, err := detect.ParseSeverity(m.Meta["severity"]); err == nil && s > sev {
+				sev = s
+			}
+		}
+		d := details()
+		d["rules"] = r.Yara
+		out = append(out, Alert{MetaYara, &detect.Finding{Severity: sev, Key: key, Details: d,
+			Message: fmt.Sprintf("%s matches YARA %s", r.Path, strings.Join(names, ", "))}})
+	}
+	switch r.Pkg.State {
+	case PkgModified:
+		out = append(out, Alert{MetaModified, &detect.Finding{Key: key, Details: details(),
+			Message: fmt.Sprintf("%s (package %s) does not match the package database", r.Path, r.Pkg.Package)}})
+	case PkgUnpackaged:
+		out = append(out, Alert{MetaUnpackaged, &detect.Finding{Key: key, Details: details(),
+			Message: fmt.Sprintf("%s is not owned by any package", r.Path)}})
+	}
+	if r.Traits.Packer != "" || r.Traits.NoSection && r.Reason != "module" {
+		what := r.Traits.Packer + " packed"
+		if r.Traits.Packer == "" {
+			what = "section-stripped"
+		}
+		out = append(out, Alert{MetaPacked, &detect.Finding{Key: key, Details: details(),
+			Message: fmt.Sprintf("%s executable %s", what, r.Path)}})
+	}
+	if r.Deleted && r.Reason == "sweep" {
+		out = append(out, Alert{MetaDeleted, &detect.Finding{Key: key, Details: details(),
+			Message: fmt.Sprintf("%s(%d) runs from deleted/anonymous image %s", r.Comm, r.PID, r.Path)}})
+	}
+	if r.ModuleSigned != nil && !*r.ModuleSigned {
+		out = append(out, Alert{MetaUnsignedModule, &detect.Finding{Key: key, Details: details(),
+			Message: fmt.Sprintf("%s loaded unsigned module %s", r.Comm, r.Path)}})
+	}
+	return out
+}
+
+// LogStats logs scanner counters.
+func (s *Scanner) LogStats() {
+	if d := s.Dropped.Load(); d > 0 {
+		slog.Warn("scanner queue overflow", "dropped", d)
+	}
+}

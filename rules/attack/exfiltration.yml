@@ -1,0 +1,67 @@
+# MITRE ATT&CK - Exfiltration (TA0010)
+
+id: CURL_WGET_FILE_UPLOAD
+name: File uploaded with curl or wget
+severity: medium
+mitre: [T1048, T1567]
+event: exec
+detection:
+  up:
+    - name: curl
+      cmdline|re: '\s(-T|--upload-file)\s|\s-F\s*["'']?[^ =]+=@|--data-binary\s+@|\s-d\s*@|--data(-raw)?\s+@'
+    - name: wget
+      cmdline|re: '--post-file|--body-file'
+  benign:
+    ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|cloud-init|amazon-ssm-agent|sosreport)$'
+  condition: up and not benign
+message: "{cmdline}"
+---
+id: CLOUD_STORAGE_EXFIL_TOOL
+name: Cloud storage sync / upload tool used
+severity: medium
+mitre: [T1567.002]
+event: exec
+detection:
+  tool:
+    - name|re: '^(rclone|megacmd|mega-put|mega-sync|megatools|dbxcli|gdrive|skicka|restic)$'
+      cmdline|re: '(?i)\b(copy|sync|move|put|upload|backup)\b'
+    - name: [aws, gsutil, az, azcopy, s3cmd, mc]
+      cmdline|re: '\b(s3\s+(cp|sync|mv)|cp\s.*gs://|storage\s+blob\s+upload|copy\s.*blob\.core|put\s.*s3://|mirror\s)'
+  admin:
+    ancestors.name|re: '^(cron|crond|anacron|systemd|backup.*)$'
+  condition: tool and not admin
+message: "{cmdline}"
+---
+id: DATA_PIPED_TO_NETCAT
+name: File or archive streamed to a raw network tool
+severity: high
+mitre: [T1048.003, T1041]
+event: exec
+detection:
+  pipe:
+    cmdline|re: '\b(tar|cat|gzip|zip|dd|base64|xxd|openssl|mysqldump|pg_dump)\b[^|]*\|\s*(nc|ncat|netcat|socat|telnet|openssl\s+s_client)\b|\b(nc|ncat|netcat)\b[^<]*<\s*/\S+|/dev/(tcp|udp)/\S+\s*<\s*/\S+'
+  condition: pipe
+message: "{cmdline}"
+---
+id: DNS_EXFIL_PATTERN
+name: Data encoded into DNS lookups
+severity: high
+mitre: [T1048, T1071.004, T1132.001]
+event: exec
+detection:
+  dns:
+    cmdline|re: '\b(dig|nslookup|host|drill)\b.*\$\(|\b(xxd|base32|base64)\b.*\|\s*(while|xargs).*\b(dig|nslookup|host)\b'
+  condition: dns
+message: "{cmdline}"
+---
+id: DATA_SPLIT_FOR_EXFIL
+name: Archive split into fixed-size chunks in a temp directory
+severity: medium
+mitre: [T1030, T1029]
+event: exec
+detection:
+  split:
+    name: split
+    cmdline|re: '\s(-b|--bytes|-C|--line-bytes)\s*\S+.*(/tmp|/dev/shm|/var/tmp)/|(/tmp|/dev/shm|/var/tmp)/\S+\.(tar|tgz|gz|zip|7z|rar|xz|zst)'
+  condition: split
+message: "{cmdline}"

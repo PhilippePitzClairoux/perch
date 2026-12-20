@@ -1,0 +1,153 @@
+# MITRE ATT&CK - Privilege Escalation (TA0004)
+
+id: SETUID_BIT_SET_SYSCALL
+name: setuid/setgid bit set with chmod
+severity: high
+mitre: [T1548.001, T1222.002]
+syscalls: [chmod, fchmodat, fchmodat2]
+event: syscall
+detection:
+  chmod:
+    syscall: chmod
+    arg1|anybits: 0o6000
+  fchmodat:
+    syscall: [fchmodat, fchmodat2]
+    arg2|anybits: 0o6000
+  pkg:
+    - name|re: '^(dpkg|rpm|dnf|yum|pacman|apk|zypper|install|tar|cpio|rsync|cp|snapd|flatpak|make)$'
+    - ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|pacman|apk|zypper|packagekitd|unattended-upgr|make)$'
+  condition: (chmod or fchmodat) and not pkg
+message: "{name} set setuid/setgid bits ({syscall}): {cmdline}"
+---
+id: SUDOEDIT_HEAP_OVERFLOW
+name: sudoedit invoked like CVE-2021-3156 (Baron Samedit)
+severity: critical
+mitre: [T1068]
+event: exec
+detection:
+  sudoedit:
+    - name: sudoedit
+    - argv0|endswith: sudoedit
+  exploit:
+    cmdline|re: '\s-[a-zA-Z]*s\b.*\\(\s|$)'
+  condition: sudoedit and exploit
+message: "{cmdline}"
+---
+id: PKEXEC_EMPTY_ARGV
+name: pkexec executed without argv (CVE-2021-4034 PwnKit)
+severity: critical
+mitre: [T1068]
+event: exec
+detection:
+  pk:
+    name: pkexec
+    argc: 0
+  condition: pk
+message: "pkexec with argc=0 from {parent.name} ({parent.cmdline})"
+---
+id: DANGEROUS_CAPABILITY_SET
+name: Privileged file capability granted with setcap
+severity: high
+mitre: [T1548]
+event: exec
+detection:
+  setcap:
+    name: setcap
+    cmdline|re: 'cap_(setuid|setgid|sys_admin|dac_override|dac_read_search|sys_ptrace|sys_module|chown|fowner|sys_rawio|bpf|perfmon)'
+  pkg:
+    ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|pacman|apk|zypper|packagekitd)$'
+  condition: setcap and not pkg
+message: "{cmdline}"
+---
+id: USERNS_ROOT_BY_UNPRIVILEGED
+name: Unprivileged user maps itself to root in a new user namespace
+severity: medium
+mitre: [T1068, T1611]
+event: exec
+detection:
+  unshare:
+    name: unshare
+    cmdline|re: '\s-[a-zA-Z]*r|--map-root-user|--map-current-user'
+  user:
+    uid|gt: 0
+  condition: unshare and user
+message: "{user}: {cmdline}"
+---
+id: CGROUP_RELEASE_AGENT_ESCAPE
+name: cgroup release_agent abuse (container escape)
+severity: critical
+mitre: [T1611]
+event: exec
+detection:
+  ra:
+    cmdline|re: 'release_agent|notify_on_release'
+  condition: ra
+message: "{cmdline}"
+---
+id: KERNEL_HELPER_PATH_WRITE
+name: core_pattern / modprobe / uevent helper path overwritten
+severity: critical
+mitre: [T1611, T1068]
+paths:
+  - {prefix: /proc/sys/kernel/core_pattern, write_only: true}
+  - {prefix: /proc/sys/kernel/modprobe, write_only: true}
+  - {prefix: /sys/kernel/uevent_helper, write_only: true}
+  - {prefix: /proc/sys/kernel/hotplug, write_only: true}
+event: file
+detection:
+  w:
+    write: true
+  benign:
+    name|re: '^(systemd-sysctl|sysctl|systemd-coredump|apport|abrt-hook-ccpp|abrtd|kdumpctl)$'
+  condition: w and not benign
+message: "{name} wrote {path}"
+---
+id: DOCKER_SOCKET_ABUSE
+name: Container runtime API reached directly over its socket
+severity: high
+mitre: [T1611, T1552.007]
+event: exec
+detection:
+  sock:
+    cmdline|re: '--unix-socket\s+\S*(docker|containerd|podman|crio)\.sock|UNIX-CONNECT:\S*docker\.sock|-H\s+unix://\S*docker\.sock\s+run'
+  condition: sock
+message: "{cmdline}"
+---
+id: PROC_MEM_WRITE
+name: Another process's memory written through /proc/<pid>/mem
+severity: critical
+mitre: [T1055.009]
+paths:
+  - {prefix: /proc/, write_only: true}
+event: file
+detection:
+  mem:
+    path|re: '^/proc/([0-9]+|self)/(mem|task/[0-9]+/mem)$'
+    write: true
+  debuggers:
+    name|re: '^(gdb|lldb|rr|dlv|criu|valgrind)$'
+  condition: mem and not debuggers
+message: "{name} opened {path} for writing"
+---
+id: PTRACE_RESTRICTION_RELAXED
+name: Kernel hardening sysctl weakened
+severity: high
+mitre: [T1562.001, T1055.008]
+paths:
+  - {prefix: /proc/sys/kernel/yama/ptrace_scope, write_only: true}
+  - {prefix: /proc/sys/kernel/randomize_va_space, write_only: true}
+  - {prefix: /proc/sys/kernel/kptr_restrict, write_only: true}
+  - {prefix: /proc/sys/kernel/dmesg_restrict, write_only: true}
+  - {prefix: /proc/sys/kernel/unprivileged_bpf_disabled, write_only: true}
+  - {prefix: /proc/sys/kernel/perf_event_paranoid, write_only: true}
+  - {prefix: /proc/sys/fs/protected_symlinks, write_only: true}
+  - {prefix: /proc/sys/fs/protected_hardlinks, write_only: true}
+  - {prefix: /proc/sys/fs/suid_dumpable, write_only: true}
+event: file
+detection:
+  w:
+    write: true
+  boot:
+    name: [systemd-sysctl]
+  condition: w and not boot
+message: "{name} changed {path} ({cmdline})"

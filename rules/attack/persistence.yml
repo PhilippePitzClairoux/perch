@@ -1,0 +1,421 @@
+# MITRE ATT&CK - Persistence (TA0003)
+# File rules list the prefixes they need under `paths:`; globs such as
+# /home/*/ are expanded when philonitor starts.
+
+id: SYSTEMD_TIMER_CREATED
+name: systemd timer unit written
+severity: medium
+mitre: [T1053.006]
+paths:
+  - {prefix: /etc/systemd/system/, write_only: true}
+  - {prefix: /usr/lib/systemd/system/, write_only: true}
+  - {prefix: /lib/systemd/system/, write_only: true}
+  - {prefix: /root/.config/systemd/user/, write_only: true}
+  - {prefix: /home/*/.config/systemd/user/, write_only: true}
+event: file
+detection:
+  timer:
+    - path|endswith: .timer
+    - path2|endswith: .timer
+  write:
+    write: true
+  pkg:
+    - name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|zypper|pacman|apk|systemd|systemctl|packagekitd|snapd)$'
+    - ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|zypper|pacman|apk|packagekitd|snapd)$'
+  condition: timer and write and not pkg
+message: "{name} {op} timer {path} {path2}"
+dedup_key: "{path}"
+---
+id: UDEV_RULE_WRITE
+name: udev rule written (executes commands on device events)
+severity: high
+mitre: [T1546.017]
+paths:
+  - {prefix: /etc/udev/rules.d/, write_only: true}
+  - {prefix: /lib/udev/rules.d/, write_only: true}
+  - {prefix: /usr/lib/udev/rules.d/, write_only: true}
+  - {prefix: /run/udev/rules.d/, write_only: true}
+event: file
+detection:
+  rule:
+    write: true
+  pkg:
+    - name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|zypper|pacman|apk|systemd-udevd|udevadm|packagekitd|snapd)$'
+    - ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|zypper|pacman|apk|packagekitd|snapd)$'
+  condition: rule and not pkg
+message: "{name} {op} udev rule {path}"
+dedup_key: "{path}"
+---
+id: XDG_AUTOSTART_WRITE
+name: XDG autostart entry written
+severity: medium
+mitre: [T1547.013]
+paths:
+  - {prefix: /etc/xdg/autostart/, write_only: true}
+  - {prefix: /root/.config/autostart/, write_only: true}
+  - {prefix: /home/*/.config/autostart/, write_only: true}
+event: file
+detection:
+  w:
+    write: true
+  pkg:
+    - name|re: '^(dpkg|apt|rpm|dnf|yum|pacman|packagekitd|gnome-session.*|gnome-tweaks|plasmashell|systemsettings)$'
+    - ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|pacman|packagekitd)$'
+  condition: w and not pkg
+message: "{name} {op} autostart entry {path}"
+dedup_key: "{path}"
+---
+id: RC_SCRIPT_WRITE
+name: SysV / rc boot script written
+severity: high
+mitre: [T1037.004]
+paths:
+  - {prefix: /etc/rc.local, write_only: true}
+  - {prefix: /etc/rc.d/, write_only: true}
+  - {prefix: /etc/init.d/, write_only: true}
+  - {prefix: /etc/rc0.d/, write_only: true}
+  - {prefix: /etc/rc1.d/, write_only: true}
+  - {prefix: /etc/rc2.d/, write_only: true}
+  - {prefix: /etc/rc3.d/, write_only: true}
+  - {prefix: /etc/rc4.d/, write_only: true}
+  - {prefix: /etc/rc5.d/, write_only: true}
+  - {prefix: /etc/rc6.d/, write_only: true}
+event: file
+detection:
+  w:
+    write: true
+  pkg:
+    - name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|zypper|update-rc\.d|insserv|chkconfig|systemd-sysv-install|systemctl)$'
+    - ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|zypper|packagekitd)$'
+  condition: w and not pkg
+message: "{name} {op} rc script {path}"
+dedup_key: "{path}"
+---
+id: PACKAGE_MANAGER_HOOK_WRITE
+name: Package manager hook / plugin configuration written
+severity: high
+mitre: [T1546.016]
+paths:
+  - {prefix: /etc/apt/apt.conf.d/, write_only: true}
+  - {prefix: /etc/yum/pluginconf.d/, write_only: true}
+  - {prefix: /etc/dnf/plugins/, write_only: true}
+  - {prefix: /usr/lib/yum-plugins/, write_only: true}
+  - {prefix: /etc/pacman.d/hooks/, write_only: true}
+  - {prefix: /usr/share/libalpm/hooks/, write_only: true}
+event: file
+detection:
+  w:
+    write: true
+  pkg:
+    - name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|pacman|ucf|debconf|packagekitd)$'
+    - ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|pacman|packagekitd|unattended-upgr)$'
+  condition: w and not pkg
+message: "{name} {op} package manager hook {path}"
+dedup_key: "{path}"
+---
+id: PAM_MODULE_WRITE
+name: PAM module library written (authentication backdoor)
+severity: critical
+mitre: [T1556.003]
+paths:
+  - {prefix: /lib/security/, write_only: true}
+  - {prefix: /lib64/security/, write_only: true}
+  - {prefix: /usr/lib/security/, write_only: true}
+  - {prefix: /usr/lib64/security/, write_only: true}
+  - {prefix: /lib/x86_64-linux-gnu/security/, write_only: true}
+  - {prefix: /usr/lib/x86_64-linux-gnu/security/, write_only: true}
+event: file
+detection:
+  w:
+    write: true
+  pkg:
+    - name|re: '^(dpkg|rpm|dnf|yum|pacman|apk|zypper)$'
+    - ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|pacman|apk|zypper|packagekitd|unattended-upgr)$'
+  condition: w and not pkg
+message: "{name} {op} PAM module {path} {path2}"
+dedup_key: "{path}"
+---
+id: SSH_RC_WRITE
+name: SSH rc file written (runs on every SSH login)
+severity: high
+mitre: [T1546, T1098.004]
+paths:
+  - {prefix: /etc/ssh/sshrc, write_only: true}
+  - {prefix: /root/.ssh/rc, write_only: true}
+  - {prefix: /home/*/.ssh/rc, write_only: true}
+event: file
+detection:
+  rc:
+    - path|endswith: [/.ssh/rc, /etc/ssh/sshrc]
+    - path2|endswith: [/.ssh/rc, /etc/ssh/sshrc]
+  w:
+    write: true
+  condition: rc and w
+message: "{name} {op} {path}"
+dedup_key: "{path}"
+---
+id: LD_SO_CONF_WRITE
+name: Dynamic linker search path configuration written
+severity: high
+mitre: [T1574.006]
+paths:
+  - {prefix: /etc/ld.so.conf, write_only: true}
+  - {prefix: /etc/ld.so.conf.d/, write_only: true}
+event: file
+detection:
+  w:
+    write: true
+  pkg:
+    - name|re: '^(dpkg|rpm|dnf|yum|pacman|apk|ldconfig|zypper)$'
+    - ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|pacman|apk|zypper|packagekitd|unattended-upgr)$'
+  condition: w and not pkg
+message: "{name} {op} {path}"
+dedup_key: "{path}"
+---
+id: SHELL_PROFILE_WRITE
+name: System-wide or user shell startup file written
+severity: medium
+mitre: [T1546.004]
+paths:
+  - {prefix: /etc/profile.d/, write_only: true}
+  - {prefix: /etc/environment, write_only: true}
+  - {prefix: /etc/zsh/, write_only: true}
+  - {prefix: /etc/bashrc, write_only: true}
+  - {prefix: /etc/csh.cshrc, write_only: true}
+  - {prefix: /etc/fish/, write_only: true}
+  - {prefix: /root/.bash_logout, write_only: true}
+  - {prefix: /root/.zprofile, write_only: true}
+  - {prefix: /root/.zshenv, write_only: true}
+  - {prefix: /home/*/.bash_logout, write_only: true}
+  - {prefix: /home/*/.zprofile, write_only: true}
+  - {prefix: /home/*/.zshenv, write_only: true}
+  - {prefix: /home/*/.config/fish/, write_only: true}
+event: file
+detection:
+  w:
+    write: true
+  benign:
+    - name|re: '^(dpkg|rpm|dnf|yum|pacman|apk|vim?|nvim|nano|emacs|code|gedit|fish)$'
+    - ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|pacman|apk|packagekitd|unattended-upgr)$'
+  condition: w and not benign
+message: "{name} {op} shell startup file {path}"
+dedup_key: "{path}"
+---
+id: KERNEL_MODULE_FILE_WRITE
+name: Kernel module or module autoload configuration written
+severity: high
+mitre: [T1547.006]
+paths:
+  - {prefix: /lib/modules/, write_only: true}
+  - {prefix: /usr/lib/modules/, write_only: true}
+  - {prefix: /etc/modules-load.d/, write_only: true}
+  - {prefix: /usr/lib/modules-load.d/, write_only: true}
+  - {prefix: /etc/modules, write_only: true}
+  - {prefix: /etc/modprobe.d/, write_only: true}
+event: file
+detection:
+  w:
+    write: true
+  pkg:
+    - name|re: '^(dpkg|rpm|dnf|yum|pacman|apk|zypper|depmod|dkms|kmod|update-initramfs|mkinitcpio|dracut|akmods|ldconfig)$'
+    - ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|pacman|apk|zypper|dkms|packagekitd|unattended-upgr|akmods)$'
+  condition: w and not pkg
+message: "{name} {op} {path}"
+dedup_key: "{path}"
+---
+id: AT_CRON_SPOOL_WRITE
+name: at / anacron job files written directly
+severity: medium
+mitre: [T1053.002, T1053.003]
+paths:
+  - {prefix: /var/spool/at/, write_only: true}
+  - {prefix: /var/spool/cron/atjobs/, write_only: true}
+  - {prefix: /etc/anacrontab, write_only: true}
+  - {prefix: /var/spool/anacron/, write_only: true}
+event: file
+detection:
+  w:
+    write: true
+  tools:
+    name|re: '^(at|atd|batch|anacron|dpkg|rpm)$'
+  condition: w and not tools
+message: "{name} {op} {path}"
+dedup_key: "{path}"
+---
+id: SHELL_TRAP_PERSISTENCE
+name: Shell trap registering a command
+severity: medium
+mitre: [T1546.005]
+event: exec
+detection:
+  trap:
+    cmdline|re: '\btrap\s+[''"][^''"]*(curl|wget|nc|bash|sh\s+-i|/dev/tcp|python|perl)[^''"]*[''"]\s+(EXIT|DEBUG|ERR|RETURN|INT|TERM|HUP|SIG\w+|[0-9]+)'
+  condition: trap
+message: "trap handler: {cmdline}"
+---
+id: WEB_SHELL_WRITTEN
+name: Script file written into a web root by the web server
+severity: high
+mitre: [T1505.003]
+paths:
+  - {prefix: /var/www/, write_only: true}
+  - {prefix: /srv/www/, write_only: true}
+  - {prefix: /usr/share/nginx/html/, write_only: true}
+event: file
+detection:
+  script:
+    - path|re: '\.(php[0-9]?|phtml|phar|jsp|jspx|asp|aspx|cgi|pl|py|sh)$'
+    - path2|re: '\.(php[0-9]?|phtml|phar|jsp|jspx|asp|aspx|cgi|pl|py|sh)$'
+  w:
+    write: true
+  server:
+    - name|re: '^(nginx|apache2?|httpd|lighttpd|caddy|php-fpm[0-9.]*|php-cgi|php[0-9.]*|java|tomcat[0-9]*|node|uwsgi|gunicorn)$'
+    - ancestors.name|re: '^(nginx|apache2?|httpd|php-fpm[0-9.]*|java|tomcat[0-9]*)$'
+  condition: script and w and server
+message: "{name} wrote {path} {path2}"
+dedup_key: "{path}"
+---
+id: SYSTEM_BINARY_REPLACED
+name: Binary in a system directory written outside package management
+severity: high
+mitre: [T1554, T1036.005]
+paths:
+  - {prefix: /usr/bin/, write_only: true}
+  - {prefix: /usr/sbin/, write_only: true}
+  - {prefix: /bin/, write_only: true}
+  - {prefix: /sbin/, write_only: true}
+  - {prefix: /usr/local/bin/, write_only: true}
+  - {prefix: /usr/local/sbin/, write_only: true}
+  - {prefix: /usr/libexec/, write_only: true}
+event: file
+detection:
+  w:
+    write: true
+  pkg:
+    - name|re: '^(dpkg|rpm|dnf|yum|pacman|apk|zypper|snapd|update-alternat|install|pip[0-9.]*|python[0-9.]*|npm|node|cargo|go|make|ln|ldconfig|systemd-tmpfile|dpkg-divert|flatpak)$'
+    - ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|pacman|apk|zypper|packagekitd|unattended-upgr|snapd|make|pip[0-9.]*|npm|cargo)$'
+  condition: w and not pkg
+message: "{name} {op} {path} {path2}"
+dedup_key: "{path}"
+---
+id: ROOT_CERTIFICATE_INSTALLED
+name: Certificate added to the system trust store
+severity: medium
+mitre: [T1553.004]
+paths:
+  - {prefix: /usr/local/share/ca-certificates/, write_only: true}
+  - {prefix: /usr/share/ca-certificates/, write_only: true}
+  - {prefix: /etc/pki/ca-trust/source/anchors/, write_only: true}
+  - {prefix: /etc/ca-certificates/trust-source/anchors/, write_only: true}
+  - {prefix: /etc/ssl/certs/, write_only: true}
+event: file
+detection:
+  w:
+    write: true
+  pkg:
+    - name|re: '^(dpkg|rpm|dnf|yum|pacman|apk|update-ca-certif.*|update-ca-trust|trust|p11-kit|run-parts|c_rehash|openssl|ln)$'
+    - ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|pacman|apk|packagekitd|unattended-upgr|update-ca-certif.*|update-ca-trust)$'
+  condition: w and not pkg
+message: "{name} {op} {path}"
+dedup_key: "{path}"
+---
+id: SERVICE_FROM_TEMP_DIR
+name: systemd unit enabled or linked from a temporary directory
+severity: high
+mitre: [T1543.002]
+event: exec
+detection:
+  sc:
+    name: systemctl
+    cmdline|re: '\b(enable|link|start)\b.*(/tmp/|/dev/shm/|/var/tmp/)'
+  condition: sc
+message: "{cmdline}"
+---
+id: ACCOUNT_CREATED_OR_PRIVILEGED
+name: Local account created, or given uid 0 / admin group
+severity: medium
+mitre: [T1136.001, T1098]
+event: exec
+detection:
+  tool:
+    name|re: '^(useradd|adduser|usermod|groupmod|gpasswd|newusers|chpasswd)$'
+  create:
+    name: [useradd, adduser, newusers]
+  priv:
+    cmdline|re: '(-o\s.*)?-u\s*0\b|--uid[= ]0\b|-o\b.*--non-unique|-G\s*\S*(sudo|wheel|admin|root|docker|lxd|disk)\b|-aG\s*\S*(sudo|wheel|admin|root|docker|lxd|disk)\b|gpasswd\s+-a\s+\S+\s+(sudo|wheel|admin|root|docker|lxd)'
+  pkg:
+    ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|pacman|apk|cloud-init|ansible.*|puppet|chef-client|salt-minion)$'
+  condition: tool and (create or priv) and not pkg
+message: "{name}: {cmdline}"
+---
+id: BINFMT_MISC_REGISTER
+name: binfmt_misc handler registered (interpreter hijack / persistence)
+severity: high
+mitre: [T1546]
+paths:
+  - {prefix: /proc/sys/fs/binfmt_misc/, write_only: true}
+event: file
+detection:
+  reg:
+    path|endswith: /register
+    write: true
+  benign:
+    name|re: '^(systemd-binfmt|update-binfmts|qemu-binfmt-conf.*|binfmt-support)$'
+  condition: reg and not benign
+message: "{name} registered a binfmt_misc handler"
+---
+id: BOOT_SECTOR_OR_LOADER_WRITE
+name: Boot sector, bootloader or EFI files modified outside package tools
+severity: high
+mitre: [T1542.003, T1542]
+paths:
+  - {prefix: /boot/, write_only: true}
+event: file
+detection:
+  w:
+    write: true
+  pkg:
+    - name|re: '^(dpkg|rpm|dnf|yum|apt|apt-get|update-grub|grub-.*|grub2-.*|dracut|mkinitramfs|mkinitcpio|update-initramfs|kernel-install|depmod|installkernel|bootctl|systemd-boot.*|sbsign|shim.*|fwupd.*|efibootmgr|cp|mv|install|ln|rm|zstd|gzip|xz|cpio|mkdir|plymouth.*|run-parts|sed|ukify|objcopy|unattended-upgr|snapd|zipl|lsinitramfs)$'
+      ancestors.name|re: '^(dpkg|rpm|dnf|yum|apt|apt-get|unattended-upgr|packagekitd|update-grub|grub-mkconfig|grub2-mkconfig|kernel-install|dracut|mkinitramfs|update-initramfs|mkinitcpio|fwupd|snapd|systemd)$'
+    - name|re: '^(dpkg|rpm|dnf|yum|update-grub|grub-mkconfig|grub2-mkconfig|grub-install|grub2-install|dracut|update-initramfs|mkinitramfs|mkinitcpio|kernel-install|bootctl|fwupd|fwupdmgr)$'
+  condition: w and not pkg
+message: "{name} {op} {path} {path2}"
+dedup_key: "{pid}"
+---
+id: MBR_WRITE
+name: Master boot record overwritten with dd
+severity: critical
+mitre: [T1542.003, T1561.002]
+event: exec
+detection:
+  dd:
+    name: dd
+    cmdline|re: 'of=/dev/(sd[a-z]|nvme[0-9]+n[0-9]+|vd[a-z]|xvd[a-z]|hd[a-z])(\s|$)'
+  mbr:
+    cmdline|re: '\b(bs=(446|440|512)\b.*count=1\b|count=1\b.*bs=(446|440|512)\b)'
+  condition: dd and mbr
+message: "{cmdline}"
+---
+id: BROWSER_EXTENSION_SIDELOADED
+name: Browser extension written by a process other than the browser
+severity: medium
+mitre: [T1176]
+paths:
+  - {prefix: '/home/*/.config/google-chrome/Default/Extensions/', write_only: true}
+  - {prefix: '/home/*/.config/chromium/Default/Extensions/', write_only: true}
+  - {prefix: '/home/*/.config/BraveSoftware/Brave-Browser/Default/Extensions/', write_only: true}
+  - {prefix: '/home/*/.config/microsoft-edge/Default/Extensions/', write_only: true}
+  - {prefix: '/etc/opt/chrome/policies/', write_only: true}
+  - {prefix: '/etc/chromium/policies/', write_only: true}
+  - {prefix: '/usr/lib/firefox/distribution/', write_only: true}
+  - {prefix: '/etc/firefox/policies/', write_only: true}
+event: file
+detection:
+  w:
+    write: true
+  browser:
+    - name|re: '^(chrome|chromium.*|brave.*|msedge|microsoft-edge.*|firefox.*|ThreadPoolForeg|Chrome_.*|DedicatedWorker|dpkg|rpm|dnf|apt|apt-get|snapd|flatpak.*)$'
+    - ancestors.name|re: '^(chrome|chromium.*|brave.*|msedge|firefox.*|dpkg|rpm|apt|apt-get|dnf|snapd)$'
+  condition: w and not browser
+message: "{name} {op} {path}"
+dedup_key: "{path}"

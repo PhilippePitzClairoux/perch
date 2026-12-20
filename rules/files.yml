@@ -1,0 +1,54 @@
+# File-access detections. A rule must list the path prefixes it needs under
+# `paths:`. Opens under these prefixes are reported by the kernel. Set
+# write_only: true to report only opens with write/create/truncate intent.
+# Matching uses the path as passed to open(), so give absolute prefixes.
+
+id: CLOUD_CREDENTIALS_READ
+name: Cloud / cluster credentials read by an unexpected program
+severity: high
+mitre: [T1552.001]
+paths:
+  - prefix: /root/.aws/
+  - prefix: /root/.config/gcloud/
+  - prefix: /root/.azure/
+  - prefix: /root/.kube/config
+event: file
+detection:
+  creds:
+    path|startswith: [/root/.aws/, /root/.config/gcloud/, /root/.azure/, /root/.kube/config]
+  cli:
+    name|re: '^(aws|gcloud|az|kubectl|helm|terraform|python[0-9.]*|k9s|eksctl)$'
+  condition: creds and not cli
+message: "{name} read {path}"
+dedup_key: "{pid}|{path}"
+---
+id: K8S_SERVICE_ACCOUNT_TOKEN
+name: Kubernetes service-account token read by a shell tool
+severity: high
+mitre: [T1528, T1552.007]
+paths:
+  - prefix: /var/run/secrets/kubernetes.io/
+  - prefix: /run/secrets/kubernetes.io/
+event: file
+detection:
+  token:
+    path|contains: /secrets/kubernetes.io/serviceaccount/
+  tool:
+    name|re: '^(cat|head|tail|less|more|base64|curl|wget|sh|bash|dash|xxd|strings|cp)$'
+  condition: token and tool
+message: "{name} read {path} ({cmdline})"
+---
+id: DOCKER_DAEMON_CONFIG_WRITE
+name: Docker daemon configuration modified
+severity: medium
+mitre: [T1543, T1610]
+paths:
+  - prefix: /etc/docker/
+    write_only: true
+event: file
+detection:
+  write:
+    path|startswith: /etc/docker/
+    write: true
+  condition: write
+message: "{name} modified {path}"

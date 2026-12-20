@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>philonitor timeline</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand">philonitor</div>
+  <nav class="tabs">
+    <button class="tab active" data-view="timeline">Timeline</button>
+    <button class="tab" data-view="processes">Processes</button>
+    <button class="tab" data-view="connections">Connections</button>
+    <button class="tab" data-view="hosts">Hosts</button>
+    <button class="tab" data-view="trends">Trends</button>
+    <button class="tab" data-view="exclusions">Exclusions</button>
+  </nav>
+  <div class="spacer"></div>
+  <div class="live">
+    <label><input type="checkbox" id="live"> live</label>
+    <select id="interval">
+      <option value="2000">2s</option>
+      <option value="5000" selected>5s</option>
+      <option value="15000">15s</option>
+    </select>
+    <button id="refresh">Refresh</button>
+  </div>
+</header>
+
+<!-- ========================= TIMELINE ========================= -->
+<section class="view" id="view-timeline">
+  <div id="stats" class="stats"></div>
+  <div class="filters">
+    <input id="q" type="search" placeholder="Search everything (comm, path, IP, args, rule, raw JSON)…" autocomplete="off">
+    <select id="kind">
+      <option value="">all kinds</option>
+      <option value="alert">alerts</option>
+      <option value="event">events</option>
+      <option value="response">responses</option>
+    </select>
+    <select id="sev">
+      <option value="">any severity</option>
+      <option value="info">info+</option>
+      <option value="low">low+</option>
+      <option value="medium">medium+</option>
+      <option value="high">high+</option>
+      <option value="critical">critical</option>
+    </select>
+    <input id="type" type="text" placeholder="type (exec, FILE_WRITE…)" autocomplete="off">
+    <input id="pid" type="number" min="0" placeholder="pid" autocomplete="off">
+    <select id="limit">
+      <option>100</option><option selected>200</option><option>500</option><option>1000</option>
+    </select>
+    <button id="clear">Clear</button>
+  </div>
+  <div id="meta" class="meta"></div>
+  <div class="body">
+    <div class="tablewrap">
+      <table id="tbl">
+        <thead><tr>
+          <th>time</th><th>kind</th><th>sev</th><th>type</th><th>pid</th><th>comm</th><th>summary</th>
+        </tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <aside id="detail" class="detail hidden">
+      <button id="closeDetail" class="close">×</button>
+      <div id="detailBody"></div>
+    </aside>
+  </div>
+</section>
+
+<!-- ========================= PROCESSES ========================= -->
+<section class="view hidden" id="view-processes">
+  <div class="filters">
+    <input id="pq" type="search" placeholder="Filter processes (comm, cmdline, pid, user)…" autocomplete="off">
+    <select id="psort">
+      <option value="tree" selected>tree</option>
+      <option value="cpu">sort: CPU</option>
+      <option value="rss">sort: memory</option>
+      <option value="pid">sort: pid</option>
+      <option value="alerts">sort: alerts</option>
+    </select>
+    <label class="chk"><input type="checkbox" id="palerts"> with alerts only</label>
+  </div>
+  <div id="pmeta" class="meta"></div>
+  <div class="tablewrap">
+    <table id="ptbl">
+      <thead><tr>
+        <th>pid</th><th>ppid</th><th>user</th><th>state</th><th>thr</th><th>rss</th><th>cpu(s)</th><th>alerts</th><th>command</th>
+      </tr></thead>
+      <tbody id="prows"></tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ======================== CONNECTIONS ======================== -->
+<section class="view hidden" id="view-connections">
+  <div class="filters">
+    <input id="cq" type="search" placeholder="Filter connections (addr, port, comm, pid, user)…" autocomplete="off">
+    <select id="cproto">
+      <option value="">all protocols</option>
+      <option value="tcp">tcp</option>
+      <option value="udp">udp</option>
+    </select>
+    <select id="cstate">
+      <option value="">any state</option>
+      <option value="ESTABLISHED">established</option>
+      <option value="LISTEN">listening</option>
+      <option value="TIME_WAIT">time_wait</option>
+      <option value="CLOSE_WAIT">close_wait</option>
+    </select>
+    <label class="chk"><input type="checkbox" id="clisten"> listening only</label>
+  </div>
+  <div id="cmeta" class="meta"></div>
+  <div class="tablewrap">
+    <table id="ctbl">
+      <thead><tr>
+        <th>proto</th><th>state</th><th>local</th><th>remote</th><th>pid</th><th>comm</th><th>user</th><th>peer</th>
+      </tr></thead>
+      <tbody id="crows"></tbody>
+    </table>
+  </div>
+</section>
+
+<!-- =========================== HOSTS =========================== -->
+<section class="view hidden" id="view-hosts">
+  <div class="filters">
+    <input id="hq" type="search" placeholder="Filter remote hosts (ip, port, proto, comm, pid)…" autocomplete="off">
+    <label class="chk"><input type="checkbox" id="hforeign"> foreign (public) only</label>
+    <select id="hsort">
+      <option value="last" selected>sort: recent</option>
+      <option value="count">sort: most contacted</option>
+      <option value="ip">sort: ip</option>
+    </select>
+  </div>
+  <div id="hmeta" class="meta"></div>
+  <div class="tablewrap">
+    <table id="htbl">
+      <thead><tr>
+        <th>remote host</th><th>scope</th><th>conns</th><th>ports</th><th>proto</th><th>processes</th><th>first</th><th>last</th>
+      </tr></thead>
+      <tbody id="hrows"></tbody>
+    </table>
+  </div>
+</section>
+
+<!-- =========================== TRENDS ========================== -->
+<section class="view hidden" id="view-trends">
+  <div class="filters">
+    <label class="chk">window
+      <select id="twindow">
+        <option value="15m">15m</option>
+        <option value="1h" selected>1h</option>
+        <option value="6h">6h</option>
+        <option value="24h">24h</option>
+      </select>
+    </label>
+    <span id="tmeta" class="meta"></span>
+  </div>
+  <div class="charts">
+    <div class="chart-card">
+      <h3 class="excl-h">Activity over time</h3>
+      <div id="chartActivity" class="chart"></div>
+      <div id="legActivity" class="legend"></div>
+    </div>
+    <div class="chart-card">
+      <h3 class="excl-h">Process vs network rate</h3>
+      <div id="chartRate" class="chart"></div>
+      <div id="legRate" class="legend"></div>
+    </div>
+    <div class="chart-card">
+      <h3 class="excl-h">Top remote hosts by connections</h3>
+      <div id="chartHosts" class="chart chart-bars"></div>
+    </div>
+  </div>
+</section>
+
+<!-- ========================= EXCLUSIONS ========================= -->
+<section class="view hidden" id="view-exclusions">
+  <div class="excl-cols">
+    <div class="excl-main">
+      <h3 class="excl-h">Add an exclusion</h3>
+      <p class="hint">An alert is suppressed when <b>every</b> field you set matches (any value within a field). Lists are comma-separated. A running monitor applies changes within ~10s.</p>
+      <form id="exclForm" class="excl-form" autocomplete="off">
+        <label>Reason<input id="xReason" type="text" placeholder="why this is benign"></label>
+        <label>Rule IDs<input id="xRules" type="text" placeholder="EXEC_FROM_TMP, UNUSUAL_*"></label>
+        <label>Comm<input id="xComm" type="text" placeholder="healthcheck"></label>
+        <label>Exe path<input id="xExe" type="text" placeholder="/opt/ci/*"></label>
+        <label>Cmdline<input id="xCmd" type="text" placeholder="--probe"></label>
+        <label>PID<input id="xPid" type="text" placeholder="1234"></label>
+        <label>UID<input id="xUid" type="text" placeholder="0, 1000"></label>
+        <label>ID (optional)<input id="xId" type="text" placeholder="short label"></label>
+        <div class="excl-actions">
+          <button type="submit" id="xAdd">Add exclusion</button>
+          <span id="xMsg" class="excl-msg"></span>
+        </div>
+      </form>
+
+      <h3 class="excl-h">Current exclusions <span id="xCount" class="muted"></span></h3>
+      <div class="tablewrap">
+        <table id="xtbl">
+          <thead><tr>
+            <th>id</th><th>rules</th><th>comm</th><th>exe</th><th>cmdline</th><th>pid</th><th>uid</th><th>reason</th><th></th>
+          </tr></thead>
+          <tbody id="xrows"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <aside class="excl-side">
+      <h3 class="excl-h">Suggested <span id="sCount" class="muted"></span></h3>
+      <p class="hint">Rules that keep firing for one program — likely noise. Review before adding. Tamper and malware signals are never suggested.</p>
+      <label class="chk">min repeats <input id="sMin" type="number" min="1" value="10" style="width:4em"></label>
+      <div id="suggestions" class="suggestions"></div>
+    </aside>
+  </div>
+</section>
+
+<script src="app.js"></script>
+</body>
+</html>

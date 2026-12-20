@@ -1,0 +1,63 @@
+# Syscall detections. A rule must list the syscalls it needs under
+# `syscalls:`; philonitor adds them to the kernel watch list at startup.
+# Arguments are available as arg0..arg5 (raw integers).
+
+id: USERFAULTFD_UNPRIVILEGED
+name: Unprivileged userfaultfd()
+description: >
+  userfaultfd is a common primitive in kernel exploits (for winning races).
+  Legitimate users are rare: some VM and checkpoint/restore tools.
+severity: high
+mitre: [T1068]
+syscalls: [userfaultfd]
+event: syscall
+detection:
+  uffd:
+    syscall: userfaultfd
+  root:
+    euid: 0
+  known:
+    name: [qemu-system-x86_64, criu, firecracker]
+  condition: uffd and not root and not known
+message: "{name} called userfaultfd as uid {uid}"
+---
+id: PROCESS_VM_WRITEV
+name: Cross-process memory write
+severity: high
+mitre: [T1055]
+syscalls: [process_vm_writev]
+event: syscall
+detection:
+  write:
+    syscall: process_vm_writev
+  debugger:
+    name: [gdb, lldb, dlv, rr]
+  condition: write and not debugger
+message: "{name} wrote into the memory of pid {arg0}"
+dedup_key: "{pid}|{arg0}"
+---
+id: KEXEC_LOAD
+name: New kernel loaded via kexec
+severity: critical
+mitre: [T1014, T1542]
+syscalls: [kexec_load, kexec_file_load]
+event: syscall
+detection:
+  kexec:
+    syscall: [kexec_load, kexec_file_load]
+  condition: kexec
+message: "{syscall} called by {name} ({cmdline})"
+---
+id: NAMESPACE_JOIN
+name: Process joined another namespace (setns)
+severity: low
+mitre: [T1611]
+syscalls: [setns]
+event: syscall
+detection:
+  setns:
+    syscall: setns
+  container_runtime:
+    name|re: '^(runc|crun|containerd.*|dockerd|conmon|podman|systemd.*|ip|lxc.*)$'
+  condition: setns and not container_runtime
+message: "{name} called setns(): {cmdline}"

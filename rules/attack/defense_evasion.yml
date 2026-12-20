@@ -1,0 +1,295 @@
+# MITRE ATT&CK - Defense Evasion (TA0005)
+
+id: SYSTEM_LOG_TAMPERING
+name: System log deleted, truncated or renamed
+severity: high
+mitre: [T1070.002]
+paths:
+  - {prefix: /var/log/, write_only: true}
+event: file
+detection:
+  logs:
+    path|re: '^/var/log/(wtmp|btmp|lastlog|faillog|utmp|auth\.log|secure|syslog|messages|kern\.log|audit/|journal/|apache2?/|nginx/|httpd/)'
+  destroy:
+    - op: [unlink, truncate, rename, symlink]
+    - flags|anybits: 0o1000
+  rotate:
+    - name|re: '^(logrotate|systemd-journal.*|journalctl|rsyslogd|syslog-ng|auditd|dpkg|rpm|savelog|gzip|xz|bzip2|zstd|cron|anacron|run-parts|apache2|httpd|nginx|tmpfiles|systemd-tmpfile|lastb|last|login|sshd|sshd-session|agetty|systemd-logind|utempter)$'
+    - ancestors.name|re: '^(logrotate|dpkg|apt|apt-get|rpm|dnf|yum|unattended-upgr)$'
+  condition: logs and destroy and not rotate
+message: "{name} {op} {path} {path2}"
+dedup_key: "{pid}|{path}"
+---
+id: SHELL_HISTORY_TAMPERING
+name: Shell history deleted, truncated or redirected
+severity: high
+mitre: [T1070.003]
+paths:
+  - {prefix: /root/.bash_history, write_only: true}
+  - {prefix: /root/.zsh_history, write_only: true}
+  - {prefix: /home/*/.bash_history, write_only: true}
+  - {prefix: /home/*/.zsh_history, write_only: true}
+  - {prefix: /home/*/.local/share/fish/fish_history, write_only: true}
+event: file
+detection:
+  destroy:
+    - op: [unlink, truncate, symlink, rename]
+    - path2: /dev/null
+  shells:
+    name|re: '^(ba|z|fi|k|tc)?sh$'
+  condition: destroy and not shells
+message: "{name} {op} {path} {path2}"
+---
+id: HISTORY_LOGGING_DISABLED
+name: Shell history logging disabled
+severity: medium
+mitre: [T1562.003, T1070.003]
+event: exec
+detection:
+  off:
+    cmdline|re: 'set\s+\+o\s+history|HISTFILESIZE=0|HISTCONTROL=ignore(space|both)|ln\s+-sf?\s+/dev/null\s+\S*_history|>\s*~?/?\S*\.(bash|zsh)_history|cat\s+/dev/null\s*>\s*\S*_history|export\s+HISTFILE=/dev/null'
+  condition: off
+message: "{cmdline}"
+---
+id: TIMESTOMP_TOUCH
+name: File timestamps copied or set with touch
+severity: medium
+mitre: [T1070.006]
+event: exec
+detection:
+  touch:
+    name: touch
+    cmdline|re: '\s(-r|--reference|-t\s*[0-9]|-d|--date)\b'
+  target:
+    cmdline|re: '\s/(usr/(s?bin|lib|libexec)|s?bin|lib(64)?|etc|var/www|boot)/'
+  condition: touch and target
+message: "{cmdline}"
+---
+id: TIMESTOMP_SYSCALL
+name: Timestamps changed on a monitored system file
+severity: medium
+mitre: [T1070.006]
+paths:
+  - {prefix: /usr/bin/, write_only: true}
+  - {prefix: /usr/sbin/, write_only: true}
+  - {prefix: /etc/cron.d/, write_only: true}
+  - {prefix: /etc/systemd/system/, write_only: true}
+event: file
+detection:
+  utimes:
+    op: utimes
+  pkg:
+    - name|re: '^(dpkg|rpm|dnf|yum|pacman|apk|tar|cpio|rsync|cp|install|unzip|bsdtar|touch-by-pkg|ostree|snapd)$'
+    - ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|pacman|apk|packagekitd|unattended-upgr)$'
+  condition: utimes and not pkg
+message: "{name} changed timestamps of {path}"
+---
+id: SECURITY_TOOL_STOPPED
+name: Security or logging service stopped, disabled or killed
+severity: high
+mitre: [T1562.001, T1489]
+event: exec
+detection:
+  svc:
+    name|re: '^(systemctl|service|rc-service|sv|initctl)$'
+    cmdline|re: '\b(stop|disable|mask|kill)\b'
+  killer:
+    name|re: '^(pkill|killall|kill)$'
+  target:
+    cmdline|re: '\b(auditd|audit|falco|osqueryd|wazuh(-agent)?|ossec|clamav|clamd|freshclam|falcon-sensor|crowdstrike|sentinelone|cbagent|cbdaemon|elastic-agent|auditbeat|filebeat|fluentd|fluent-bit|td-agent|rsyslog|syslog-ng|systemd-journald|apparmor|aide|tripwire|tetragon|tracee|sysdig|philonitor|qualys|mdatp|wdavdaemon|cylance|sophos|eset|trendmicro|xagt|velociraptor|telegraf|datadog-agent|newrelic|splunkd|nxlog)\b'
+  condition: (svc or killer) and target
+message: "{cmdline}"
+---
+id: AUDIT_SYSTEM_DISABLED
+name: Linux audit system disabled or its rules deleted
+severity: high
+mitre: [T1562.012]
+event: exec
+detection:
+  auditctl:
+    name: auditctl
+    cmdline|re: '\s-e\s*0|\s-D\b|\s-a\s+(never|exit,never)'
+  condition: auditctl
+message: "{cmdline}"
+---
+id: AUDIT_CONFIG_WRITE
+name: Audit configuration or rules modified
+severity: high
+mitre: [T1562.012]
+paths:
+  - {prefix: /etc/audit/, write_only: true}
+  - {prefix: /etc/audisp/, write_only: true}
+  - {prefix: /etc/libaudit.conf, write_only: true}
+event: file
+detection:
+  w:
+    write: true
+  benign:
+    - name|re: '^(auditd|augenrules|auditctl|dpkg|rpm|dnf|yum|pacman|apk|zypper)$'
+    - ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|pacman|apk|zypper|packagekitd|unattended-upgr|augenrules)$'
+  condition: w and not benign
+message: "{name} {op} {path}"
+dedup_key: "{path}"
+---
+id: FIREWALL_DISABLED
+name: Host firewall flushed, opened or stopped
+severity: high
+mitre: [T1562.004]
+event: exec
+detection:
+  fw:
+    cmdline|re: '\b(ip6?tables|iptables-legacy|iptables-nft)\b.*\s(-F|--flush|-X)\b|\b(ip6?tables)\b.*-P\s+(INPUT|FORWARD|OUTPUT)\s+ACCEPT|\bnft\b.*flush\s+ruleset|\bufw\s+(disable|reset)|\bfirewall-cmd\b.*(--set-default-zone[= ]trusted|--add-port|--zone[= ]trusted)|\b(systemctl|service)\b.*\b(stop|disable|mask)\b.*\b(firewalld|ufw|nftables|iptables|ip6tables|netfilter-persistent)\b'
+  pkg:
+    ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|dockerd|containerd|kube-proxy|kubelet|libvirtd|lxd|incus|podman|k3s|cilium-agent|calico-node|flanneld|fail2ban-server|NetworkManager|firewalld)$'
+  condition: fw and not pkg
+message: "{cmdline}"
+---
+id: MAC_POLICY_DISABLED
+name: AppArmor or SELinux enforcement disabled
+severity: high
+mitre: [T1562.001]
+event: exec
+detection:
+  mac:
+    - name|re: '^(aa-disable|aa-complain|aa-teardown)$'
+    - name: apparmor_parser
+      cmdline|re: '\s(-R|--remove)\b'
+    - cmdline|re: '\bsetenforce\s+(0|permissive)|SELINUX=(disabled|permissive)|\bsetsebool\b.*\s(0|off)\b'
+  condition: mac
+message: "{cmdline}"
+---
+id: KERNEL_RING_BUFFER_CLEARED
+name: Kernel ring buffer cleared
+severity: medium
+mitre: [T1070.002]
+event: exec
+detection:
+  dmesg:
+    name: dmesg
+    cmdline|re: '\s(-c|-C|--clear|--read-clear)\b'
+  condition: dmesg
+message: "{cmdline}"
+---
+id: HIDDEN_DIR_EXEC_IN_TEMP
+name: Program executed from a hidden directory in a temp location
+severity: high
+mitre: [T1564.001, T1036.005]
+event: exec
+detection:
+  hidden:
+    exe|re: '^/(tmp|var/tmp|dev/shm|run/shm|run/user/[0-9]+)/(.*/)?\.[^/]+/'
+  condition: hidden
+message: "executed {exe}"
+dedup_key: "{exe}"
+---
+id: SYSTEM_NAME_WRONG_LOCATION
+name: Binary named like a system daemon running from an unusual path
+severity: high
+mitre: [T1036.005, T1574.007]
+event: exec
+detection:
+  name:
+    name|re: '^(sshd|sshd-session|systemd|systemd-.*|init|cron|crond|atd|dbus-daemon|rsyslogd|syslogd|journald|udevd|kworker.*|kthreadd|ksoftirqd.*|kswapd.*|migration.*|watchdog.*|polkitd|accounts-daemon|NetworkManager|nginx|httpd|apache2|php-fpm.*|mysqld|postgres|containerd|dockerd|kubelet|bash|sh|dash|sudo|su|passwd|login|getty|agetty)$'
+  location:
+    exe|re: '^/(usr/(local/)?(s?bin|lib(64|exec)?)|s?bin|lib(64)?|opt|snap|nix|gnu|var/lib/(snapd|flatpak|docker|containerd)|usr/share|run/current-system)/'
+  condition: name and not location
+message: "{name} running from {exe}"
+dedup_key: "{exe}"
+---
+id: SPACE_AFTER_FILENAME
+name: Executable name ends with a space
+severity: high
+mitre: [T1036.006]
+event: exec
+detection:
+  space:
+    exe|re: '\s$'
+  condition: space
+message: "executed '{exe}'"
+---
+id: IMMUTABLE_ATTRIBUTE_CHANGED
+name: Immutable/append-only attribute changed with chattr
+severity: medium
+mitre: [T1222.002, T1564]
+event: exec
+detection:
+  chattr:
+    name: chattr
+    cmdline|re: '\s[+-][a-zA-Z]*[ia]'
+  pkg:
+    ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|systemd-tmpfile|systemd)$'
+  condition: chattr and not pkg
+message: "{cmdline}"
+---
+id: WORLD_WRITABLE_SYSTEM_PATH
+name: System path made world-writable
+severity: medium
+mitre: [T1222.002]
+event: exec
+detection:
+  chmod:
+    name: chmod
+    cmdline|re: '\s(-R\s+)?(0?[0-7][0-7]7|[ao]\+[rwx]*w)\s+/(etc|usr|bin|sbin|lib|boot|root|var/spool)'
+  condition: chmod
+message: "{cmdline}"
+---
+id: ROOTKIT_TOOLING
+name: Known Linux rootkit or LKM hiding tool
+severity: critical
+mitre: [T1014, T1547.006]
+event: exec
+detection:
+  rk:
+    - cmdline|re: '(?i)\b(diamorphine|reptile|reptile_cmd|suterusu|adore-ng|azazel|jynx2?|beurk|vlany|bdvl|kovid|puszek|nurupo|brootus|enyelkm|singularity|caraxes|sutersu|khook)\b'
+    - name|re: '^(reptile_cmd|kovid|diamorphine)$'
+  condition: rk
+message: "{cmdline}"
+---
+id: SANDBOX_VM_DETECTION
+name: Virtualization / sandbox detection commands
+severity: low
+mitre: [T1497.001, T1082]
+event: exec
+detection:
+  vm:
+    - name: [systemd-detect-virt, virt-what, imvirt, virt-who]
+    - name: dmidecode
+      cmdline|re: 'system-(product-name|manufacturer)|bios-vendor|-t\s*(1|system|bios)'
+  admin:
+    ancestors.name|re: '^(cloud-init|puppet|facter|ansible.*|salt-minion|dpkg|apt|apt-get|rpm|dnf|yum|systemd|tuned|landscape-.*|sosreport|neofetch|fastfetch|inxi)$'
+  condition: vm and not admin
+message: "{cmdline} (parent {parent.name})"
+dedup_key: "{ppid}"
+---
+id: TRACING_SUBSYSTEM_TAMPER
+name: Kernel tracing / kprobe configuration modified
+severity: high
+mitre: [T1562.006, T1562.001]
+paths:
+  - {prefix: /sys/kernel/debug/kprobes/, write_only: true}
+  - {prefix: /sys/kernel/tracing/, write_only: true}
+  - {prefix: /sys/kernel/debug/tracing/, write_only: true}
+  - {prefix: /proc/sys/kernel/ftrace_enabled, write_only: true}
+  - {prefix: /proc/sys/debug/kprobes-optimization, write_only: true}
+event: file
+detection:
+  w:
+    write: true
+  tracers:
+    name|re: '^(perf|bpftrace|trace-cmd|ftrace|systemtap|stap|staprun|bcc.*|kernelshark|tracee|tetragon|sysdig|falco|ply)$'
+  condition: w and not tracers
+message: "{name} {op} {path}"
+---
+id: MOUNT_OVER_PROC_PID
+name: Mount over a /proc/<pid> directory (process hiding)
+severity: critical
+mitre: [T1564, T1014]
+syscalls: [mount]
+event: syscall
+detection:
+  mount:
+    syscall: mount
+  hide:
+    cmdline|re: '\bmount\b.*(--bind|-o\s*bind).*\s/proc/[0-9]+'
+  condition: mount and hide
+message: "{cmdline}"

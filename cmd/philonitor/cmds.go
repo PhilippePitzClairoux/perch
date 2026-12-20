@@ -1,0 +1,799 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	iofs "io/fs"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"text/tabwriter"
+	"time"
+
+	"github.com/philonitor/philonitor/internal/clamav"
+	"github.com/philonitor/philonitor/internal/detect"
+	"github.com/philonitor/philonitor/internal/exclude"
+	"github.com/philonitor/philonitor/internal/intel"
+	"github.com/philonitor/philonitor/internal/mitre"
+	"github.com/philonitor/philonitor/internal/proc"
+	"github.com/philonitor/philonitor/internal/response"
+	"github.com/philonitor/philonitor/internal/scan"
+	"github.com/philonitor/philonitor/internal/suggest"
+)
+
+// ------------------------------------------------------------------- scan
+
+func runScan(args []string) error {
+	fs := flag.NewFlagSet("scan", flag.ExitOnError)
+	var (
+		jsonOut   = fs.Bool("json", false, "JSON lines output")
+		yaraPaths = fs.String("yara", "", "YARA rule files or directories (comma separated)")
+		clamPaths = fs.String("clamav", "", "ClamAV hash-signature DBs (.hdb/.hsb/.cvd/.cld) files or dirs, comma separated")
+		procsFlag = fs.Bool("procs", false, "scan the images of all running processes")
+		all       = fs.Bool("all", false, "scan every regular file, not only executables, libraries, scripts and modules")
+		noPkg     = fs.Bool("no-packages", false, "skip package-manager integrity checks")
+		quiet     = fs.Bool("q", false, "only print files with findings")
+		quar      = fs.Bool("quarantine", false, "quarantine files that match intel, YARA or a ClamAV signature")
+		stateDir  = fs.String("state-dir", defaultStateDir, "state directory (quarantine, intel cache)")
+		workers   = fs.Int("workers", 4, "concurrent scanners")
+		maxSize   = fs.Int64("max-size", 128<<20, "largest file to hash/YARA-scan (bytes)")
+	)
+	inf := addIntelFlags(fs)
+	fs.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: philonitor scan [flags] [PATH...]")
+		fs.PrintDefaults()
+	}
+	first, more := parseSub(fs, args, "")
+	var paths []string
+	if first != "" {
+		paths = append([]string{first}, more...)
+	}
+	if len(paths) == 0 && !*procsFlag {
+		fs.Usage()
+		return errors.New("nothing to scan: give paths or -procs")
+	}
+	icfg, err := inf.config(*stateDir)
+	if err != nil {
+		return err
+	}
+	mgr := intel.NewManager(icfg)
+	if mgr.Enabled() {
+		if err := mgr.Rebuild(); err != nil {
+			fmt.Fprintln(os.Stderr, "warning:", err)
+		}
+	}
+	yr, err := loadYara(splitList(*yaraPaths), mgr.Store().Yara)
+	if err != nil {
+		return err
+	}
+	for _, s := range yr.Skipped() {
+		fmt.Fprintln(os.Stderr, "warning: YARA rule skipped:", s)
+	}
+	var q *response.Quarantine
+	if *quar {
+		if q, err = response.OpenQuarantine(filepath.Join(*stateDir, "quarantine")); err != nil {
+			return err
+		}
+	}
+	clamDB, err := loadClam(splitList(*clamPaths))
+	if err != nil {
+		return err
+	}
+	if clamDB != nil {
+		st := clamDB.Stats()
+		fmt.Fprintf(os.Stderr, "clamav: %d hash signatures (%d md5, %d sha1, %d sha256) from %d file(s)\n",
+			clamDB.Len(), st.MD5, st.SHA1, st.SHA256, st.Files)
+	}
+	s := scan.New(scan.Config{Workers: *workers, MaxSize: *maxSize, Intel: mgr.Store, Yara: yr, Clam: clamDB, Packages: !*noPkg})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var mu sync.Mutex
+	var scanned, flagged int
+	report := func(r scan.Result) {
+		alerts := scan.Findings(r)
+		mu.Lock()
+		defer mu.Unlock()
+		scanned++
+		if len(alerts) > 0 {
+			flagged++
+		}
+		if *quiet && len(alerts) == 0 {
+			return
+		}
+		if *jsonOut {
+			type finding struct {
+				Rule     string          `json:"rule"`
+				Severity detect.Severity `json:"severity"`
+				Message  string          `json:"message"`
+			}
+			var fs []finding
+			for _, a := range alerts {
+				sev := a.Meta.Severity
+				if a.Finding.Severity != 0 {
+					sev = a.Finding.Severity
+				}
+				fs = append(fs, finding{a.Meta.ID, sev, a.Finding.Message})
+			}
+			b, _ := json.Marshal(struct {
+				scan.Result
+				Findings []finding `json:"findings,omitempty"`
+			}{r, fs})
+			fmt.Println(string(b))
+		} else {
+			status := "clean"
+			if len(alerts) > 0 {
+				status = "FLAGGED"
+			} else if r.Err != "" {
+				status = "error: " + r.Err
+			}
+			pkg := ""
+			if r.Pkg.State != "" {
+				pkg = " [" + string(r.Pkg.State)
+				if r.Pkg.Package != "" {
+					pkg += " " + r.Pkg.Package
+				}
+				pkg += "]"
+			}
+			who := ""
+			if r.PID != 0 {
+				who = fmt.Sprintf(" pid=%d(%s)", r.PID, r.Comm)
+			}
+			fmt.Printf("%-8s %s%s%s\n", status, r.Path, who, pkg)
+			for _, a := range alerts {
+				sev := a.Meta.Severity
+				if a.Finding.Severity != 0 {
+					sev = a.Finding.Severity
+				}
+				fmt.Printf("         %-9s %s: %s\n", sev, a.Meta.ID, a.Finding.Message)
+			}
+		}
+		if q != nil && r.Malicious() && r.Pkg.State != scan.PkgVerified && r.Reason != "sweep" {
+			if e, err := q.Add(r.Path, "scan", "manual scan"); err != nil {
+				fmt.Fprintf(os.Stderr, "quarantine %s: %v\n", r.Path, err)
+			} else {
+				fmt.Printf("         quarantined as %s\n", e.ID)
+			}
+		}
+	}
+	s.Start(ctx, report)
+	if *procsFlag {
+		s.Sweep(ctx, os.Getpid())
+	}
+	var errs []error
+	for _, root := range paths {
+		err := filepath.WalkDir(root, func(path string, d iofs.DirEntry, err error) error {
+			if err != nil {
+				errs = append(errs, err)
+				return nil
+			}
+			if d.IsDir() {
+				if path != root && (path == "/proc" || path == "/sys" || path == "/dev" || path == "/run") {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !d.Type().IsRegular() || (!*all && !interesting(path, d)) {
+				return nil
+			}
+			s.SubmitPath(path)
+			return nil
+		})
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	s.Drain()
+	cancel()
+	s.Wait()
+	fmt.Fprintf(os.Stderr, "scanned %d file(s), %d flagged\n", scanned, flagged)
+	if len(errs) > 0 {
+		fmt.Fprintf(os.Stderr, "%d error(s), first: %v\n", len(errs), errs[0])
+	}
+	if flagged > 0 {
+		os.Exit(2)
+	}
+	return nil
+}
+
+// interesting selects executables, libraries, scripts and kernel modules.
+func interesting(path string, d iofs.DirEntry) bool {
+	ext := strings.ToLower(filepath.Ext(path))
+	switch ext {
+	case ".so", ".ko", ".sh", ".py", ".pl", ".php", ".jsp", ".elf", ".bin", ".rb", ".js", ".ps1":
+		return true
+	}
+	if strings.Contains(filepath.Base(path), ".so.") {
+		return true
+	}
+	info, err := d.Info()
+	return err == nil && info.Mode()&0o111 != 0
+}
+
+// ------------------------------------------------------------- quarantine
+
+func runQuarantine(args []string) error {
+	fs := flag.NewFlagSet("quarantine", flag.ExitOnError)
+	stateDir := fs.String("state-dir", defaultStateDir, "state directory")
+	to := fs.String("to", "", "restore to this path instead of the original")
+	jsonOut := fs.Bool("json", false, "JSON output for list")
+	reason := fs.String("reason", "manual", "reason recorded with add")
+	fs.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: philonitor quarantine [flags] list | add PATH | restore ID | delete ID")
+		fs.PrintDefaults()
+	}
+	sub, pos := parseSub(fs, args, "list")
+	q, err := response.OpenQuarantine(filepath.Join(*stateDir, "quarantine"))
+	if err != nil {
+		return err
+	}
+	need := func() (string, error) {
+		if len(pos) != 1 {
+			fs.Usage()
+			return "", fmt.Errorf("%s needs exactly one argument", sub)
+		}
+		return pos[0], nil
+	}
+	switch sub {
+	case "list", "ls":
+		list, err := q.List()
+		if err != nil {
+			return err
+		}
+		if *jsonOut {
+			return json.NewEncoder(os.Stdout).Encode(list)
+		}
+		tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(tw, "ID\tTIME\tSIZE\tSHA256\tPATH\tREASON")
+		for _, e := range list {
+			fmt.Fprintf(tw, "%s\t%s\t%d\t%.16s…\t%s\t%s\n", e.ID, e.Time.Local().Format(time.DateTime), e.Size, e.SHA256, e.Path, e.Reason)
+		}
+		return tw.Flush()
+	case "add":
+		path, err := need()
+		if err != nil {
+			return err
+		}
+		e, err := q.Add(path, *reason, "cli")
+		if err != nil {
+			return err
+		}
+		fmt.Printf("quarantined %s as %s (sha256 %s)\n", e.Path, e.ID, e.SHA256)
+	case "restore":
+		id, err := need()
+		if err != nil {
+			return err
+		}
+		e, err := q.Restore(id, *to)
+		if err != nil {
+			return err
+		}
+		dst := e.Path
+		if *to != "" {
+			dst = *to
+		}
+		fmt.Printf("restored %s to %s\n", id, dst)
+	case "delete", "rm":
+		id, err := need()
+		if err != nil {
+			return err
+		}
+		if err := q.Delete(id); err != nil {
+			return err
+		}
+		fmt.Printf("deleted %s\n", id)
+	default:
+		fs.Usage()
+		return fmt.Errorf("unknown quarantine command %q", sub)
+	}
+	return nil
+}
+
+// ------------------------------------------------------------------ block
+
+func runBlock(args []string) error {
+	fs := flag.NewFlagSet("block", flag.ExitOnError)
+	stateDir := fs.String("state-dir", defaultStateDir, "state directory")
+	path := fs.String("path", "", "executable path to block (resolved to its inode by the running monitor)")
+	hash := fs.String("sha256", "", "SHA-256 of an executable to block wherever it appears")
+	hashOf := fs.Bool("hash", false, "with -path: block the file's SHA-256 too (survives copies/renames)")
+	reason := fs.String("reason", "manual", "reason")
+	fs.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: philonitor block [flags] list | add (-path P | -sha256 H) | remove PATH|SHA256")
+		fs.PrintDefaults()
+	}
+	sub, pos := parseSub(fs, args, "list")
+	bl, err := response.OpenBlocklist(filepath.Join(*stateDir, "blocklist.json"))
+	if err != nil {
+		return err
+	}
+	switch sub {
+	case "list", "ls":
+		tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(tw, "ADDED\tPATH\tSHA256\tREASON")
+		for _, e := range bl.Entries() {
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", e.Added.Local().Format(time.DateTime), e.Path, e.SHA256, e.Reason)
+		}
+		return tw.Flush()
+	case "add":
+		e := response.BlockEntry{Path: *path, SHA256: *hash, Reason: *reason}
+		if e.Path != "" {
+			abs, err := filepath.Abs(e.Path)
+			if err != nil {
+				return err
+			}
+			e.Path = abs
+			if *hashOf {
+				f, err := os.Open(abs)
+				if err != nil {
+					return err
+				}
+				d, err := scan.HashReader(f)
+				f.Close()
+				if err != nil {
+					return err
+				}
+				e.SHA256 = d.SHA256
+			}
+		}
+		if err := bl.Add(e); err != nil {
+			return err
+		}
+		fmt.Println("blocked; a running monitor applies the change within 10s")
+	case "remove", "rm":
+		if len(pos) != 1 {
+			fs.Usage()
+			return errors.New("remove needs a path or sha256")
+		}
+		n, err := bl.Remove(pos[0])
+		if err != nil {
+			return err
+		}
+		fmt.Printf("removed %d entr(ies)\n", n)
+	default:
+		fs.Usage()
+		return fmt.Errorf("unknown block command %q", sub)
+	}
+	return nil
+}
+
+// ------------------------------------------------------------- exclusions
+
+func runExclude(args []string) error {
+	fs := flag.NewFlagSet("exclude", flag.ExitOnError)
+	stateDir := fs.String("state-dir", defaultStateDir, "state directory")
+	file := fs.String("file", "", "exclusions YAML file (default <state-dir>/exclusions.yml)")
+	id := fs.String("id", "", "label for the exclusion (add/remove)")
+	reason := fs.String("reason", "", "why this is excluded (add)")
+	rulesF := fs.String("rule", "", "rule IDs to exclude, comma separated; globs ok (e.g. EXEC_FROM_TMP,SELF_*)")
+	commF := fs.String("comm", "", "process comm(s), comma separated; globs ok")
+	exeF := fs.String("exe", "", "executable/image path(s), comma separated; globs ok (e.g. /opt/app/*)")
+	cmdF := fs.String("cmdline", "", "command-line substring(s), comma separated")
+	pidF := fs.String("pid", "", "pid(s), comma separated")
+	uidF := fs.String("uid", "", "uid(s), comma separated")
+	tlFile := fs.String("timeline", "", "timeline NDJSON to analyse for suggestions (default <state-dir>/timeline.ndjson)")
+	minN := fs.Int("min", 25, "with suggest: minimum repeat count to propose an exclusion")
+	apply := fs.Bool("apply", false, "with suggest: append the proposed exclusions to the file")
+	fs.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: philonitor exclude [flags] list | add [matchers] | remove ID|INDEX | test [matchers] | suggest [-min N] [-apply]")
+		fmt.Fprintln(os.Stderr, "matchers: -rule -comm -exe -cmdline -pid -uid (an alert matches when every set matcher matches)")
+		fs.PrintDefaults()
+	}
+	sub, pos := parseSub(fs, args, "list")
+
+	path := *file
+	if path == "" {
+		path = filepath.Join(*stateDir, "exclusions.yml")
+	}
+	set, err := exclude.Load(path)
+	if err != nil {
+		return err
+	}
+
+	build := func() (exclude.Exclusion, error) {
+		pids, err := parseU32List(*pidF)
+		if err != nil {
+			return exclude.Exclusion{}, fmt.Errorf("pid: %w", err)
+		}
+		uids, err := parseU32List(*uidF)
+		if err != nil {
+			return exclude.Exclusion{}, fmt.Errorf("uid: %w", err)
+		}
+		return exclude.Exclusion{
+			ID: *id, Reason: *reason,
+			Rules: splitList(*rulesF), Comm: splitList(*commF), Exe: splitList(*exeF),
+			Cmdline: splitList(*cmdF), PID: pids, UID: uids,
+		}, nil
+	}
+
+	switch sub {
+	case "list", "ls":
+		tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(tw, "#\tID\tRULES\tCOMM\tEXE\tCMDLINE\tPID\tUID\tREASON")
+		for i, e := range set.List() {
+			fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", i, dash(e.ID),
+				join(e.Rules), join(e.Comm), join(e.Exe), join(e.Cmdline),
+				joinU32(e.PID), joinU32(e.UID), dash(e.Reason))
+		}
+		return tw.Flush()
+
+	case "add":
+		e, err := build()
+		if err != nil {
+			return err
+		}
+		if err := e.Validate(); err != nil {
+			return err
+		}
+		e.Added = time.Now()
+		items := append(set.List(), e)
+		if err := exclude.Save(path, items); err != nil {
+			return err
+		}
+		fmt.Printf("added exclusion (%d total); a running monitor applies it within 10s\n", len(items))
+
+	case "remove", "rm":
+		if len(pos) != 1 {
+			fs.Usage()
+			return errors.New("remove needs an ID or index")
+		}
+		items := set.List()
+		var kept []exclude.Exclusion
+		removed := 0
+		if idx, err := strconv.Atoi(pos[0]); err == nil && idx >= 0 && idx < len(items) {
+			for i, e := range items {
+				if i == idx {
+					removed++
+					continue
+				}
+				kept = append(kept, e)
+			}
+		} else {
+			for _, e := range items {
+				if e.ID != "" && e.ID == pos[0] {
+					removed++
+					continue
+				}
+				kept = append(kept, e)
+			}
+		}
+		if removed == 0 {
+			return fmt.Errorf("no exclusion matched %q", pos[0])
+		}
+		if err := exclude.Save(path, kept); err != nil {
+			return err
+		}
+		fmt.Printf("removed %d exclusion(s)\n", removed)
+
+	case "test":
+		e, err := build()
+		if err != nil {
+			return err
+		}
+		var pid, uid uint32
+		if len(e.PID) > 0 {
+			pid = e.PID[0]
+		}
+		if len(e.UID) > 0 {
+			uid = e.UID[0]
+		}
+		rule, comm, exe, cmd := first(e.Rules), first(e.Comm), first(e.Exe), first(e.Cmdline)
+		if ok, by := set.Match(rule, comm, exe, cmd, pid, uid); ok {
+			fmt.Printf("EXCLUDED by: %s\n", by)
+		} else {
+			fmt.Println("not excluded")
+		}
+
+	case "suggest":
+		tlPath := *tlFile
+		if tlPath == "" {
+			tlPath = filepath.Join(*stateDir, "timeline.ndjson")
+		}
+		cands, err := suggest.FromTimeline(tlPath, *minN, set)
+		if err != nil {
+			return fmt.Errorf("read timeline %s: %w (enable -timeline on the monitor first)", tlPath, err)
+		}
+		if len(cands) == 0 {
+			fmt.Printf("no exclusion suggestions: no non-malware rule fired >= %d times for one program in %s\n", *minN, tlPath)
+			return nil
+		}
+		tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(tw, "RULE\tPROGRAM\tCOUNT\tFIRST\tLAST")
+		for _, c := range cands {
+			prog := c.Exe
+			if prog == "" {
+				prog = "comm:" + c.Comm
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\n", c.Rule, prog, c.Count,
+				c.First.Format("2006-01-02 15:04"), c.Last.Format("2006-01-02 15:04"))
+		}
+		tw.Flush()
+		if !*apply {
+			fmt.Printf("\n%d suggestion(s). Review, then re-run with -apply to add them, or craft your own with `exclude add`.\n", len(cands))
+			return nil
+		}
+		items := set.List()
+		for _, c := range cands {
+			items = append(items, c.Exclusion())
+		}
+		if err := exclude.Save(path, items); err != nil {
+			return err
+		}
+		fmt.Printf("\napplied %d suggested exclusion(s) to %s (%d total); a running monitor picks them up within 10s\n", len(cands), path, len(items))
+
+	default:
+		fs.Usage()
+		return fmt.Errorf("unknown exclude command %q", sub)
+	}
+	return nil
+}
+
+func parseU32List(s string) ([]uint32, error) {
+	var out []uint32
+	for _, p := range splitList(s) {
+		n, err := strconv.ParseUint(p, 10, 32)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, uint32(n))
+	}
+	return out, nil
+}
+
+func dash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+func join(ss []string) string {
+	if len(ss) == 0 {
+		return "-"
+	}
+	return strings.Join(ss, "|")
+}
+
+func joinU32(xs []uint32) string {
+	if len(xs) == 0 {
+		return "-"
+	}
+	var ss []string
+	for _, x := range xs {
+		ss = append(ss, strconv.FormatUint(uint64(x), 10))
+	}
+	return strings.Join(ss, "|")
+}
+
+func first(ss []string) string {
+	if len(ss) == 0 {
+		return ""
+	}
+	return ss[0]
+}
+
+// ------------------------------------------------------------------ intel
+
+func runIntel(args []string) error {
+	fs := flag.NewFlagSet("intel", flag.ExitOnError)
+	stateDir := fs.String("state-dir", defaultStateDir, "state directory (feed cache)")
+	inf := addIntelFlags(fs)
+	fs.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: philonitor intel [flags] update | stats | lookup VALUE...")
+		fs.PrintDefaults()
+	}
+	sub, pos := parseSub(fs, args, "stats")
+	icfg, err := inf.config(*stateDir)
+	if err != nil {
+		return err
+	}
+	m := intel.NewManager(icfg)
+	if !m.Enabled() {
+		return errors.New("no intel source: use -intel, -intel-url, -otx-key-file or OTX_API_KEY")
+	}
+	switch sub {
+	case "update":
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		err := m.Update(ctx)
+		printIntelStats(m.Store())
+		return err
+	case "stats":
+		err := m.Rebuild()
+		printIntelStats(m.Store())
+		return err
+	case "lookup":
+		if err := m.Rebuild(); err != nil {
+			fmt.Fprintln(os.Stderr, "warning:", err)
+		}
+		st := m.Store()
+		found := false
+		for _, v := range pos {
+			var ms []*intel.Indicator
+			switch intel.Classify(v) {
+			case intel.KindIP:
+				ms = st.MatchIP(netip.MustParseAddr(strings.Split(v, "/")[0]))
+			case intel.KindDomain:
+				ms = st.MatchDomain(v)
+			case intel.KindURL:
+				ms = st.MatchURL(v)
+			case intel.KindMD5, intel.KindSHA1, intel.KindSHA256:
+				ms = st.MatchHash(v)
+			default:
+				fmt.Printf("%s: not an IP, domain, URL or hash\n", v)
+				continue
+			}
+			if len(ms) == 0 {
+				fmt.Printf("%s: no match\n", v)
+				continue
+			}
+			found = true
+			for _, i := range ms {
+				fmt.Printf("%s: %s %s source=%s report=%q tags=%v mitre=%v\n", v, i.Kind, i.Value, i.Source, i.Ref, i.Tags, i.MITRE)
+			}
+		}
+		if found {
+			os.Exit(2)
+		}
+	default:
+		fs.Usage()
+		return fmt.Errorf("unknown intel command %q", sub)
+	}
+	return nil
+}
+
+func printIntelStats(s *intel.Store) {
+	counts := s.Counts()
+	kinds := make([]string, 0, len(counts))
+	for k := range counts {
+		kinds = append(kinds, string(k))
+	}
+	sort.Strings(kinds)
+	for _, k := range kinds {
+		fmt.Printf("%-8s %d\n", k, counts[intel.Kind(k)])
+	}
+	fmt.Printf("%-8s %d\n", "yara", len(s.Yara))
+	fmt.Printf("%-8s %d\n", "total", s.Len())
+}
+
+// ----------------------------------------------------------------- clamav
+
+func runClamav(args []string) error {
+	fs := flag.NewFlagSet("clamav", flag.ExitOnError)
+	stateDir := fs.String("state-dir", defaultStateDir, "state directory (ClamAV DBs live in <state-dir>/clamav)")
+	dir := fs.String("dir", "", "ClamAV database directory (default <state-dir>/clamav)")
+	mirror := fs.String("mirror", clamav.DefaultMirror, "database mirror base URL")
+	dbList := fs.String("db", strings.Join(clamav.DefaultDBs, ","), "databases to fetch (comma separated)")
+	ua := fs.String("user-agent", clamav.DefaultUserAgent, "HTTP User-Agent (the ClamAV CDN rejects unknown agents)")
+	jsonOut := fs.Bool("json", false, "emit JSON")
+	fs.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: philonitor clamav [flags] update | stats")
+		fmt.Fprintln(os.Stderr, "  update  download/refresh ClamAV signature databases")
+		fmt.Fprintln(os.Stderr, "  stats   load the local databases and report signature counts")
+		fs.PrintDefaults()
+	}
+	sub, _ := parseSub(fs, args, "stats")
+	dbDir := *dir
+	if dbDir == "" {
+		dbDir = filepath.Join(*stateDir, "clamav")
+	}
+
+	switch sub {
+	case "update":
+		up := &clamav.Updater{Mirror: *mirror, Dir: dbDir, DBs: splitList(*dbList), UserAgent: *ua}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+		res, err := up.Run(ctx)
+		if err != nil {
+			return err
+		}
+		if *jsonOut {
+			b, _ := json.MarshalIndent(res, "", "  ")
+			fmt.Println(string(b))
+		} else {
+			for _, r := range res {
+				switch {
+				case r.Err != "":
+					fmt.Printf("%-12s error: %s\n", r.Name, r.Err)
+				case r.Unchanged:
+					fmt.Printf("%-12s unchanged (version %d)\n", r.Name, r.Version)
+				case r.Updated:
+					fmt.Printf("%-12s updated to version %d (%d bytes)\n", r.Name, r.Version, r.Bytes)
+				}
+			}
+		}
+		var failed bool
+		for _, r := range res {
+			if r.Err != "" {
+				failed = true
+			}
+		}
+		db, lerr := clamav.Load(dbDir)
+		if lerr == nil {
+			st := db.Stats()
+			fmt.Fprintf(os.Stderr, "loaded %d DB file(s): md5=%d sha1=%d sha256=%d allow=%d skipped=%d\n",
+				st.Files, st.MD5, st.SHA1, st.SHA256, st.Allow, st.Skipped)
+			fmt.Fprintf(os.Stderr, "use: philonitor run -clamav %s   (or: scan -clamav %s PATH)\n", dbDir, dbDir)
+		}
+		if failed {
+			return errors.New("one or more databases failed to download")
+		}
+		return nil
+
+	case "stats", "info":
+		db, err := clamav.Load(dbDir)
+		if err != nil {
+			return fmt.Errorf("load %s: %w", dbDir, err)
+		}
+		st := db.Stats()
+		if *jsonOut {
+			b, _ := json.MarshalIndent(st, "", "  ")
+			fmt.Println(string(b))
+			return nil
+		}
+		fmt.Printf("directory   %s\n", dbDir)
+		fmt.Printf("db files    %d\n", st.Files)
+		fmt.Printf("md5 sigs    %d\n", st.MD5)
+		fmt.Printf("sha1 sigs   %d\n", st.SHA1)
+		fmt.Printf("sha256 sigs %d\n", st.SHA256)
+		fmt.Printf("allowlist   %d\n", st.Allow)
+		fmt.Printf("skipped     %d  (body/logical/section signatures need the full ClamAV engine)\n", st.Skipped)
+		fmt.Printf("matchable   %d\n", db.Len())
+		return nil
+
+	default:
+		fs.Usage()
+		return fmt.Errorf("unknown clamav command %q", sub)
+	}
+}
+
+// ------------------------------------------------------------------ mitre
+
+func runMitre(args []string) error {
+	fs := flag.NewFlagSet("mitre", flag.ExitOnError)
+	gaps := fs.Bool("gaps", false, "list uncovered techniques")
+	layer := fs.String("layer", "", "write an ATT&CK Navigator layer (JSON) to this file ('-' = stdout)")
+	name := fs.String("name", "philonitor coverage", "layer name")
+	rf := addRuleFlags(fs)
+	fs.Parse(args)
+	set, err := rf.load()
+	if err != nil {
+		return err
+	}
+	var extra []detect.Rule
+	for _, r := range set.Rules {
+		extra = append(extra, r)
+	}
+	engine := detect.NewEngine(proc.NewTable(), detect.Options{NoBuiltin: *rf.noBuiltin, Extra: extra})
+	metas := allMetas(engine, 1)
+	metas = append(metas, intel.MetaHash)
+	for _, r := range intel.Rules(intel.NewManager(intel.Config{})) {
+		metas = append(metas, r.Meta())
+	}
+	var mr []mitre.Rule
+	for _, m := range metas {
+		mr = append(mr, mitre.Rule{ID: m.ID, Techniques: m.MITRE})
+	}
+	cov := mitre.Compute(mr)
+	if *layer != "" {
+		w := os.Stdout
+		if *layer != "-" {
+			f, err := os.Create(*layer)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			w = f
+		}
+		return cov.Layer(w, *name)
+	}
+	cov.Report(os.Stdout, *gaps)
+	return nil
+}
