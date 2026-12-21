@@ -40,6 +40,16 @@ type Options struct {
 	Net            *netmon.Registry // foreign-host registry for /api/hosts (optional)
 	DepsPath       string           // dependency-inventory cache path; persisted across restarts when set
 
+	// VulnScan enables periodic container-image / package vulnerability scanning
+	// (via trivy) in the background, persisted alongside the inventory.
+	VulnScan bool
+	// VulnScanHost additionally scans the host's own package database.
+	VulnScanHost bool
+	// VulnInterval is how often the background scan runs (default 6h).
+	VulnInterval time.Duration
+	// TrivyPath overrides the trivy binary location (default: "trivy" on PATH).
+	TrivyPath string
+
 	// OnExclusionsChanged, if set, is called after any successful write to the
 	// exclusions file (add, delete, or consolidate) so the running monitor can
 	// reload immediately instead of waiting for its periodic mtime poll.
@@ -65,6 +75,9 @@ type Server struct {
 	depsCache deps.Inventory
 	depsAt    time.Time
 
+	vulnMu  sync.Mutex
+	vulnRep *deps.VulnReport // most recent vulnerability scan (nil until first scan)
+
 	startedAt time.Time
 }
 
@@ -86,6 +99,7 @@ func NewServer(store *Store, addr string, opt Options) *Server {
 	// next request once older than depsTTL.
 	if inv, ok := deps.Load(opt.DepsPath); ok {
 		s.depsCache, s.depsAt = inv, inv.Collected
+		s.vulnRep = inv.Vulns // show the last scan immediately after a restart
 	}
 	mux.HandleFunc("/api/events", s.handleEvents)
 	mux.HandleFunc("/api/stats", s.handleStats)
@@ -98,6 +112,7 @@ func NewServer(store *Store, addr string, opt Options) *Server {
 	mux.HandleFunc("/api/suggestions", s.handleSuggestions)
 	mux.HandleFunc("/api/suggestions/dismiss", s.handleSuggestionDismiss)
 	mux.HandleFunc("/api/deps", s.handleDeps)
+	mux.HandleFunc("/api/vulns", s.handleVulns)
 	mux.HandleFunc("/api/hosts", s.handleHosts)
 	mux.HandleFunc("/api/series", s.handleSeries)
 	mux.HandleFunc("/api/export", s.handleExport)
@@ -214,7 +229,68 @@ func (s *Server) Start(ctx context.Context) (string, error) {
 			_ = err
 		}
 	}()
+	if s.opt.VulnScan {
+		go s.vulnLoop(ctx)
+	}
 	return ln.Addr().String(), nil
+}
+
+// vulnLoop runs vulnerability scans in the background: once shortly after
+// startup (unless a fresh persisted scan already exists), then on a fixed
+// interval. Each scan's results are cached and persisted with the inventory so
+// they survive a restart. Scanning is best-effort; a missing trivy is recorded,
+// not fatal.
+func (s *Server) vulnLoop(ctx context.Context) {
+	interval := s.opt.VulnInterval
+	if interval <= 0 {
+		interval = 6 * time.Hour
+	}
+	// Skip the immediate scan when a persisted one is still fresh.
+	initial := 20 * time.Second
+	s.vulnMu.Lock()
+	have := s.vulnRep
+	s.vulnMu.Unlock()
+	if have != nil && time.Since(have.ScannedAt) < interval {
+		initial = interval - time.Since(have.ScannedAt)
+	}
+	t := time.NewTimer(initial)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			s.refreshVulns(ctx)
+			t.Reset(interval)
+		}
+	}
+}
+
+// refreshVulns re-inventories the host, runs a vulnerability scan, and persists
+// both together. Safe to call concurrently with request handlers.
+func (s *Server) refreshVulns(ctx context.Context) {
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Minute)
+	defer cancel()
+	inv := deps.Collect(cctx, deps.Options{})
+	rep := deps.Scan(cctx, inv, deps.ScanOptions{
+		TrivyPath: s.opt.TrivyPath,
+		ScanHost:  s.opt.VulnScanHost,
+	})
+	inv.Vulns = &rep
+
+	s.depsMu.Lock()
+	s.depsCache, s.depsAt = inv, inv.Collected
+	s.depsMu.Unlock()
+	s.vulnMu.Lock()
+	s.vulnRep = &rep
+	s.vulnMu.Unlock()
+
+	if err := deps.Save(s.opt.DepsPath, inv); err != nil {
+		slog.Warn("timeline: saving vulnerability scan", "err", err)
+	}
+	slog.Info("timeline: vulnerability scan complete",
+		"available", rep.Available, "targets", len(rep.Targets),
+		"critical", rep.Summary["critical"], "high", rep.Summary["high"])
 }
 
 // filterFromQuery builds a timeline Filter from URL query parameters, shared by
@@ -409,13 +485,57 @@ func (s *Server) handleDeps(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	inv := s.depsCache
+
+	var vuln map[string]any
+	s.vulnMu.Lock()
+	if s.vulnRep != nil {
+		vuln = map[string]any{
+			"available":  s.vulnRep.Available,
+			"scanned_at": s.vulnRep.ScannedAt,
+			"summary":    s.vulnRep.Summary,
+			"targets":    len(s.vulnRep.Targets),
+			"scanner":    s.vulnRep.Scanner,
+			"err":        s.vulnRep.Err,
+		}
+	}
+	s.vulnMu.Unlock()
+
 	writeJSON(w, map[string]any{
 		"collected": inv.Collected,
 		"sources":   inv.Sources,
 		"packages":  inv.Packages,
 		"images":    inv.Images,
 		"counts":    map[string]int{"packages": len(inv.Packages), "images": len(inv.Images)},
+		"vulns":     vuln,
 	})
+}
+
+// handleVulns returns the latest vulnerability scan (GET) or triggers a fresh
+// scan (POST — CSRF-guarded by the middleware). When scanning is disabled or no
+// scan has run yet, GET returns an empty, available=false report.
+func (s *Server) handleVulns(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		s.vulnMu.Lock()
+		rep := s.vulnRep
+		s.vulnMu.Unlock()
+		if rep == nil {
+			writeJSON(w, deps.VulnReport{Scanner: "trivy", Summary: map[string]int{}, Err: "no scan yet (enable with -vuln-scan)"})
+			return
+		}
+		writeJSON(w, rep)
+	case http.MethodPost:
+		if !s.opt.VulnScan {
+			http.Error(w, "vulnerability scanning disabled (run with -vuln-scan)", http.StatusServiceUnavailable)
+			return
+		}
+		// Run in the background so the request returns promptly; the GUI polls.
+		go s.refreshVulns(context.Background())
+		w.WriteHeader(http.StatusAccepted)
+		writeJSON(w, map[string]any{"status": "scanning"})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
 }
 
 // handleSeries returns time-bucketed activity for the trends charts.

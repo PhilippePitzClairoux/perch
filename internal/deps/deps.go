@@ -51,10 +51,11 @@ type Source struct {
 
 // Inventory is the full dependency snapshot.
 type Inventory struct {
-	Packages  []Package `json:"packages"`
-	Images    []Image   `json:"images"`
-	Sources   []Source  `json:"sources"`
-	Collected time.Time `json:"collected"`
+	Packages  []Package   `json:"packages"`
+	Images    []Image     `json:"images"`
+	Sources   []Source    `json:"sources"`
+	Collected time.Time   `json:"collected"`
+	Vulns     *VulnReport `json:"vulns,omitempty"` // most recent vulnerability scan, if any
 }
 
 // Options tunes collection. The zero value probes the real host.

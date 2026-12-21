@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/perch/perch/internal/deps"
 	"github.com/perch/perch/internal/detect"
 	"github.com/perch/perch/internal/event"
 )
@@ -233,6 +234,54 @@ func TestSecurityHardening(t *testing.T) {
 	if ok("evil.example.com") || !ok("10.0.0.5:7117") {
 		t.Errorf("explicit-IP bind should accept only that IP")
 	}
+}
+
+func TestVulnAPI(t *testing.T) {
+	s, _ := New(Config{Max: 10})
+	srv := NewServer(s, "127.0.0.1:0", Options{})
+	// Seed a scan result as if the background scanner had run.
+	srv.vulnRep = &deps.VulnReport{
+		Scanner: "trivy", Available: true, ScannedAt: time.Now(),
+		Summary: map[string]int{"critical": 1, "high": 2},
+		Targets: []deps.TargetReport{{
+			Target: "alpine:3.10", Kind: "image",
+			Summary: map[string]int{"critical": 1},
+			Vulns:   []deps.Vuln{{ID: "CVE-2021-36159", Severity: "critical", Pkg: "apk-tools", Target: "alpine:3.10"}},
+		}},
+	}
+	ts := httptest.NewServer(srv.srv.Handler)
+	defer ts.Close()
+
+	// GET /api/vulns returns the full report.
+	resp, _ := http.Get(ts.URL + "/api/vulns")
+	var rep deps.VulnReport
+	json.NewDecoder(resp.Body).Decode(&rep)
+	resp.Body.Close()
+	if !rep.Available || rep.Summary["critical"] != 1 || len(rep.Targets) != 1 {
+		t.Fatalf("vulns report: %+v", rep)
+	}
+	if rep.Targets[0].Vulns[0].ID != "CVE-2021-36159" {
+		t.Fatalf("finding lost: %+v", rep.Targets[0])
+	}
+
+	// GET /api/deps carries a compact vuln summary.
+	resp, _ = http.Get(ts.URL + "/api/deps")
+	var dep map[string]any
+	json.NewDecoder(resp.Body).Decode(&dep)
+	resp.Body.Close()
+	v, ok := dep["vulns"].(map[string]any)
+	if !ok || v["available"] != true {
+		t.Fatalf("deps vuln summary missing: %v", dep["vulns"])
+	}
+
+	// POST /api/vulns is refused when scanning is disabled (VulnScan=false).
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/vulns", nil)
+	req.Header.Set("X-Perch", "1")
+	resp, _ = http.DefaultClient.Do(req)
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("POST /api/vulns disabled should be 503, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
 }
 
 func TestExclusionAPI(t *testing.T) {

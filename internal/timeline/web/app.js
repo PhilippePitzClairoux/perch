@@ -511,6 +511,7 @@ function barChart(host, items) {
     row.appendChild(lbl);
     const track = el("div", "bar-track");
     const fill = el("div", "bar-fill"); fill.style.width = (100 * it.value / max).toFixed(1) + "%";
+    if (it.color) fill.style.background = it.color;
     track.appendChild(fill); row.appendChild(track);
     row.appendChild(el("span", "bar-val", String(it.value)));
     host.appendChild(row);
@@ -540,10 +541,31 @@ async function loadTrends() {
   barChart($("chartHosts"), hosts);
   const secs = Math.round(s.bucket_sec || 0);
   $("tmeta").textContent = b.length ? `${b.length} buckets × ${secs}s — ${new Date(s.start).toLocaleTimeString()}–${new Date(s.end).toLocaleTimeString()}` : "no data yet";
+
+  // Vulnerability severity distribution (independent of the time window).
+  let v;
+  try { v = await (await fetch("/api/vulns")).json(); } catch { v = null; }
+  const sevColor = { critical: "#ff5c6c", high: "#ff9f43", medium: "#ffd24a", low: "#4aa3ff", unknown: "#8b98a9" };
+  const vbars = v && v.summary ? SEV_ORDER.filter((k) => v.summary[k])
+    .map((k) => ({ label: k, value: v.summary[k], color: sevColor[k] })) : [];
+  barChart($("chartVulns"), vbars);
+  if (!v || !v.available) $("vulnMeta").textContent = v ? (v.err || "scanning unavailable") : "no data";
+  else $("vulnMeta").textContent = `${v.targets || 0} targets scanned${v.scanned_at ? " · " + new Date(v.scanned_at).toLocaleString() : ""}`;
 }
 
 // ----------------------------------------------------------- dependencies
 let depsData = { packages: [], images: [], sources: [] };
+let vulnData = null;          // full VulnReport from /api/vulns
+const SEV_ORDER = ["critical", "high", "medium", "low", "unknown"];
+function sevClass(sev) { return "sev-" + (sev === "unknown" ? "unknown" : sev); }
+// imageRefJS mirrors deps.imageRef: the ref trivy scans and keys findings by.
+function imageRefJS(im) {
+  if (im.repository && im.repository !== "<none>") {
+    if (im.tag && im.tag !== "<none>") return im.repository + ":" + im.tag;
+    return im.repository;
+  }
+  return im.digest || im.id || "";
+}
 function fmtSize(n) {
   if (!n || n <= 0) return "-";
   const u = ["B", "K", "M", "G", "T"];
@@ -566,16 +588,65 @@ async function loadDeps() {
     box.appendChild(chip);
   }
   const when = d.collected ? new Date(d.collected).toLocaleTimeString() : "";
-  $("dmeta").textContent = `${depsData.packages.length} packages, ${depsData.images.length} images${when ? " · scanned " + when : ""}`;
+  $("dmeta").textContent = `${depsData.packages.length} packages, ${depsData.images.length} images${when ? " · inventoried " + when : ""}`;
+  try { vulnData = await (await fetch("/api/vulns")).json(); }
+  catch { vulnData = null; }
+  renderVulnBar();
   renderDeps();
+}
+
+// renderVulnBar draws the severity summary + scan status banner on the deps tab.
+function renderVulnBar() {
+  const bar = $("dvulnbar"); bar.textContent = "";
+  if (!vulnData) return;
+  const sum = vulnData.summary || {};
+  if (!vulnData.available) {
+    const chip = el("span", "chip chip-err",
+      vulnData.err || "vulnerability scanning unavailable (install trivy, run with -vuln-scan)");
+    bar.appendChild(chip);
+    return;
+  }
+  let total = 0;
+  for (const s of SEV_ORDER) {
+    const n = sum[s] || 0; total += n;
+    if (!n) continue;
+    const chip = el("span", "chip clickable vuln-chip " + sevClass(s));
+    chip.textContent = `${s}: ${n}`;
+    chip.title = "filter findings to " + s;
+    chip.addEventListener("click", () => { $("dkind").value = "vulns"; $("dq").value = s; renderDeps(); });
+    bar.appendChild(chip);
+  }
+  const clean = el("span", "chip", total ? `${total} findings` : "no known vulnerabilities");
+  bar.appendChild(clean);
+  const when = vulnData.scanned_at ? new Date(vulnData.scanned_at).toLocaleString() : "never";
+  const meta = el("span", "chip", "scanned: " + when);
+  if (vulnData.version) meta.title = vulnData.version;
+  bar.appendChild(meta);
+  if (vulnData.err) bar.appendChild(el("span", "chip chip-err", vulnData.err));
+}
+
+// vulnIndex builds per-target {count, worst, bySeverity} and the flat finding list.
+function vulnIndex() {
+  const byTarget = {}; const all = [];
+  if (vulnData && vulnData.targets) {
+    for (const t of vulnData.targets) {
+      byTarget[t.target] = { summary: t.summary || {}, count: (t.vulns || []).length, worst: null };
+      for (const s of SEV_ORDER) if ((t.summary || {})[s]) { byTarget[t.target].worst = s; break; }
+      for (const v of (t.vulns || [])) all.push(v);
+    }
+  }
+  return { byTarget, all };
 }
 function renderDeps() {
   const q = $("dq").value.trim().toLowerCase();
   const kind = $("dkind").value;
-  const showPkg = kind !== "images";
-  const showImg = kind !== "packages";
+  const showPkg = kind === "all" || kind === "packages";
+  const showImg = kind === "all" || kind === "images";
+  const showVuln = kind === "all" || kind === "vulns";
   $("dpkgwrap").classList.toggle("hidden", !showPkg);
   $("dimgwrap").classList.toggle("hidden", !showImg);
+  $("dvulnwrap").classList.toggle("hidden", !showVuln);
+  const vi = vulnIndex();
 
   const pkgs = depsData.packages.filter((p) => !q ||
     (p.name || "").toLowerCase().includes(q) || (p.version || "").toLowerCase().includes(q) ||
@@ -605,9 +676,44 @@ function renderDeps() {
     tr.appendChild(idc);
     tr.appendChild(cell(fmtSize(im.size), "nowrap"));
     tr.appendChild(cell(im.containers ? String(im.containers) : "-", "nowrap"));
+    // Vulnerability badge for this image, if a scan covered it.
+    const vtd = el("td", "nowrap");
+    const info = vi.byTarget[imageRefJS(im)];
+    if (info && info.count > 0) {
+      const b = el("span", "badge " + sevClass(info.worst || "unknown"), String(info.count));
+      b.title = SEV_ORDER.filter((s) => info.summary[s]).map((s) => `${s}: ${info.summary[s]}`).join(", ");
+      vtd.appendChild(b);
+    } else if (info) {
+      vtd.appendChild(el("span", "muted", "clean"));
+    } else {
+      vtd.appendChild(el("span", "muted", "-"));
+    }
+    tr.appendChild(vtd);
     itb.appendChild(tr);
   }
   $("dimgCount").textContent = `(${imgs.length})`;
+
+  // Findings table.
+  const findings = vi.all.filter((v) => !q ||
+    (v.id || "").toLowerCase().includes(q) || (v.pkg || "").toLowerCase().includes(q) ||
+    (v.severity || "").includes(q) || (v.target || "").toLowerCase().includes(q));
+  findings.sort((a, b) => (SEV_ORDER.indexOf(a.severity) - SEV_ORDER.indexOf(b.severity)) ||
+    (a.target || "").localeCompare(b.target || "") || (a.pkg || "").localeCompare(b.pkg || ""));
+  const vtb = $("dvulnrows"); vtb.textContent = "";
+  for (const v of findings) {
+    const tr = el("tr");
+    const sc = el("td", "nowrap"); sc.appendChild(el("span", "badge " + sevClass(v.severity), v.severity)); tr.appendChild(sc);
+    if (v.url) {
+      const idc = el("td", "nowrap"); const a = el("a", null, v.id || "-");
+      a.href = v.url; a.target = "_blank"; a.rel = "noreferrer noopener"; idc.appendChild(a); tr.appendChild(idc);
+    } else { tr.appendChild(cell(v.id || "-", "nowrap")); }
+    const tc = cell(v.target || "-", "nowrap"); if (v.title) tc.title = v.title; tr.appendChild(tc);
+    tr.appendChild(cell(v.pkg || "-"));
+    tr.appendChild(cell(v.installed || "-", "nowrap"));
+    tr.appendChild(cell(v.fixed || "-", "nowrap"));
+    vtb.appendChild(tr);
+  }
+  $("dvulnCount").textContent = `(${findings.length})`;
 }
 
 // -------------------------------------------------------------- exclusions
@@ -863,6 +969,28 @@ $("twindow").addEventListener("change", loadTrends);
 $("dq").addEventListener("input", () => soon(renderDeps));
 $("dkind").addEventListener("change", renderDeps);
 $("drefresh").addEventListener("click", loadDeps);
+$("dvulnscan").addEventListener("click", async () => {
+  const btn = $("dvulnscan"), orig = btn.textContent;
+  btn.disabled = true; btn.textContent = "Scanning…";
+  const [ok, msg] = await post("/api/vulns", {});
+  if (!ok) {
+    btn.disabled = false; btn.textContent = orig;
+    $("dmeta").textContent = "scan request failed: " + msg;
+    return;
+  }
+  // The scan runs in the background; poll until scanned_at advances.
+  const before = vulnData && vulnData.scanned_at ? vulnData.scanned_at : "";
+  let tries = 0;
+  const poll = setInterval(async () => {
+    tries++;
+    let v; try { v = await (await fetch("/api/vulns")).json(); } catch { v = null; }
+    if ((v && v.scanned_at && v.scanned_at !== before) || tries > 150) {
+      clearInterval(poll);
+      btn.disabled = false; btn.textContent = orig;
+      loadDeps();
+    }
+  }, 2000);
+});
 
 // exclusion controls
 $("exclForm").addEventListener("submit", async (ev) => {

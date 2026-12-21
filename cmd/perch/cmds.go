@@ -944,14 +944,21 @@ func runDeps(args []string) error {
 	noImages := fs.Bool("no-images", false, "skip container image runtimes (packages only)")
 	noCrictl := fs.Bool("no-crictl", false, "skip the crictl (CRI/Kubernetes) image source")
 	noContainerd := fs.Bool("no-containerd", false, "skip the containerd (ctr) image source")
+	vuln := fs.Bool("vuln", false, "scan images for known vulnerabilities via trivy (must be installed)")
+	vulnHost := fs.Bool("vuln-host", false, "with -vuln, also scan the host package database")
+	trivyPath := fs.String("trivy-path", "", "path to the trivy binary (default: 'trivy' on PATH)")
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: perch deps [-json] [-no-images] [-no-crictl] [-no-containerd]")
+		fmt.Fprintln(os.Stderr, "usage: perch deps [-json] [-no-images] [-no-crictl] [-no-containerd] [-vuln [-vuln-host]]")
 		fmt.Fprintln(os.Stderr, "inventory installed system packages (dpkg/rpm/apk/pacman) and container images (docker/podman/containerd/cri)")
 		fs.PrintDefaults()
 	}
 	fs.Parse(args)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	timeout := 30 * time.Second
+	if *vuln {
+		timeout = 20 * time.Minute // trivy scans (and DB download) can be slow
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	inv := deps.Collect(ctx, deps.Options{DisableCrictl: *noCrictl, DisableContainerd: *noContainerd})
 	if *noImages {
@@ -963,6 +970,11 @@ func runDeps(args []string) error {
 			}
 		}
 		inv.Sources = kept
+	}
+
+	if *vuln {
+		rep := deps.Scan(ctx, inv, deps.ScanOptions{TrivyPath: *trivyPath, ScanHost: *vulnHost})
+		inv.Vulns = &rep
 	}
 
 	if *jsonOut {
@@ -1006,7 +1018,65 @@ func runDeps(args []string) error {
 		fmt.Fprintf(itw, "  %s\t%s\t%s\t%s\t%d\n", im.Runtime, ref, dash(im.ID), humanSize(im.Size), im.Containers)
 	}
 	itw.Flush()
+
+	if inv.Vulns != nil {
+		printVulns(inv.Vulns)
+	}
 	return nil
+}
+
+// printVulns renders a vulnerability scan report for the terminal.
+func printVulns(rep *deps.VulnReport) {
+	fmt.Printf("\nvulnerabilities (%s", rep.Scanner)
+	if rep.Version != "" {
+		fmt.Printf(", %s", rep.Version)
+	}
+	fmt.Println("):")
+	if !rep.Available {
+		fmt.Printf("  unavailable: %s\n", rep.Err)
+		return
+	}
+	order := []string{"critical", "high", "medium", "low", "unknown"}
+	fmt.Print("  totals: ")
+	parts := make([]string, 0, len(order))
+	for _, s := range order {
+		if n := rep.Summary[s]; n > 0 {
+			parts = append(parts, fmt.Sprintf("%s=%d", s, n))
+		}
+	}
+	if len(parts) == 0 {
+		fmt.Print("no known vulnerabilities")
+	} else {
+		fmt.Print(strings.Join(parts, "  "))
+	}
+	fmt.Println()
+	if rep.Err != "" {
+		fmt.Printf("  note: %s\n", rep.Err)
+	}
+	for _, t := range rep.Targets {
+		fmt.Printf("\n  %s [%s]", t.Target, t.Kind)
+		if t.Err != "" {
+			fmt.Printf("  (error: %s)", t.Err)
+		}
+		fmt.Println()
+		if len(t.Vulns) == 0 {
+			fmt.Println("    none")
+			continue
+		}
+		vtw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(vtw, "    SEVERITY\tID\tPACKAGE\tINSTALLED\tFIXED")
+		shown := 0
+		for _, v := range t.Vulns {
+			if shown >= 50 {
+				fmt.Fprintf(vtw, "    …\t(%d more)\t\t\t\n", len(t.Vulns)-shown)
+				break
+			}
+			fmt.Fprintf(vtw, "    %s\t%s\t%s\t%s\t%s\n",
+				strings.ToUpper(v.Severity), v.ID, v.Pkg, dash(v.Installed), dash(v.Fixed))
+			shown++
+		}
+		vtw.Flush()
+	}
 }
 
 // humanSize renders a byte count as a compact human-readable string.

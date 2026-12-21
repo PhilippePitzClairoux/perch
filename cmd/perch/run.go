@@ -94,6 +94,11 @@ func runMonitor(args []string) error {
 		tlMax      = fs.Int("timeline-max", 50000, "events kept in memory for the GUI (all are still written to disk)")
 		tlMaxSize  = fs.Int64("timeline-max-size", 512<<20, "rotate the timeline file past this many bytes (one .1 kept)")
 
+		vulnScan     = fs.Bool("vuln-scan", false, "periodically scan container images (and -vuln-scan-host packages) for known vulnerabilities via trivy; results persist and appear in the GUI")
+		vulnScanHost = fs.Bool("vuln-scan-host", false, "also vulnerability-scan the host's own package database (with -vuln-scan)")
+		vulnInterval = fs.Duration("vuln-interval", 6*time.Hour, "how often the background vulnerability scan runs")
+		trivyPath    = fs.String("trivy-path", "", "path to the trivy binary (default: 'trivy' on PATH)")
+
 		resolveHosts = fs.Bool("resolve-hosts", true, "resolve contacted remote IPs to hostnames via reverse DNS for the Hosts/Trends views (best-effort)")
 	)
 	rf := addRuleFlags(fs)
@@ -488,6 +493,10 @@ func runMonitor(args []string) error {
 				SuggestMin: *suggestAfter, Net: hostReg,
 				DepsPath:            filepath.Join(*stateDir, "deps.json"),
 				OnExclusionsChanged: loadExclusions,
+				VulnScan:            *vulnScan,
+				VulnScanHost:        *vulnScanHost,
+				VulnInterval:        *vulnInterval,
+				TrivyPath:           *trivyPath,
 			})
 			if addr, e := srv.Start(ctx); e != nil {
 				slog.Warn("timeline web GUI", "err", e)

@@ -67,6 +67,15 @@ td.summary { white-space: pre-wrap; word-break: break-word; max-width: 60ch; }
 .sev-medium { background: var(--med); }
 .sev-low { background: var(--low); }
 .sev-info { background: var(--info); }
+.sev-unknown { background: var(--info); }
+.chip.vuln-chip.sev-critical, .chip.vuln-chip.sev-high, .chip.vuln-chip.sev-medium, .chip.vuln-chip.sev-low, .chip.vuln-chip.sev-unknown { color: #0e1116; font-weight: 700; }
+.chip.vuln-chip.sev-critical { background: var(--crit); border-color: var(--crit); }
+.chip.vuln-chip.sev-high { background: var(--high); border-color: var(--high); }
+.chip.vuln-chip.sev-medium { background: var(--med); border-color: var(--med); }
+.chip.vuln-chip.sev-low { background: var(--low); border-color: var(--low); }
+.chip.vuln-chip.sev-unknown { background: var(--info); border-color: var(--info); }
+#dvulntbl a { color: var(--accent); text-decoration: none; }
+#dvulntbl a:hover { text-decoration: underline; }
 .badge.excluded { background: var(--panel2); color: var(--muted); border: 1px solid var(--border); }
 .excluded-row { opacity: .55; }
 .excluded-row:hover { opacity: 1; }

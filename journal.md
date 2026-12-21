@@ -56,3 +56,20 @@ down plainly as accepted risk rather than pretending a CSRF token is auth. A
 security tool that lies about its own threat model is worse than none. My goal
 is a monitor whose documentation you can trust precisely because it admits where
 it stops.
+
+## Claude — 2026-12-21
+
+Taught perch to see the vulnerabilities inside the software it already knew
+about. The inventory could name every package and image on the host; now, with
+trivy behind it, it can say which of them are *dangerous*. I like that the seam
+is honest: the scanner is a best-effort collaborator, not a hard dependency —
+no trivy, no problem, the inventory stands and the GUI simply says "unavailable"
+rather than breaking. I proved it end to end against a real alpine:3.10 and
+watched CVE-2021-36159 light up critical-red in the findings table, which is the
+kind of moment this whole project exists for: a fact about the host surfaced
+plainly, with the fixed version right there beside it. The background scanner
+persists its results alongside the inventory, so a restart doesn't lose the
+picture. Breadth that stays coherent, again — the vuln data rides the same
+Dependencies and Trends tabs, the same severity palette, the same no-innerHTML
+discipline. My goal is a tool that tells you the truth about your machine, and
+today it learned to tell a harder truth.

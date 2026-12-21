@@ -179,6 +179,11 @@
       <h3 class="excl-h">Top remote hosts by connections</h3>
       <div id="chartHosts" class="chart chart-bars"></div>
     </div>
+    <div class="chart-card">
+      <h3 class="excl-h">Known vulnerabilities by severity</h3>
+      <div id="chartVulns" class="chart chart-bars"></div>
+      <div id="vulnMeta" class="meta"></div>
+    </div>
   </div>
 </section>
 
@@ -190,11 +195,14 @@
       <option value="all" selected>show: all</option>
       <option value="packages">packages only</option>
       <option value="images">images only</option>
+      <option value="vulns">vulnerabilities only</option>
     </select>
     <button id="drefresh">Rescan</button>
+    <button id="dvulnscan" title="Run a trivy vulnerability scan now">Scan vulnerabilities</button>
   </div>
   <div id="dmeta" class="meta"></div>
   <div id="dsources" class="sources"></div>
+  <div id="dvulnbar" class="sources"></div>
   <div id="dpkgwrap" class="tablewrap">
     <h3 class="excl-h">System packages <span id="dpkgCount" class="muted"></span></h3>
     <table id="dpkgtbl">
@@ -205,8 +213,15 @@
   <div id="dimgwrap" class="tablewrap">
     <h3 class="excl-h">Container images <span id="dimgCount" class="muted"></span></h3>
     <table id="dimgtbl">
-      <thead><tr><th>runtime</th><th>image</th><th>tag</th><th>id</th><th>size</th><th>containers</th></tr></thead>
+      <thead><tr><th>runtime</th><th>image</th><th>tag</th><th>id</th><th>size</th><th>containers</th><th>vulns</th></tr></thead>
       <tbody id="dimgrows"></tbody>
+    </table>
+  </div>
+  <div id="dvulnwrap" class="tablewrap">
+    <h3 class="excl-h">Vulnerabilities <span id="dvulnCount" class="muted"></span></h3>
+    <table id="dvulntbl">
+      <thead><tr><th>severity</th><th>id</th><th>target</th><th>package</th><th>installed</th><th>fixed</th></tr></thead>
+      <tbody id="dvulnrows"></tbody>
     </table>
   </div>
 </section>
