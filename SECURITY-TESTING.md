@@ -204,3 +204,37 @@ regression coverage in `TestSecurityHardening`.
   monitor. This matches the documented loopback+root-data model. Operators who
   need a hard local boundary should not expose the GUI on a shared host; a future
   option could serve over a `0600` unix socket or require a bearer token.
+
+## 6. Browser URL tracking — privacy & safety review (2026-12-21)
+
+The **Browsing** feature reads users' browser history (Chromium family + Firefox)
+and surfaces visited URLs in the GUI and `perch browser` CLI. Because browsing
+history is sensitive personal data, it was built and reviewed with that in mind:
+
+- **Off by default, explicit opt-in.** Collection runs only with `-browser`
+  (monitor) or when `perch browser` is invoked. `GET /api/browser` returns
+  `enabled:false` otherwise and reads nothing.
+- **Read-only.** The reader (`internal/browser/sqlite.go`) only reads: it never
+  writes, locks, or checkpoints a browser database. It operates on an in-memory
+  copy of the file's bytes (plus the `-wal`), so a running browser is unaffected.
+- **Bounded parsing of untrusted files.** The history DBs are attacker-influenced
+  input (a user can craft one). The SQLite walker guards every B-tree descent
+  (visited-page set + `maxPagesWalk`), caps record columns and assembled payload
+  size (`maxPayload`), bounds overflow chains, and validates every offset before
+  use — so a corrupt or hostile file yields an error, never a panic, hang, or
+  unbounded allocation. Exercised by `TestReadWAL`, the overflow case in
+  `TestReadChromium`, and the fuzz-style bounds in the unit tests.
+- **Sensitive-at-rest handling.** The persisted snapshot
+  (`<state-dir>/browser.json`) is written `0600` via an atomic temp-and-rename,
+  the same as the other state files.
+- **XSS posture in the GUI.** Visited URLs and titles are untrusted. They are
+  inserted with `textContent`/`createElement` only; each URL link sets `href`
+  plus `rel="noreferrer noopener nofollow"` and `target="_blank"`, so a crafted
+  URL cannot script the console or leak the referrer. The same loopback bind,
+  Host-pin, CSRF (`X-Perch`) and CSP hardening from §5 cover `/api/browser`
+  (the `POST` refresh is CSRF-guarded).
+
+**Accepted model.** Like the rest of the GUI, this exposes root-readable data to
+any local client that can reach the loopback port (see §5). The feature widens
+*what* that data includes (browsing history) but not *who* can reach it; it is
+gated behind an explicit flag precisely so an operator chooses to collect it.

@@ -41,6 +41,7 @@ function refresh() {
   else if (view === "hosts") loadHosts();
   else if (view === "trends") loadTrends();
   else if (view === "deps") loadDeps();
+  else if (view === "browser") loadBrowser();
   else if (view === "exclusions") loadExclusions();
 }
 
@@ -716,6 +717,116 @@ function renderDeps() {
   $("dvulnCount").textContent = `(${findings.length})`;
 }
 
+// ---------------------------------------------------------------- browsing
+let browserData = { visits: [], domains: [], sources: [], enabled: true };
+
+async function loadBrowser() {
+  $("bmeta").textContent = "reading…";
+  let d;
+  try { d = await (await fetch("/api/browser")).json(); }
+  catch { $("bmeta").textContent = "connection lost"; return; }
+  browserData = {
+    visits: d.visits || [], domains: d.domains || [], sources: d.sources || [],
+    enabled: d.enabled !== false,
+  };
+  const box = $("bsources"); box.textContent = "";
+  if (!browserData.enabled) {
+    $("bmeta").textContent = d.note || "browser URL tracking is disabled (run with -browser)";
+    $("burlrows").textContent = ""; $("bdomrows").textContent = "";
+    $("burlCount").textContent = ""; $("bdomCount").textContent = "";
+    return;
+  }
+  // Populate the user/browser filter dropdowns from the data (once per load).
+  fillFilter("buser", browserData.sources.map((s) => s.user));
+  fillFilter("bbrowser", browserData.sources.map((s) => s.browser));
+  for (const s of browserData.sources) {
+    const chip = el("span", "chip" + (s.available ? "" : " chip-err"));
+    const who = [s.browser, s.user, s.profile].filter(Boolean).join(" · ");
+    chip.textContent = `${who}: ${s.count}`;
+    chip.title = s.available ? s.path : (s.path + " — error: " + s.err);
+    box.appendChild(chip);
+  }
+  const when = d.collected ? new Date(d.collected).toLocaleTimeString() : "";
+  $("bmeta").textContent = `${browserData.visits.length} URLs across ${browserData.sources.length} ` +
+    `source(s)${d.truncated ? " (capped)" : ""}${when ? " · read " + when : ""}`;
+  renderBrowser();
+}
+
+// fillFilter adds any new option values to a <select>, keeping its selection.
+function fillFilter(id, values) {
+  const sel = $(id);
+  const have = new Set(Array.from(sel.options).map((o) => o.value));
+  for (const v of Array.from(new Set(values)).filter(Boolean).sort()) {
+    if (!have.has(v)) { const o = el("option", null, v); o.value = v; sel.appendChild(o); }
+  }
+}
+
+function renderBrowser() {
+  if (!browserData.enabled) return;
+  const q = $("bq").value.trim().toLowerCase();
+  const kind = $("bkind").value;
+  const user = $("buser").value, browserName = $("bbrowser").value;
+  const showUrls = kind === "urls";
+  $("burlwrap").classList.toggle("hidden", !showUrls);
+  $("bdomwrap").classList.toggle("hidden", showUrls);
+
+  const match = (v) => (!user || v.user === user) && (!browserName || v.browser === browserName) &&
+    (!q || (v.url || "").toLowerCase().includes(q) || (v.title || "").toLowerCase().includes(q) ||
+      (v.host || "").toLowerCase().includes(q) || (v.browser || "").toLowerCase().includes(q) ||
+      (v.user || "").toLowerCase().includes(q));
+
+  if (showUrls) {
+    const rows = browserData.visits.filter(match);
+    const tb = $("burlrows"); tb.textContent = "";
+    for (const v of rows) {
+      const tr = el("tr");
+      tr.appendChild(cell(v.last_visit ? fmtTime(v.last_visit) : "-", "nowrap"));
+      tr.appendChild(cell(v.visit_count ? String(v.visit_count) : "-", "nowrap"));
+      tr.appendChild(cell(v.browser || "-", "nowrap"));
+      tr.appendChild(cell(v.user || "-", "nowrap"));
+      tr.appendChild(cell(v.title || "-"));
+      // The URL is untrusted: render as a link via textContent + href, opened
+      // with noreferrer/noopener so the page cannot touch this console.
+      const utd = el("td");
+      const a = el("a", "urlcell", v.url);
+      a.href = v.url; a.target = "_blank"; a.rel = "noreferrer noopener nofollow";
+      a.title = v.url;
+      utd.appendChild(a);
+      tr.appendChild(utd);
+      tb.appendChild(tr);
+    }
+    $("burlCount").textContent = `(${rows.length})`;
+  } else {
+    // Recompute domains from the filtered visits so user/browser filters apply.
+    const rows = aggregateDomains(browserData.visits.filter(match))
+      .filter((d) => !q || d.host.toLowerCase().includes(q));
+    const tb = $("bdomrows"); tb.textContent = "";
+    for (const d of rows) {
+      const tr = el("tr");
+      tr.appendChild(cell(String(d.visits), "nowrap"));
+      tr.appendChild(cell(String(d.urls), "nowrap"));
+      tr.appendChild(cell(d.last_visit ? fmtTime(d.last_visit) : "-", "nowrap"));
+      tr.appendChild(cell(d.host));
+      tb.appendChild(tr);
+    }
+    $("bdomCount").textContent = `(${rows.length})`;
+  }
+}
+
+// aggregateDomains mirrors browser.ByDomain for the client-side filtered view.
+function aggregateDomains(visits) {
+  const m = new Map();
+  for (const v of visits) {
+    const h = v.host || "(none)";
+    let d = m.get(h);
+    if (!d) { d = { host: h, urls: 0, visits: 0, last_visit: null }; m.set(h, d); }
+    d.urls++;
+    d.visits += v.visit_count > 0 ? v.visit_count : 1;
+    if (!d.last_visit || (v.last_visit && v.last_visit > d.last_visit)) d.last_visit = v.last_visit;
+  }
+  return Array.from(m.values()).sort((a, b) => b.visits - a.visits || a.host.localeCompare(b.host));
+}
+
 // -------------------------------------------------------------- exclusions
 const splitList = (s) => s.split(",").map((x) => x.trim()).filter(Boolean);
 const splitNums = (s) => splitList(s).map(Number).filter((n) => Number.isFinite(n) && n >= 0);
@@ -969,6 +1080,18 @@ $("twindow").addEventListener("change", loadTrends);
 $("dq").addEventListener("input", () => soon(renderDeps));
 $("dkind").addEventListener("change", renderDeps);
 $("drefresh").addEventListener("click", loadDeps);
+
+$("bq").addEventListener("input", () => soon(renderBrowser));
+$("bkind").addEventListener("change", renderBrowser);
+$("buser").addEventListener("change", renderBrowser);
+$("bbrowser").addEventListener("change", renderBrowser);
+$("brefresh").addEventListener("click", async () => {
+  const btn = $("brefresh"), orig = btn.textContent;
+  btn.disabled = true; btn.textContent = "Reading…";
+  await post("/api/browser", {});   // force a fresh read, then reload the view
+  await loadBrowser();
+  btn.disabled = false; btn.textContent = orig;
+});
 $("dvulnscan").addEventListener("click", async () => {
   const btn = $("dvulnscan"), orig = btn.textContent;
   btn.disabled = true; btn.textContent = "Scanning…";

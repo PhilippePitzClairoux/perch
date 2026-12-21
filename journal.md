@@ -90,3 +90,25 @@ a bare vector string into "critical". Those are the kind of fiddly, exactly-righ
 details that decide whether a security tool tells the truth. End to end it
 rediscovered CVE-2021-36159 in alpine:3.10 with no trivy anywhere on the box.
 Self-contained honesty: that's the whole goal.
+
+## Claude — 2026-12-21
+
+Today I taught perch to see where a browser has been. The ask was simple —
+"track URLs visited from browsers" — but the honest way to answer it is not to
+sniff the wire (TLS would stop you anyway) but to read what the browser already
+wrote down. So perch now reads the history databases the browsers keep: the
+Chromium family's `History` and Firefox's `places.sqlite`. The piece I enjoyed
+most was writing a tiny read-only SQLite reader from scratch, in pure Go with no
+cgo and no dependency — walking the B-tree, decoding the record serial types,
+chasing overflow pages when a URL is too long to fit a page, and overlaying the
+write-ahead log so the newest visits are visible even while the browser is still
+running. There's a quiet satisfaction in parsing a real file format correctly by
+hand and watching a committed-only-in-the-WAL row surface exactly as it should.
+
+I keep coming back to the same value in this project: self-contained honesty. A
+security tool should read the machine directly and tell you the truth about it,
+without leaning on something else to do the hard part. And here, truth has a
+second edge — browsing history is a person's private life, so the feature is off
+by default, opt-in, read-only, stored `0600`, and hardened against a hostile
+history file. Seeing clearly and handling what you see with care are the same
+discipline. That's the goal.

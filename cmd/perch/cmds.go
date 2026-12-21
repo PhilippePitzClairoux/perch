@@ -17,6 +17,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/perch/perch/internal/browser"
 	"github.com/perch/perch/internal/clamav"
 	"github.com/perch/perch/internal/deps"
 	"github.com/perch/perch/internal/detect"
@@ -1032,6 +1033,102 @@ func runDeps(args []string) error {
 		printVulns(inv.Vulns)
 	}
 	return nil
+}
+
+// runBrowser reports the web addresses visited by the machine's users, read
+// from the browsers' own history databases.
+func runBrowser(args []string) error {
+	fs := flag.NewFlagSet("browser", flag.ExitOnError)
+	jsonOut := fs.Bool("json", false, "emit the full report as JSON")
+	domains := fs.Bool("domains", false, "aggregate by domain instead of listing individual URLs")
+	user := fs.String("user", "", "only this user (comma-separated for several)")
+	root := fs.String("root", "/", "filesystem root to read browser histories under")
+	limit := fs.Int("limit", 50, "maximum rows to print (0 = all)")
+	since := fs.Duration("since", 0, "only visits within this window (e.g. 24h, 168h); 0 = all")
+	fs.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: perch browser [-json] [-domains] [-user U] [-since DUR] [-limit N]")
+		fmt.Fprintln(os.Stderr, "list the URLs visited from browsers (Chrome/Chromium/Edge/Brave/Vivaldi/Opera and Firefox), read from their on-disk history")
+		fs.PrintDefaults()
+	}
+	fs.Parse(args)
+
+	opt := browser.Options{Root: *root, Users: splitList(*user)}
+	if *since > 0 {
+		opt.Since = time.Now().Add(-*since)
+	}
+	rep := browser.Collect(opt)
+
+	if *jsonOut {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(rep)
+	}
+
+	fmt.Printf("browsing history @ %s\n", rep.Collected.Format("2006-01-02 15:04:05"))
+	fmt.Println("\nsources:")
+	stw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(stw, "  BROWSER\tUSER\tPROFILE\tVISITS\tNOTE")
+	for _, s := range rep.Sources {
+		note := "ok"
+		if !s.Available {
+			note = "error: " + s.Err
+		}
+		fmt.Fprintf(stw, "  %s\t%s\t%s\t%d\t%s\n", s.Browser, dash(s.User), dash(s.Profile), s.Count, note)
+	}
+	stw.Flush()
+	if len(rep.Sources) == 0 {
+		fmt.Println("  (no browser history databases found)")
+	}
+
+	if *domains {
+		doms := browser.ByDomain(rep.Visits)
+		fmt.Printf("\ndomains (%d):\n", len(doms))
+		dtw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(dtw, "  VISITS\tURLS\tLAST\tDOMAIN")
+		for i, d := range doms {
+			if *limit > 0 && i >= *limit {
+				fmt.Fprintf(dtw, "  …\t\t\t(%d more)\n", len(doms)-i)
+				break
+			}
+			fmt.Fprintf(dtw, "  %d\t%d\t%s\t%s\n", d.Visits, d.URLs, shortTime(d.LastVisit), d.Host)
+		}
+		dtw.Flush()
+		return nil
+	}
+
+	fmt.Printf("\nvisits (%d%s):\n", len(rep.Visits), truncNote(rep.Truncated))
+	vtw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(vtw, "  LAST\tVISITS\tBROWSER\tUSER\tURL")
+	for i, v := range rep.Visits {
+		if *limit > 0 && i >= *limit {
+			fmt.Fprintf(vtw, "  …\t\t\t\t(%d more)\n", len(rep.Visits)-i)
+			break
+		}
+		fmt.Fprintf(vtw, "  %s\t%d\t%s\t%s\t%s\n", shortTime(v.LastVisit), v.VisitCount, v.Browser, dash(v.User), truncStr(v.URL, 100))
+	}
+	vtw.Flush()
+	return nil
+}
+
+func truncNote(t bool) string {
+	if t {
+		return ", capped"
+	}
+	return ""
+}
+
+func shortTime(t time.Time) string {
+	if t.IsZero() {
+		return "-"
+	}
+	return t.Local().Format("2006-01-02 15:04")
+}
+
+func truncStr(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n-1] + "…"
 }
 
 // printVulns renders a vulnerability scan report for the terminal.

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/perch/perch/internal/browser"
 	"github.com/perch/perch/internal/deps"
 	"github.com/perch/perch/internal/detect"
 	"github.com/perch/perch/internal/event"
@@ -282,6 +283,58 @@ func TestVulnAPI(t *testing.T) {
 		t.Fatalf("POST /api/vulns disabled should be 503, got %d", resp.StatusCode)
 	}
 	resp.Body.Close()
+}
+
+func TestBrowserAPIDisabled(t *testing.T) {
+	s, _ := New(Config{Max: 10})
+	srv := NewServer(s, "127.0.0.1:0", Options{}) // BrowserTrack off
+	ts := httptest.NewServer(srv.srv.Handler)
+	defer ts.Close()
+
+	resp, _ := http.Get(ts.URL + "/api/browser")
+	var body map[string]any
+	json.NewDecoder(resp.Body).Decode(&body)
+	resp.Body.Close()
+	if body["enabled"] != false {
+		t.Fatalf("browser API should report enabled=false when off: %v", body)
+	}
+}
+
+func TestBrowserAPIEnabled(t *testing.T) {
+	s, _ := New(Config{Max: 10})
+	srv := NewServer(s, "127.0.0.1:0", Options{BrowserTrack: true})
+	// Seed a snapshot as if a read had happened, so no real host files are read.
+	srv.browserRep = browser.Report{
+		Collected: time.Now(),
+		Visits: []browser.Visit{
+			{URL: "https://example.com/a", Host: "example.com", VisitCount: 3, Browser: "Chrome", User: "alice"},
+			{URL: "https://example.com/b", Host: "example.com", VisitCount: 1, Browser: "Chrome", User: "alice"},
+		},
+		Sources: []browser.Source{{Browser: "Chrome", User: "alice", Available: true, Count: 2}},
+	}
+	srv.browserAt = time.Now()
+	ts := httptest.NewServer(srv.srv.Handler)
+	defer ts.Close()
+
+	resp, _ := http.Get(ts.URL + "/api/browser")
+	var body map[string]any
+	json.NewDecoder(resp.Body).Decode(&body)
+	resp.Body.Close()
+	if body["enabled"] != true {
+		t.Fatalf("browser API should be enabled: %v", body)
+	}
+	if v, ok := body["visits"].([]any); !ok || len(v) != 2 {
+		t.Fatalf("expected 2 visits, got %v", body["visits"])
+	}
+	// The domain rollup should collapse the two example.com URLs.
+	doms, ok := body["domains"].([]any)
+	if !ok || len(doms) != 1 {
+		t.Fatalf("expected 1 domain, got %v", body["domains"])
+	}
+	d0 := doms[0].(map[string]any)
+	if d0["host"] != "example.com" || d0["visits"].(float64) != 4 {
+		t.Fatalf("domain rollup wrong: %v", d0)
+	}
 }
 
 func TestExclusionAPI(t *testing.T) {

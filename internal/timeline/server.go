@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/perch/perch/internal/browser"
 	"github.com/perch/perch/internal/deps"
 	"github.com/perch/perch/internal/exclude"
 	"github.com/perch/perch/internal/netmon"
@@ -58,6 +59,14 @@ type Options struct {
 	// (default Debian, Ubuntu, Alpine).
 	VulnEcosystems []string
 
+	// BrowserTrack enables the browsing-history view: perch reads the users'
+	// browser history databases and serves the visited URLs at /api/browser.
+	// Off by default because browsing history is sensitive personal data.
+	BrowserTrack bool
+	// BrowserPath persists the last browsing-history snapshot across restarts
+	// (default <state-dir>/browser.json). The file is written 0600.
+	BrowserPath string
+
 	// OnExclusionsChanged, if set, is called after any successful write to the
 	// exclusions file (add, delete, or consolidate) so the running monitor can
 	// reload immediately instead of waiting for its periodic mtime poll.
@@ -86,8 +95,15 @@ type Server struct {
 	vulnMu  sync.Mutex
 	vulnRep *deps.VulnReport // most recent vulnerability scan (nil until first scan)
 
+	browserMu  sync.Mutex
+	browserRep browser.Report
+	browserAt  time.Time
+
 	startedAt time.Time
 }
+
+// browserTTL bounds how often /api/browser re-reads the browser history DBs.
+const browserTTL = 60 * time.Second
 
 // depsTTL bounds how often /api/deps re-inventories the host.
 const depsTTL = 30 * time.Second
@@ -109,6 +125,11 @@ func NewServer(store *Store, addr string, opt Options) *Server {
 		s.depsCache, s.depsAt = inv, inv.Collected
 		s.vulnRep = inv.Vulns // show the last scan immediately after a restart
 	}
+	if opt.BrowserTrack {
+		if rep, ok := browser.Load(opt.BrowserPath); ok {
+			s.browserRep, s.browserAt = rep, rep.Collected
+		}
+	}
 	mux.HandleFunc("/api/events", s.handleEvents)
 	mux.HandleFunc("/api/stats", s.handleStats)
 	mux.HandleFunc("/api/processes", s.handleProcesses)
@@ -121,6 +142,7 @@ func NewServer(store *Store, addr string, opt Options) *Server {
 	mux.HandleFunc("/api/suggestions/dismiss", s.handleSuggestionDismiss)
 	mux.HandleFunc("/api/deps", s.handleDeps)
 	mux.HandleFunc("/api/vulns", s.handleVulns)
+	mux.HandleFunc("/api/browser", s.handleBrowser)
 	mux.HandleFunc("/api/hosts", s.handleHosts)
 	mux.HandleFunc("/api/series", s.handleSeries)
 	mux.HandleFunc("/api/export", s.handleExport)
@@ -569,6 +591,62 @@ func (s *Server) handleVulns(w http.ResponseWriter, r *http.Request) {
 		go s.refreshVulns(context.Background())
 		w.WriteHeader(http.StatusAccepted)
 		writeJSON(w, map[string]any{"status": "scanning"})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// refreshBrowser re-reads the browser history databases and persists the
+// snapshot. The caller holds no lock. Safe to call concurrently with handlers.
+func (s *Server) refreshBrowser() browser.Report {
+	rep := browser.Collect(browser.Options{})
+	s.browserMu.Lock()
+	s.browserRep, s.browserAt = rep, time.Now()
+	s.browserMu.Unlock()
+	if err := browser.Save(s.opt.BrowserPath, rep); err != nil {
+		slog.Warn("timeline: saving browsing-history snapshot", "err", err)
+	}
+	return rep
+}
+
+// handleBrowser returns the browsing-history snapshot (GET), re-reading the
+// browsers' databases at most once per browserTTL, or forces a refresh (POST,
+// CSRF-guarded by the middleware). When tracking is disabled it reports
+// enabled=false so the GUI can explain how to turn it on. Read-only on disk
+// except for the 0600 cache it maintains; it never modifies the browser DBs.
+func (s *Server) handleBrowser(w http.ResponseWriter, r *http.Request) {
+	if !s.opt.BrowserTrack {
+		writeJSON(w, map[string]any{
+			"enabled": false,
+			"note":    "browser URL tracking is disabled (run with -browser)",
+			"visits":  []browser.Visit{}, "sources": []browser.Source{},
+		})
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		s.browserMu.Lock()
+		stale := s.browserAt.IsZero() || time.Since(s.browserAt) > browserTTL
+		s.browserMu.Unlock()
+		if stale {
+			s.refreshBrowser()
+		}
+		s.browserMu.Lock()
+		rep := s.browserRep
+		s.browserMu.Unlock()
+		writeJSON(w, map[string]any{
+			"enabled":   true,
+			"collected": rep.Collected,
+			"truncated": rep.Truncated,
+			"visits":    rep.Visits,
+			"sources":   rep.Sources,
+			"domains":   browser.ByDomain(rep.Visits),
+			"counts":    map[string]int{"visits": len(rep.Visits), "sources": len(rep.Sources)},
+		})
+	case http.MethodPost:
+		go s.refreshBrowser()
+		w.WriteHeader(http.StatusAccepted)
+		writeJSON(w, map[string]any{"status": "reading"})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}

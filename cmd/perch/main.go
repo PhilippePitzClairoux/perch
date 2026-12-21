@@ -13,6 +13,7 @@
 //	perch intel ...          update / query threat intelligence
 //	perch clamav ...         download / inspect ClamAV signature databases
 //	perch deps ...           inventory system packages and container images
+//	perch browser ...        list URLs visited from browsers (history)
 //	perch mitre [flags]      ATT&CK coverage report / Navigator layer
 //	perch stop               stop a running (self-protected) monitor
 package main
@@ -48,6 +49,8 @@ func main() {
 		err = runClamav(args)
 	case "deps", "dependencies":
 		err = runDeps(args)
+	case "browser", "browse", "history":
+		err = runBrowser(args)
 	case "vulndb":
 		err = runVulnDB(args)
 	case "mitre", "coverage":
@@ -86,6 +89,7 @@ commands:
   intel        update | stats | lookup VALUE
   clamav       update | stats  (download and inspect ClamAV signature databases)
   deps         inventory system packages and container images (docker/podman/k8s); -vuln scans for CVEs
+  browser      list URLs visited from browsers (Chrome/Chromium/Edge/Brave/Vivaldi/Opera, Firefox)
   vulndb       sync | info  (manage the offline OSV database for the embedded scanner)
   mitre        ATT&CK coverage report (-gaps) or Navigator layer (-layer FILE)
   report       summarise a timeline NDJSON file (counts, top rules/processes)

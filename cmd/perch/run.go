@@ -101,6 +101,8 @@ func runMonitor(args []string) error {
 		trivyPath    = fs.String("trivy-path", "", "path to the trivy binary (default: 'trivy' on PATH; ignored with -vuln-native)")
 
 		resolveHosts = fs.Bool("resolve-hosts", true, "resolve contacted remote IPs to hostnames via reverse DNS for the Hosts/Trends views (best-effort)")
+
+		trackBrowser = fs.Bool("browser", false, "track URLs visited from browsers: read the users' browser history (Chrome/Chromium/Edge/Brave/Vivaldi/Opera, Firefox) and serve them in the GUI (sensitive personal data; off by default)")
 	)
 	rf := addRuleFlags(fs)
 	inf := addIntelFlags(fs)
@@ -499,6 +501,8 @@ func runMonitor(args []string) error {
 				VulnNative:          *vulnNative,
 				VulnInterval:        *vulnInterval,
 				TrivyPath:           *trivyPath,
+				BrowserTrack:        *trackBrowser,
+				BrowserPath:         filepath.Join(*stateDir, "browser.json"),
 			})
 			if addr, e := srv.Start(ctx); e != nil {
 				slog.Warn("timeline web GUI", "err", e)

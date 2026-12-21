@@ -76,6 +76,10 @@ td.summary { white-space: pre-wrap; word-break: break-word; max-width: 60ch; }
 .chip.vuln-chip.sev-unknown { background: var(--info); border-color: var(--info); }
 #dvulntbl a { color: var(--accent); text-decoration: none; }
 #dvulntbl a:hover { text-decoration: underline; }
+#burltbl a.urlcell { color: var(--accent); text-decoration: none; display: inline-block;
+  max-width: 48ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+#burltbl a.urlcell:hover { text-decoration: underline; }
+#burltbl td, #bdomtbl td { font-size: 13px; }
 .badge.excluded { background: var(--panel2); color: var(--muted); border: 1px solid var(--border); }
 .excluded-row { opacity: .55; }
 .excluded-row:hover { opacity: 1; }
