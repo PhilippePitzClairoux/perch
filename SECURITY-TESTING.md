@@ -159,3 +159,48 @@ go generate ./internal/probe/...   # BPF objects regenerated
 - Forcing a real ring-buffer overflow to observe `SENSOR_EVENTS_DROPPED` in the
   wild requires an event rate above the userspace drain rate; the alert path is
   therefore validated by unit test rather than a live overflow.
+
+## 5. Web-GUI pentest (OWASP Top 10, 2026-12-21)
+
+The loopback timeline server (`internal/timeline`) was pentested against the
+OWASP Top 10. Methodology: static review of every route + middleware, then a
+live listener driven with forged `Host`/`Origin`/`X-Perch` headers and hostile
+seeded telemetry. Results below; all three real issues are now fixed with
+regression coverage in `TestSecurityHardening`.
+
+### Findings and fixes
+
+- **A01 — DNS-rebinding read of root-owned telemetry (fixed).** `GET` routes
+  carry no custom header and had no `Host` validation, so a web page the
+  operator visited could resolve its own domain to `127.0.0.1` and read the
+  process list, dependency inventory, timeline and exclusions from the browser.
+  Fix: `secure()` now pins `Host` to the loopback name we serve (`hostAllower`);
+  a rebound request (attacker domain in `Host`) gets `403`. Wildcard binds stay
+  unrestricted (already warned as unauthenticated); an explicit non-loopback
+  bind pins to that host.
+- **A03 — CSV formula injection in `/api/export` (fixed).** A monitored hostile
+  process can choose its `comm`/summary (e.g. `=cmd|'/c calc'!A1`); these were
+  written verbatim into the CSV export, executing when an analyst opened it in a
+  spreadsheet. Fix: `csvSafe()` prefixes any field beginning with `= + - @` or a
+  control char with an apostrophe.
+- **A05 — Clickjacking (fixed).** No framing controls were set. Fix: added
+  `X-Frame-Options: DENY` and `frame-ancestors 'none'` to the CSP.
+
+### Confirmed-adequate defenses (no change needed)
+
+- **A01/A08 CSRF on writes** — `POST` requires the non-simple `X-Perch` header
+  and a same-origin `Origin`; headerless and cross-origin writes return `403`.
+- **A03 XSS** — API responses are `application/json`; the GUI renders solely via
+  `textContent`/`createElement`, and the CSP forbids inline script. Hostile
+  `comm`/cmdline cannot execute in the analyst's browser.
+- **A08 input hardening** — bodies are capped at 64 KiB (`MaxBytesReader`) and
+  decoded with `DisallowUnknownFields`.
+
+### Accepted residual risk
+
+- **Local trust boundary.** `X-Perch` is a CSRF token, not authentication: any
+  local client (incl. a non-root user) that can reach `127.0.0.1:7117` can read
+  telemetry and, as a non-browser client, add a catch-all exclusion to blind the
+  monitor. This matches the documented loopback+root-data model. Operators who
+  need a hard local boundary should not expose the GUI on a shared host; a future
+  option could serve over a `0600` unix socket or require a bearer token.

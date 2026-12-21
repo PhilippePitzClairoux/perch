@@ -172,6 +172,69 @@ func TestServerAPI(t *testing.T) {
 	resp.Body.Close()
 }
 
+// TestSecurityHardening covers the anti-DNS-rebinding Host pin, CSV formula-
+// injection neutralization, and anti-clickjacking headers.
+func TestSecurityHardening(t *testing.T) {
+	s, _ := New(Config{Max: 10})
+	s.append(Record{Time: time.Now(), Kind: KindAlert, Type: "YARA", Severity: "high", PID: 1, Comm: "=cmd|'/c calc'!A1", Summary: "@SUM(1)"})
+	srv := NewServer(s, "127.0.0.1:0", Options{})
+	ts := httptest.NewServer(srv.srv.Handler)
+	defer ts.Close()
+
+	do := func(host string) *http.Response {
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/events", nil)
+		if host != "" {
+			req.Host = host
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	// Rebinding: an attacker domain in Host is rejected.
+	if resp := do("attacker.example.com"); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("rebinding Host should be 403, got %d", resp.StatusCode)
+	}
+	// Loopback / localhost Hosts are still served.
+	if resp := do("127.0.0.1:7117"); resp.StatusCode != 200 {
+		t.Fatalf("loopback Host should be 200, got %d", resp.StatusCode)
+	}
+	if resp := do("localhost:7117"); resp.StatusCode != 200 {
+		t.Fatalf("localhost Host should be 200, got %d", resp.StatusCode)
+	}
+
+	// Anti-clickjacking headers.
+	resp := do("127.0.0.1")
+	if resp.Header.Get("X-Frame-Options") != "DENY" {
+		t.Errorf("missing X-Frame-Options: %q", resp.Header.Get("X-Frame-Options"))
+	}
+	if !strings.Contains(resp.Header.Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+		t.Errorf("CSP missing frame-ancestors: %q", resp.Header.Get("Content-Security-Policy"))
+	}
+
+	// CSV formula injection: hostile comm/summary are neutralized.
+	eresp, _ := http.Get(ts.URL + "/api/export?format=csv&kind=alert")
+	b, _ := io.ReadAll(eresp.Body)
+	eresp.Body.Close()
+	for _, f := range strings.Split(strings.ReplaceAll(string(b), "\r", ""), ",") {
+		if strings.HasPrefix(f, "=") || strings.HasPrefix(f, "@") || strings.HasPrefix(f, "+") {
+			t.Errorf("CSV formula not neutralized: %q", f)
+		}
+	}
+
+	// hostAllower treats a wildcard bind as unrestrictable (operator opt-in).
+	if !hostAllower("0.0.0.0:7117")("whatever.example.com") {
+		t.Errorf("wildcard bind should not pin Host")
+	}
+	// A non-loopback bind pins to that exact host.
+	ok := hostAllower("10.0.0.5:7117")
+	if ok("evil.example.com") || !ok("10.0.0.5:7117") {
+		t.Errorf("explicit-IP bind should accept only that IP")
+	}
+}
+
 func TestExclusionAPI(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "exclusions.yml")
 	s, _ := New(Config{Max: 10})

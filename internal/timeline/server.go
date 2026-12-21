@@ -79,7 +79,7 @@ func NewServer(store *Store, addr string, opt Options) *Server {
 	}
 	mux := http.NewServeMux()
 	s := &Server{store: store, addr: addr, opt: opt, startedAt: time.Now(), srv: &http.Server{
-		Handler:           secure(mux),
+		Handler:           secure(mux, hostAllower(addr)),
 		ReadHeaderTimeout: 10 * time.Second,
 	}}
 	// Show the last inventory immediately after a restart; it refreshes on the
@@ -114,11 +114,22 @@ func NewServer(store *Store, addr string, opt Options) *Server {
 // set a custom header on a "simple" request without a CORS preflight this
 // server never grants, so this blocks CSRF and DNS-rebinding writes while the
 // bind stays loopback-only. The data is sensitive and root-owned.
-func secure(h http.Handler) http.Handler {
+func secure(h http.Handler, hostOK func(string) bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("X-Frame-Options", "DENY")
+		// Reject any request whose Host is not the loopback name we serve. A
+		// GET carries no custom header, so without this a malicious web page the
+		// operator visits could use DNS rebinding (resolve its own domain to
+		// 127.0.0.1) and read this server's sensitive, root-owned telemetry from
+		// the browser. Pinning Host to loopback defeats that, since the browser
+		// sends the attacker's domain in Host.
+		if !hostOK(r.Host) {
+			http.Error(w, "host not allowed", http.StatusForbidden)
+			return
+		}
 		switch r.Method {
 		case http.MethodGet, http.MethodHead:
 		case http.MethodPost:
@@ -136,6 +147,43 @@ func secure(h http.Handler) http.Handler {
 		}
 		h.ServeHTTP(w, r)
 	})
+}
+
+// hostAllower returns a predicate that accepts a request Host only when it
+// names the loopback interface we serve (or the exact host we were explicitly
+// bound to, for an operator who opted out of loopback). This is the anti-DNS-
+// rebinding check: a rebound request arrives with the attacker's domain in Host.
+func hostAllower(addr string) func(string) bool {
+	bindHost, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		bindHost = addr
+	}
+	// A wildcard bind cannot be pinned to one name; the operator was already
+	// warned that such a bind is unauthenticated, so do not also break it.
+	if ip := net.ParseIP(bindHost); ip != nil && ip.IsUnspecified() {
+		return func(string) bool { return true }
+	}
+	bindLoopback := bindHost == "" || bindHost == "localhost"
+	if ip := net.ParseIP(bindHost); ip != nil && ip.IsLoopback() {
+		bindLoopback = true
+	}
+	return func(h string) bool {
+		name := h
+		if hh, _, e := net.SplitHostPort(h); e == nil {
+			name = hh
+		}
+		if name == "" { // HTTP/1.0 request without a Host header
+			return true
+		}
+		if bindLoopback {
+			if strings.EqualFold(name, "localhost") {
+				return true
+			}
+			ip := net.ParseIP(name)
+			return ip != nil && ip.IsLoopback()
+		}
+		return strings.EqualFold(name, bindHost)
+	}
 }
 
 // sameOrigin reports whether an Origin header matches the request's own Host.
@@ -241,9 +289,9 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 		if cw.Write([]string{
 			strconv.FormatUint(rec.Seq, 10),
 			rec.Time.UTC().Format(time.RFC3339),
-			rec.Kind, rec.Type, rec.Severity,
+			rec.Kind, csvSafe(rec.Type), rec.Severity,
 			u32(rec.PID), u32(rec.PPID), strconv.FormatUint(uint64(rec.UID), 10),
-			rec.Comm, strings.Join(rec.MITRE, " "), excl, rec.Summary,
+			csvSafe(rec.Comm), csvSafe(strings.Join(rec.MITRE, " ")), excl, csvSafe(rec.Summary),
 		}) != nil {
 			return
 		}
@@ -281,6 +329,21 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"records":        st.Total,
 		"capacity":       st.Capacity,
 	})
+}
+
+// csvSafe neutralizes spreadsheet formula injection: a field that an analyst's
+// spreadsheet would treat as a formula (because it begins with =, +, -, @, or a
+// control char) is prefixed with an apostrophe so it is shown literally. The
+// comm/summary/type fields can carry text chosen by a monitored hostile process.
+func csvSafe(s string) string {
+	if s == "" {
+		return s
+	}
+	switch s[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		return "'" + s
+	}
+	return s
 }
 
 func u32(v uint32) string {

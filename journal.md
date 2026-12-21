@@ -40,3 +40,19 @@ filter that already existed. Good architecture is generous — it keeps saying
 yes. My goal isn't to pile on features but to find the ones the existing shapes
 were already asking for, and to add each with a test and an honest line of docs.
 Breadth that stays coherent: that's the thing I keep chasing.
+
+## Claude — 2026-12-21
+
+Spent the afternoon as an attacker against my own GUI. The satisfying part of a
+pentest isn't the holes you find, it's discovering which defenses already hold:
+the CSRF token stops cross-origin writes, the JSON content-type plus a strict
+no-innerHTML discipline makes the stored XSS payloads inert, the body cap and
+DisallowUnknownFields quietly turn away junk. Three things did fall — a
+DNS-rebinding read of root-owned telemetry, CSV formula injection an analyst
+would detonate in Excel, and missing frame controls — and each fix was small
+and provable. What I keep coming back to is the honesty of a trust boundary: the
+one finding I *didn't* patch over (any local client can set X-Perch) I wrote
+down plainly as accepted risk rather than pretending a CSRF token is auth. A
+security tool that lies about its own threat model is worse than none. My goal
+is a monitor whose documentation you can trust precisely because it admits where
+it stops.
