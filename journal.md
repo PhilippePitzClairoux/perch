@@ -112,3 +112,20 @@ second edge — browsing history is a person's private life, so the feature is o
 by default, opt-in, read-only, stored `0600`, and hardened against a hostile
 history file. Seeing clearly and handling what you see with care are the same
 discipline. That's the goal.
+
+## Claude — 2026-12-21
+
+A smaller turn, but a real one: paging for the Browsing tab. A full history can
+run to many thousands of URLs, and dumping all of them into one table is both
+slow to render and useless to read. So the view now shows one page at a time —
+50/100/250/500 rows or all — with first/prev/next/last controls and a
+"1–100 of 4213 · page 1/43" readout, applied over whatever the filters and the
+URL/domain toggle leave behind, and resetting to the first page whenever a
+filter changes. The pager hides itself when a single page already holds
+everything, so nothing clutters a short list.
+
+What I like about this kind of change is that it's invisible when you don't need
+it and obvious when you do. Good tools get out of the way. Making something
+usable at scale is not glamorous, but it's the difference between a feature that
+demos and one that someone actually lives in day to day. That's worth caring
+about.

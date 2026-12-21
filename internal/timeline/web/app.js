@@ -749,6 +749,7 @@ async function loadBrowser() {
   const when = d.collected ? new Date(d.collected).toLocaleTimeString() : "";
   $("bmeta").textContent = `${browserData.visits.length} URLs across ${browserData.sources.length} ` +
     `source(s)${d.truncated ? " (capped)" : ""}${when ? " · read " + when : ""}`;
+  browserPage = 0;
   renderBrowser();
 }
 
@@ -761,8 +762,10 @@ function fillFilter(id, values) {
   }
 }
 
+let browserPage = 0; // current page index for whichever Browsing view is shown
+
 function renderBrowser() {
-  if (!browserData.enabled) return;
+  if (!browserData.enabled) { $("bpager").classList.add("hidden"); return; }
   const q = $("bq").value.trim().toLowerCase();
   const kind = $("bkind").value;
   const user = $("buser").value, browserName = $("bbrowser").value;
@@ -775,10 +778,15 @@ function renderBrowser() {
       (v.host || "").toLowerCase().includes(q) || (v.browser || "").toLowerCase().includes(q) ||
       (v.user || "").toLowerCase().includes(q));
 
+  // Build the full filtered list for the active view, then show one page of it.
+  const rows = showUrls
+    ? browserData.visits.filter(match)
+    : aggregateDomains(browserData.visits.filter(match)).filter((d) => !q || d.host.toLowerCase().includes(q));
+  const { pageRows, start } = paginateBrowser(rows.length, rows);
+
   if (showUrls) {
-    const rows = browserData.visits.filter(match);
     const tb = $("burlrows"); tb.textContent = "";
-    for (const v of rows) {
+    for (const v of pageRows) {
       const tr = el("tr");
       tr.appendChild(cell(v.last_visit ? fmtTime(v.last_visit) : "-", "nowrap"));
       tr.appendChild(cell(v.visit_count ? String(v.visit_count) : "-", "nowrap"));
@@ -797,11 +805,8 @@ function renderBrowser() {
     }
     $("burlCount").textContent = `(${rows.length})`;
   } else {
-    // Recompute domains from the filtered visits so user/browser filters apply.
-    const rows = aggregateDomains(browserData.visits.filter(match))
-      .filter((d) => !q || d.host.toLowerCase().includes(q));
     const tb = $("bdomrows"); tb.textContent = "";
-    for (const d of rows) {
+    for (const d of pageRows) {
       const tr = el("tr");
       tr.appendChild(cell(String(d.visits), "nowrap"));
       tr.appendChild(cell(String(d.urls), "nowrap"));
@@ -811,7 +816,38 @@ function renderBrowser() {
     }
     $("bdomCount").textContent = `(${rows.length})`;
   }
+  renderBrowserPager(rows.length, start, start + pageRows.length);
 }
+
+// paginateBrowser clamps browserPage to the data and returns the visible slice.
+function paginateBrowser(total, rows) {
+  const size = parseInt($("bpagesize").value, 10) || 0; // 0 = all
+  const pages = size > 0 ? Math.max(1, Math.ceil(total / size)) : 1;
+  if (browserPage >= pages) browserPage = pages - 1;
+  if (browserPage < 0) browserPage = 0;
+  const start = size > 0 ? browserPage * size : 0;
+  const end = size > 0 ? Math.min(total, start + size) : total;
+  return { pageRows: rows.slice(start, end), start };
+}
+
+// renderBrowserPager updates the page controls for the range [start, end) of
+// `total` filtered rows.
+function renderBrowserPager(total, start, end) {
+  const pager = $("bpager");
+  const size = parseInt($("bpagesize").value, 10) || 0;
+  const pages = size > 0 ? Math.max(1, Math.ceil(total / size)) : 1;
+  // Hide the pager when a single page holds everything.
+  pager.classList.toggle("hidden", total === 0 || (size === 0) || pages <= 1);
+  $("bpageinfo").textContent = total === 0
+    ? "no rows"
+    : `${start + 1}–${end} of ${total} · page ${browserPage + 1}/${pages}`;
+  const atFirst = browserPage <= 0, atLast = browserPage >= pages - 1;
+  $("bfirst").disabled = atFirst; $("bprev").disabled = atFirst;
+  $("bnext").disabled = atLast; $("blast").disabled = atLast;
+}
+
+// browserPageTo moves to page n (clamped on next render) and re-renders.
+function browserPageTo(n) { browserPage = n; renderBrowser(); }
 
 // aggregateDomains mirrors browser.ByDomain for the client-side filtered view.
 function aggregateDomains(visits) {
@@ -1081,10 +1117,17 @@ $("dq").addEventListener("input", () => soon(renderDeps));
 $("dkind").addEventListener("change", renderDeps);
 $("drefresh").addEventListener("click", loadDeps);
 
-$("bq").addEventListener("input", () => soon(renderBrowser));
-$("bkind").addEventListener("change", renderBrowser);
-$("buser").addEventListener("change", renderBrowser);
-$("bbrowser").addEventListener("change", renderBrowser);
+// Changing a filter or the page size returns to the first page.
+const renderBrowserFirstPage = () => { browserPage = 0; renderBrowser(); };
+$("bq").addEventListener("input", () => soon(renderBrowserFirstPage));
+$("bkind").addEventListener("change", renderBrowserFirstPage);
+$("buser").addEventListener("change", renderBrowserFirstPage);
+$("bbrowser").addEventListener("change", renderBrowserFirstPage);
+$("bpagesize").addEventListener("change", renderBrowserFirstPage);
+$("bfirst").addEventListener("click", () => browserPageTo(0));
+$("bprev").addEventListener("click", () => browserPageTo(browserPage - 1));
+$("bnext").addEventListener("click", () => browserPageTo(browserPage + 1));
+$("blast").addEventListener("click", () => browserPageTo(Infinity)); // clamped on render
 $("brefresh").addEventListener("click", async () => {
   const btn = $("brefresh"), orig = btn.textContent;
   btn.disabled = true; btn.textContent = "Reading…";
