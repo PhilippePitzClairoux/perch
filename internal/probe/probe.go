@@ -34,8 +34,12 @@ const (
 
 const argNone = 0xff
 
-// maxSensitivePaths is max_entries of the sensitive_paths LPM trie.
-const maxSensitivePaths = 10000
+// maxSensitivePaths is max_entries of the sensitive_paths LPM trie. It MUST
+// stay equal to the map's max_entries in bpf/perch.bpf.c: if it is larger, the
+// pre-flight check below passes and the kernel instead rejects the surplus
+// inserts with ENOSPC ("no space left on device"), which reads like a full
+// disk but just means the map is full.
+const maxSensitivePaths = 4096
 
 // fileOps tells the kernel where path-taking syscalls keep their paths.
 // Each listed syscall is checked against the sensitive prefixes.
@@ -196,7 +200,9 @@ func (p *Probe) configure(cfg Config) error {
 		}
 	}
 	if len(modes) > maxSensitivePaths {
-		return fmt.Errorf("%d sensitive path prefixes, at most %d are supported", len(modes), maxSensitivePaths)
+		return fmt.Errorf("%d sensitive path prefixes, at most %d are supported "+
+			"(reduce -paths/-write-paths or the number of file-rule paths; are you loading a large third-party rule corpus?)",
+			len(modes), maxSensitivePaths)
 	}
 	for path, mode := range modes {
 		var key perchPathKey
@@ -205,6 +211,10 @@ func (p *Probe) configure(cfg Config) error {
 			key.Path[i] = int8(path[i])
 		}
 		if err := p.objs.SensitivePaths.Put(&key, mode); err != nil {
+			if errors.Is(err, unix.ENOSPC) {
+				return fmt.Errorf("sensitive path %s: the kernel sensitive-paths map is full "+
+					"(capacity %d; this is not a disk-space error): reduce the number of monitored paths", path, maxSensitivePaths)
+			}
 			return fmt.Errorf("sensitive path %s: %w", path, err)
 		}
 	}

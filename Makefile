@@ -19,8 +19,11 @@ build-yara: build
 build-pure: $(GEN)
 	CGO_ENABLED=0 go build -o $(BIN) ./cmd/perch
 
+# Scoped to the module's own packages (cmd/, internal/) rather than ./... so a
+# third-party rule clone under sigma/ (e.g. a SigmaHQ checkout with dangling
+# symlinks) can't break the package walk.
 test:
-	go test -tags yara ./...
+	go test -tags yara ./cmd/... ./internal/...
 
 # Regenerate the BPF object + Go bindings when the C sources change.
 $(GEN): $(BPF_SRC) bpf/vmlinux.h
