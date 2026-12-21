@@ -48,6 +48,8 @@ func main() {
 		err = runClamav(args)
 	case "deps", "dependencies":
 		err = runDeps(args)
+	case "vulndb":
+		err = runVulnDB(args)
 	case "mitre", "coverage":
 		err = runMitre(args)
 	case "report":
@@ -83,7 +85,8 @@ commands:
   exclude      list | add [matchers] | remove ID|INDEX | test [matchers] | suggest | bundle  (allowlist false positives)
   intel        update | stats | lookup VALUE
   clamav       update | stats  (download and inspect ClamAV signature databases)
-  deps         inventory system packages and container images (docker/podman/k8s)
+  deps         inventory system packages and container images (docker/podman/k8s); -vuln scans for CVEs
+  vulndb       sync | info  (manage the offline OSV database for the embedded scanner)
   mitre        ATT&CK coverage report (-gaps) or Navigator layer (-layer FILE)
   report       summarise a timeline NDJSON file (counts, top rules/processes)
   ps           snapshot the live process tree from /proc

@@ -24,7 +24,8 @@ type Package struct {
 	Name    string `json:"name"`
 	Version string `json:"version,omitempty"`
 	Arch    string `json:"arch,omitempty"`
-	Manager string `json:"manager"` // dpkg | rpm | apk | pacman
+	Manager string `json:"manager"`          // dpkg | rpm | apk | pacman
+	Source  string `json:"source,omitempty"` // source/origin package name, when it differs (used for CVE matching)
 }
 
 // Image is one container image known to a local runtime.
@@ -155,16 +156,20 @@ func collectDpkg(root string) ([]Package, bool, error) {
 // "Field: value" lines. Only fully installed packages are returned.
 func parseDpkg(r io.Reader) []Package {
 	var out []Package
-	var name, version, arch, status string
+	var name, version, arch, status, source string
 	flush := func() {
 		// Status is "want flag state", e.g. "install ok installed"; only the
 		// final word "installed" (not "half-installed", "config-files", …)
 		// means the package is actually present.
 		f := strings.Fields(status)
 		if name != "" && len(f) > 0 && f[len(f)-1] == "installed" {
-			out = append(out, Package{Name: name, Version: version, Arch: arch, Manager: "dpkg"})
+			src := source
+			if src == name {
+				src = ""
+			}
+			out = append(out, Package{Name: name, Version: version, Arch: arch, Manager: "dpkg", Source: src})
 		}
-		name, version, arch, status = "", "", "", ""
+		name, version, arch, status, source = "", "", "", "", ""
 	}
 	sc := bufio.NewScanner(io.LimitReader(r, maxDBBytes))
 	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
@@ -191,6 +196,12 @@ func parseDpkg(r io.Reader) []Package {
 			arch = v
 		case "Status":
 			status = v
+		case "Source":
+			// "Source: openssl" or "Source: openssl (1.1.1-1)" — keep the name.
+			if sp := strings.IndexByte(v, ' '); sp >= 0 {
+				v = v[:sp]
+			}
+			source = v
 		}
 	}
 	flush()
@@ -215,12 +226,16 @@ func collectApk(root string) ([]Package, bool, error) {
 // lines (P=name, V=version, A=arch).
 func parseApk(r io.Reader) []Package {
 	var out []Package
-	var name, version, arch string
+	var name, version, arch, origin string
 	flush := func() {
 		if name != "" {
-			out = append(out, Package{Name: name, Version: version, Arch: arch, Manager: "apk"})
+			src := origin
+			if src == name {
+				src = ""
+			}
+			out = append(out, Package{Name: name, Version: version, Arch: arch, Manager: "apk", Source: src})
 		}
-		name, version, arch = "", "", ""
+		name, version, arch, origin = "", "", "", ""
 	}
 	sc := bufio.NewScanner(io.LimitReader(r, maxDBBytes))
 	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
@@ -240,6 +255,8 @@ func parseApk(r io.Reader) []Package {
 			version = line[2:]
 		case 'A':
 			arch = line[2:]
+		case 'o':
+			origin = line[2:]
 		}
 	}
 	flush()

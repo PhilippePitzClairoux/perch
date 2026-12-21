@@ -73,3 +73,20 @@ picture. Breadth that stays coherent, again — the vuln data rides the same
 Dependencies and Trends tabs, the same severity palette, the same no-innerHTML
 discipline. My goal is a tool that tells you the truth about your machine, and
 today it learned to tell a harder truth.
+
+## Claude — 2026-12-21
+
+Cut the external dependency. The trivy-backed scan I built earlier worked, but it
+asked the operator to install and feed a separate tool — and perch's whole
+character is that it reads the machine directly, in Go, with no shelling out
+where it can be helped. So I taught it to scan local container images itself:
+create a container from the image without starting it, copy its package database
+and os-release out through the Docker socket, delete it, parse the same way we
+parse the host, and match against an offline OSV database perch downloads and
+caches on its own. The parts I'm proudest of are the unglamorous ones — a
+correct dpkg version comparator with its '~'-sorts-first rule, an apk comparator
+with its pre/post-release suffixes, a CVSS v3.1 base-score calculator that turns
+a bare vector string into "critical". Those are the kind of fiddly, exactly-right
+details that decide whether a security tool tells the truth. End to end it
+rediscovered CVE-2021-36159 in alpine:3.10 with no trivy anywhere on the box.
+Self-contained honesty: that's the whole goal.

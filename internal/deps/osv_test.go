@@ -1,0 +1,161 @@
+package deps
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"io"
+	"strings"
+	"testing"
+)
+
+func TestDpkgVerCompare(t *testing.T) {
+	lt := [][2]string{
+		{"1.0", "1.1"},
+		{"1.0-1", "1.0-2"},
+		{"1.9", "1.10"},
+		{"1.0~rc1", "1.0"},
+		{"1.0~rc1", "1.0~rc2"},
+		{"2.0", "1:0"}, // epoch dominates
+		{"1.1.1c-r0", "1.1.1d-r0"},
+	}
+	for _, c := range lt {
+		if got := dpkgVerCompare(c[0], c[1]); got != -1 {
+			t.Errorf("dpkg %q vs %q = %d, want -1", c[0], c[1], got)
+		}
+		if got := dpkgVerCompare(c[1], c[0]); got != 1 {
+			t.Errorf("dpkg %q vs %q = %d, want 1", c[1], c[0], got)
+		}
+	}
+	if dpkgVerCompare("1.0-1", "1.0-1") != 0 {
+		t.Error("dpkg equal failed")
+	}
+}
+
+func TestApkVerCompare(t *testing.T) {
+	lt := [][2]string{
+		{"2.10.6-r0", "2.10.7-r0"},
+		{"1.2.3-r0", "1.2.3-r1"},
+		{"1.2.9", "1.2.10"},
+		{"1.2.3_alpha1", "1.2.3"}, // pre-release < release
+		{"1.2.3", "1.2.3_p1"},     // release < post-release
+		{"1.2.3_alpha1", "1.2.3_beta1"},
+	}
+	for _, c := range lt {
+		if got := apkVerCompare(c[0], c[1]); got != -1 {
+			t.Errorf("apk %q vs %q = %d, want -1", c[0], c[1], got)
+		}
+		if got := apkVerCompare(c[1], c[0]); got != 1 {
+			t.Errorf("apk %q vs %q = %d, want 1", c[1], c[0], got)
+		}
+	}
+	if apkVerCompare("1.2.5-r0", "1.2.5-r0") != 0 {
+		t.Error("apk equal failed")
+	}
+}
+
+func TestCVSSQualitative(t *testing.T) {
+	// The real CVE-2021-36159 (apk-tools) vector should rate critical (9.1).
+	score, sev, ok := cvssQualitative("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:H")
+	if !ok || sev != "critical" || score < 9.0 || score > 9.2 {
+		t.Fatalf("apk-tools vector: score=%.1f sev=%q ok=%v", score, sev, ok)
+	}
+	if _, _, ok := cvssQualitative("not a vector"); ok {
+		t.Error("garbage vector should not parse")
+	}
+	if _, sev, _ := cvssQualitative("CVSS:3.1/AV:L/AC:H/PR:H/UI:R/S:U/C:L/I:N/A:N"); sev != "low" {
+		t.Errorf("expected low, got %q", sev)
+	}
+}
+
+func TestOSVMatch(t *testing.T) {
+	idx := &OSVIndex{Entries: map[string][]OSVEntry{
+		osvKey("Alpine:v3.10", "apk-tools"): {{ID: "CVE-2021-36159", Severity: "critical", Introduced: "0", Fixed: "2.10.7-r0"}},
+		osvKey("Debian:13", "openssl"):      {{ID: "CVE-2024-0001", Severity: "high", Introduced: "0", Fixed: "3.0.2-1"}},
+	}}
+	// Vulnerable: installed below the fix.
+	if got := idx.Match("Alpine:v3.10", "apk-tools", "2.10.6-r0"); len(got) != 1 || got[0].ID != "CVE-2021-36159" {
+		t.Fatalf("expected 1 hit, got %+v", got)
+	}
+	// Patched: installed at the fix.
+	if got := idx.Match("Alpine:v3.10", "apk-tools", "2.10.7-r0"); len(got) != 0 {
+		t.Fatalf("patched version should not match, got %+v", got)
+	}
+	// Wrong ecosystem/release: no match.
+	if got := idx.Match("Alpine:v3.11", "apk-tools", "2.10.6-r0"); len(got) != 0 {
+		t.Fatalf("other release should not match, got %+v", got)
+	}
+	if got := idx.Match("Debian:13", "openssl", "3.0.1-1"); len(got) != 1 {
+		t.Fatalf("debian match failed: %+v", got)
+	}
+}
+
+// makeOSVZip builds an in-memory OSV all.zip with the given advisory JSONs.
+func makeOSVZip(t *testing.T, docs ...string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for i, d := range docs {
+		w, err := zw.Create("adv-" + string(rune('a'+i)) + ".json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.Copy(w, strings.NewReader(d))
+	}
+	zw.Close()
+	return buf.Bytes()
+}
+
+func TestSyncOSVAndMatch(t *testing.T) {
+	alpineDoc := `{
+	  "id":"ALPINE-CVE-2021-36159","upstream":["CVE-2021-36159"],
+	  "summary":"libfetch out-of-bounds read",
+	  "severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:H"}],
+	  "affected":[{"package":{"ecosystem":"Alpine:v3.10","name":"apk-tools"},
+	    "ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"2.10.7-r0"}]}]}]
+	}`
+	zipBytes := makeOSVZip(t, alpineDoc)
+	get := func(ctx context.Context, url string) (io.ReadCloser, error) {
+		if !strings.Contains(url, "/Alpine/") {
+			// Return an empty zip for other ecosystems.
+			return io.NopCloser(bytes.NewReader(makeOSVZip(t))), nil
+		}
+		return io.NopCloser(bytes.NewReader(zipBytes)), nil
+	}
+	dir := t.TempDir()
+	idx, err := SyncOSV(context.Background(), dir, []string{"Alpine"}, get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if idx.Count != 1 {
+		t.Fatalf("expected 1 advisory, got %d", idx.Count)
+	}
+	// Severity should be derived from the CVSS vector.
+	hits := idx.Match("Alpine:v3.10", "apk-tools", "2.10.6-r0")
+	if len(hits) != 1 || hits[0].Severity != "critical" || hits[0].ID != "CVE-2021-36159" {
+		t.Fatalf("match after sync: %+v", hits)
+	}
+	// Reload from disk and re-match.
+	loaded, err := LoadOSV(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := loaded.Match("Alpine:v3.10", "apk-tools", "2.10.6-r0"); len(got) != 1 {
+		t.Fatalf("reloaded index lost data: %+v", got)
+	}
+}
+
+func TestEcosystemFromOSRelease(t *testing.T) {
+	cases := map[string]string{
+		"ID=alpine\nVERSION_ID=3.10.9\n":       "Alpine:v3.10",
+		"ID=debian\nVERSION_ID=\"13\"\n":       "Debian:13",
+		"ID=debian\nVERSION_CODENAME=trixie\n": "Debian:13",
+		"ID=ubuntu\nVERSION_ID=\"22.04\"\n":    "Ubuntu:22.04",
+		"ID=fedora\nVERSION_ID=40\n":           "",
+	}
+	for in, want := range cases {
+		if got := ecosystemFromOSRelease([]byte(in)); got != want {
+			t.Errorf("os-release %q -> %q, want %q", in, got, want)
+		}
+	}
+}

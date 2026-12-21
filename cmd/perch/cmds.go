@@ -944,11 +944,13 @@ func runDeps(args []string) error {
 	noImages := fs.Bool("no-images", false, "skip container image runtimes (packages only)")
 	noCrictl := fs.Bool("no-crictl", false, "skip the crictl (CRI/Kubernetes) image source")
 	noContainerd := fs.Bool("no-containerd", false, "skip the containerd (ctr) image source")
-	vuln := fs.Bool("vuln", false, "scan images for known vulnerabilities via trivy (must be installed)")
+	vuln := fs.Bool("vuln", false, "scan images for known vulnerabilities")
 	vulnHost := fs.Bool("vuln-host", false, "with -vuln, also scan the host package database")
+	native := fs.Bool("native", false, "with -vuln, use the embedded OSV scanner (no trivy; run 'perch vulndb sync' first)")
+	vulndbDir := fs.String("vulndb", filepath.Join(defaultStateDir, "vulndb"), "OSV index directory for -native")
 	trivyPath := fs.String("trivy-path", "", "path to the trivy binary (default: 'trivy' on PATH)")
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: perch deps [-json] [-no-images] [-no-crictl] [-no-containerd] [-vuln [-vuln-host]]")
+		fmt.Fprintln(os.Stderr, "usage: perch deps [-json] [-no-images] [-no-crictl] [-no-containerd] [-vuln [-vuln-host] [-native]]")
 		fmt.Fprintln(os.Stderr, "inventory installed system packages (dpkg/rpm/apk/pacman) and container images (docker/podman/containerd/cri)")
 		fs.PrintDefaults()
 	}
@@ -973,7 +975,14 @@ func runDeps(args []string) error {
 	}
 
 	if *vuln {
-		rep := deps.Scan(ctx, inv, deps.ScanOptions{TrivyPath: *trivyPath, ScanHost: *vulnHost})
+		so := deps.ScanOptions{ScanHost: *vulnHost}
+		if *native {
+			so.Native = true
+			so.CacheDir = *vulndbDir
+		} else {
+			so.TrivyPath = *trivyPath
+		}
+		rep := deps.Scan(ctx, inv, so)
 		inv.Vulns = &rep
 	}
 
@@ -1076,6 +1085,51 @@ func printVulns(rep *deps.VulnReport) {
 			shown++
 		}
 		vtw.Flush()
+	}
+}
+
+// runVulnDB manages the embedded scanner's offline OSV vulnerability index.
+func runVulnDB(args []string) error {
+	fs := flag.NewFlagSet("vulndb", flag.ExitOnError)
+	dir := fs.String("dir", filepath.Join(defaultStateDir, "vulndb"), "OSV index cache directory")
+	ecos := fs.String("ecosystems", strings.Join(deps.DefaultOSVEcosystems, ","), "comma-separated OSV ecosystems to sync (e.g. Debian,Ubuntu,Alpine)")
+	fs.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: perch vulndb sync|info [-dir DIR] [-ecosystems LIST]")
+		fmt.Fprintln(os.Stderr, "manage the offline OSV database used by 'deps -vuln -native' and '-vuln-scan -vuln-native'")
+		fs.PrintDefaults()
+	}
+	fs.Parse(args)
+
+	switch fs.Arg(0) {
+	case "sync":
+		var ecoList []string
+		for _, e := range strings.Split(*ecos, ",") {
+			if e = strings.TrimSpace(e); e != "" {
+				ecoList = append(ecoList, e)
+			}
+		}
+		fmt.Printf("syncing OSV ecosystems [%s] into %s (this downloads tens of MB)…\n", strings.Join(ecoList, ", "), *dir)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+		defer cancel()
+		idx, err := deps.SyncOSV(ctx, *dir, ecoList, nil)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("done: %d advisories across %s, synced %s\n",
+			idx.Count, strings.Join(idx.Ecosystems, ","), idx.SyncedAt.Format("2006-01-02 15:04:05"))
+		return nil
+	case "info", "":
+		idx, err := deps.LoadOSV(*dir)
+		if err != nil {
+			fmt.Printf("no OSV index at %s — run: perch vulndb sync\n", *dir)
+			return nil
+		}
+		fmt.Printf("OSV index at %s\n  advisories: %d\n  ecosystems: %s\n  synced:     %s\n",
+			*dir, idx.Count, strings.Join(idx.Ecosystems, ","), idx.SyncedAt.Format("2006-01-02 15:04:05"))
+		return nil
+	default:
+		fs.Usage()
+		return fmt.Errorf("unknown vulndb subcommand %q", fs.Arg(0))
 	}
 }
 

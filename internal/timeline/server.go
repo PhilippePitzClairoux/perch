@@ -41,7 +41,7 @@ type Options struct {
 	DepsPath       string           // dependency-inventory cache path; persisted across restarts when set
 
 	// VulnScan enables periodic container-image / package vulnerability scanning
-	// (via trivy) in the background, persisted alongside the inventory.
+	// in the background, persisted alongside the inventory.
 	VulnScan bool
 	// VulnScanHost additionally scans the host's own package database.
 	VulnScanHost bool
@@ -49,6 +49,14 @@ type Options struct {
 	VulnInterval time.Duration
 	// TrivyPath overrides the trivy binary location (default: "trivy" on PATH).
 	TrivyPath string
+	// VulnNative selects the embedded OSV scanner (no trivy): perch extracts
+	// each local image's packages over the container socket and matches them
+	// against an offline OSV index it keeps in <DepsPath dir>/vulndb, syncing it
+	// on first use and when it goes stale.
+	VulnNative bool
+	// VulnEcosystems overrides the OSV ecosystems synced in native mode
+	// (default Debian, Ubuntu, Alpine).
+	VulnEcosystems []string
 
 	// OnExclusionsChanged, if set, is called after any successful write to the
 	// exclusions file (add, delete, or consolidate) so the running monitor can
@@ -266,16 +274,44 @@ func (s *Server) vulnLoop(ctx context.Context) {
 	}
 }
 
+// vulnCacheDir is where the embedded scanner keeps its OSV index.
+func (s *Server) vulnCacheDir() string {
+	base := "."
+	if s.opt.DepsPath != "" {
+		base = filepath.Dir(s.opt.DepsPath)
+	}
+	return filepath.Join(base, "vulndb")
+}
+
+// ensureOSVIndex syncs the OSV database when it is missing or older than a
+// week. Best-effort: a failed sync leaves whatever index exists, and the scan
+// then reports itself unavailable rather than crashing.
+func (s *Server) ensureOSVIndex(ctx context.Context, cacheDir string) {
+	if idx, err := deps.LoadOSV(cacheDir); err == nil && time.Since(idx.SyncedAt) < 7*24*time.Hour {
+		return
+	}
+	slog.Info("timeline: syncing OSV vulnerability database", "dir", cacheDir)
+	if _, err := deps.SyncOSV(ctx, cacheDir, s.opt.VulnEcosystems, nil); err != nil {
+		slog.Warn("timeline: OSV sync failed", "err", err)
+	}
+}
+
 // refreshVulns re-inventories the host, runs a vulnerability scan, and persists
 // both together. Safe to call concurrently with request handlers.
 func (s *Server) refreshVulns(ctx context.Context) {
-	cctx, cancel := context.WithTimeout(ctx, 20*time.Minute)
+	cctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
 	inv := deps.Collect(cctx, deps.Options{})
-	rep := deps.Scan(cctx, inv, deps.ScanOptions{
-		TrivyPath: s.opt.TrivyPath,
-		ScanHost:  s.opt.VulnScanHost,
-	})
+	so := deps.ScanOptions{ScanHost: s.opt.VulnScanHost}
+	if s.opt.VulnNative {
+		cacheDir := s.vulnCacheDir()
+		s.ensureOSVIndex(cctx, cacheDir)
+		so.Native = true
+		so.CacheDir = cacheDir
+	} else {
+		so.TrivyPath = s.opt.TrivyPath
+	}
+	rep := deps.Scan(cctx, inv, so)
 	inv.Vulns = &rep
 
 	s.depsMu.Lock()

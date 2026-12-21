@@ -1,7 +1,9 @@
 package deps
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"strings"
 	"testing"
 )
@@ -80,6 +82,57 @@ func TestScanHostIncluded(t *testing.T) {
 	}
 	if rep.Summary["high"] != 1 {
 		t.Errorf("host high count: %+v", rep.Summary)
+	}
+}
+
+func TestScanNativeNoDB(t *testing.T) {
+	rep := Scan(context.Background(), Inventory{}, ScanOptions{Native: true, CacheDir: t.TempDir()})
+	if rep.Available {
+		t.Fatal("expected unavailable with no OSV index")
+	}
+	if rep.Scanner != "osv" || !strings.Contains(rep.Err, "vulndb sync") {
+		t.Errorf("expected guidance to sync, got scanner=%q err=%q", rep.Scanner, rep.Err)
+	}
+}
+
+func TestScanNativeLoadsIndex(t *testing.T) {
+	// Build a tiny index on disk via the fixture sync, then scan an empty
+	// inventory: the scanner should be available with zero targets.
+	dir := t.TempDir()
+	doc := `{"id":"CVE-2024-9","affected":[{"package":{"ecosystem":"Alpine:v3.10","name":"x"},
+	  "ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"1.0"}]}]}]}`
+	get := func(ctx context.Context, url string) (io.ReadCloser, error) {
+		if strings.Contains(url, "/Alpine/") {
+			return io.NopCloser(bytes.NewReader(makeOSVZip(t, doc))), nil
+		}
+		return io.NopCloser(bytes.NewReader(makeOSVZip(t))), nil
+	}
+	if _, err := SyncOSV(context.Background(), dir, []string{"Alpine"}, get); err != nil {
+		t.Fatal(err)
+	}
+	rep := Scan(context.Background(), Inventory{}, ScanOptions{Native: true, CacheDir: dir})
+	if !rep.Available || rep.Scanner != "osv" {
+		t.Fatalf("expected available osv scanner, got %+v", rep)
+	}
+	if len(rep.Targets) != 0 {
+		t.Errorf("empty inventory should yield no targets, got %d", len(rep.Targets))
+	}
+	if !strings.Contains(rep.Version, "advisories") {
+		t.Errorf("version line missing advisory count: %q", rep.Version)
+	}
+}
+
+func TestMatchIntoSourceName(t *testing.T) {
+	// A binary package whose source name differs is matched by the source name
+	// (how OSV keys distro advisories), and the finding is labelled by the
+	// binary name actually installed.
+	idx := &OSVIndex{Entries: map[string][]OSVEntry{
+		osvKey("Debian:13", "openssl"): {{ID: "CVE-2024-X", Severity: "high", Introduced: "0", Fixed: "3.0.2"}},
+	}}
+	tr := TargetReport{Target: "img", Kind: "image", Summary: map[string]int{}}
+	matchInto(&tr, idx, "Debian:13", []Package{{Name: "libssl3", Source: "openssl", Version: "3.0.1", Manager: "dpkg"}})
+	if len(tr.Vulns) != 1 || tr.Vulns[0].ID != "CVE-2024-X" || tr.Vulns[0].Pkg != "libssl3" {
+		t.Fatalf("source-name match failed: %+v", tr.Vulns)
 	}
 }
 

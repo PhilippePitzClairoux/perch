@@ -1,0 +1,352 @@
+package deps
+
+import (
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+// This file implements the embedded, offline vulnerability database: it
+// downloads OSV's per-ecosystem exports once, folds them into a compact local
+// index, and matches installed packages against it with no external scanner.
+
+// osvBucket is the public OSV export bucket. Each ecosystem has an all.zip of
+// one JSON document per advisory.
+const osvBucket = "https://osv-vulnerabilities.storage.googleapis.com"
+
+// DefaultOSVEcosystems are the distro bases perch syncs by default. Each covers
+// every release within it (e.g. "Debian" includes Debian:10…13).
+var DefaultOSVEcosystems = []string{"Debian", "Ubuntu", "Alpine"}
+
+// OSVEntry is one advisory's effect on one package (within one ecosystem).
+type OSVEntry struct {
+	ID         string `json:"id"`
+	Severity   string `json:"severity"`
+	Introduced string `json:"introduced,omitempty"`
+	Fixed      string `json:"fixed,omitempty"`
+	Title      string `json:"title,omitempty"`
+}
+
+// OSVIndex is the loaded, queryable database.
+type OSVIndex struct {
+	SyncedAt   time.Time             `json:"synced_at"`
+	Ecosystems []string              `json:"ecosystems"`
+	Count      int                   `json:"count"`
+	Entries    map[string][]OSVEntry `json:"entries"` // key: ecosystem + 0x00 + lower(pkg)
+}
+
+func osvKey(ecosystem, pkg string) string {
+	return ecosystem + "\x00" + strings.ToLower(pkg)
+}
+
+// indexFileName is where the folded index is cached.
+const indexFileName = "osv-index.json.gz"
+
+// osvDoc is the subset of the OSV schema we parse from each advisory file.
+type osvDoc struct {
+	ID       string   `json:"id"`
+	Summary  string   `json:"summary"`
+	Details  string   `json:"details"`
+	Aliases  []string `json:"aliases"`
+	Upstream []string `json:"upstream"`
+	Severity []struct {
+		Type  string `json:"type"`
+		Score string `json:"score"`
+	} `json:"severity"`
+	Affected []struct {
+		Package struct {
+			Ecosystem string `json:"ecosystem"`
+			Name      string `json:"name"`
+		} `json:"package"`
+		Ranges []struct {
+			Type   string `json:"type"`
+			Events []struct {
+				Introduced   string `json:"introduced"`
+				Fixed        string `json:"fixed"`
+				LastAffected string `json:"last_affected"`
+			} `json:"events"`
+		} `json:"ranges"`
+		DatabaseSpecific struct {
+			Severity string `json:"severity"`
+		} `json:"database_specific"`
+	} `json:"affected"`
+	DatabaseSpecific struct {
+		Severity string `json:"severity"`
+	} `json:"database_specific"`
+}
+
+// HTTPGetter fetches a URL; injectable so tests avoid the network.
+type HTTPGetter func(ctx context.Context, url string) (io.ReadCloser, error)
+
+func httpGet(ctx context.Context, url string) (io.ReadCloser, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "perch-vulndb")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return nil, fmt.Errorf("GET %s: %s", url, resp.Status)
+	}
+	return resp.Body, nil
+}
+
+// SyncOSV downloads the given ecosystem exports and writes a folded index to
+// cacheDir. get may be nil (uses the real HTTP client). It returns the index it
+// wrote. Each all.zip is read fully into memory (tens of MB) and discarded.
+func SyncOSV(ctx context.Context, cacheDir string, ecosystems []string, get HTTPGetter) (*OSVIndex, error) {
+	if cacheDir == "" {
+		return nil, fmt.Errorf("no cache directory configured")
+	}
+	if len(ecosystems) == 0 {
+		ecosystems = DefaultOSVEcosystems
+	}
+	if get == nil {
+		get = httpGet
+	}
+	idx := &OSVIndex{SyncedAt: time.Now(), Ecosystems: ecosystems, Entries: map[string][]OSVEntry{}}
+	for _, base := range ecosystems {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		url := fmt.Sprintf("%s/%s/all.zip", osvBucket, base)
+		rc, err := get(ctx, url)
+		if err != nil {
+			return nil, fmt.Errorf("syncing %s: %w", base, err)
+		}
+		data, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			return nil, fmt.Errorf("reading %s: %w", base, err)
+		}
+		if err := foldZip(data, idx); err != nil {
+			return nil, fmt.Errorf("indexing %s: %w", base, err)
+		}
+	}
+	for k := range idx.Entries {
+		idx.Count += len(idx.Entries[k])
+	}
+	if err := writeIndex(cacheDir, idx); err != nil {
+		return nil, err
+	}
+	return idx, nil
+}
+
+// foldZip reads every advisory JSON in an OSV all.zip into the index.
+func foldZip(data []byte, idx *OSVIndex) error {
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return err
+	}
+	for _, f := range zr.File {
+		if !strings.HasSuffix(f.Name, ".json") {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return err
+		}
+		var doc osvDoc
+		dec := json.NewDecoder(rc)
+		derr := dec.Decode(&doc)
+		rc.Close()
+		if derr != nil {
+			continue // skip a malformed record rather than fail the whole sync
+		}
+		foldDoc(&doc, idx)
+	}
+	return nil
+}
+
+func foldDoc(doc *osvDoc, idx *OSVIndex) {
+	id := preferCVE(doc.ID, doc.Aliases, doc.Upstream)
+	sev := docSeverity(doc)
+	title := doc.Summary
+	if title == "" {
+		title = firstSentence(doc.Details)
+	}
+	for _, aff := range doc.Affected {
+		eco := aff.Package.Ecosystem
+		name := aff.Package.Name
+		if eco == "" || name == "" {
+			continue
+		}
+		var intro, fixed string
+		for _, r := range aff.Ranges {
+			if r.Type != "ECOSYSTEM" && r.Type != "" {
+				continue
+			}
+			for _, ev := range r.Events {
+				if ev.Introduced != "" {
+					intro = ev.Introduced
+				}
+				if ev.Fixed != "" {
+					fixed = ev.Fixed
+				}
+			}
+		}
+		if intro == "" && fixed == "" {
+			// No usable range (e.g. git-only ranges); skip — we cannot decide.
+			continue
+		}
+		esev := sev
+		if aff.DatabaseSpecific.Severity != "" {
+			esev = normalizeSeverity(aff.DatabaseSpecific.Severity)
+		}
+		key := osvKey(eco, name)
+		idx.Entries[key] = append(idx.Entries[key], OSVEntry{
+			ID: id, Severity: esev, Introduced: intro, Fixed: fixed, Title: title,
+		})
+	}
+}
+
+// docSeverity derives a qualitative severity: an explicit qualitative field
+// first, else the highest CVSS v3 vector, else "unknown".
+func docSeverity(doc *osvDoc) string {
+	if doc.DatabaseSpecific.Severity != "" {
+		return normalizeSeverity(doc.DatabaseSpecific.Severity)
+	}
+	best := ""
+	bestScore := -1.0
+	for _, s := range doc.Severity {
+		if sc, sev, ok := cvssQualitative(s.Score); ok && sc > bestScore {
+			bestScore, best = sc, sev
+		}
+	}
+	if best == "" {
+		return "unknown"
+	}
+	return best
+}
+
+// Match returns the advisories affecting (ecosystem, name, version).
+func (idx *OSVIndex) Match(ecosystem, name, version string) []Vuln {
+	if idx == nil || version == "" {
+		return nil
+	}
+	entries := idx.Entries[osvKey(ecosystem, name)]
+	var out []Vuln
+	for _, e := range entries {
+		if e.Introduced != "" && e.Introduced != "0" {
+			if verCompare(ecosystem, version, e.Introduced) < 0 {
+				continue
+			}
+		}
+		if e.Fixed != "" {
+			if verCompare(ecosystem, version, e.Fixed) >= 0 {
+				continue // already at or past the fix
+			}
+		}
+		out = append(out, Vuln{
+			ID: e.ID, Severity: e.Severity, Pkg: name,
+			Installed: version, Fixed: e.Fixed, Title: e.Title,
+			URL: osvURL(e.ID),
+		})
+	}
+	return out
+}
+
+// LoadOSV loads a folded index previously written by SyncOSV.
+func LoadOSV(cacheDir string) (*OSVIndex, error) {
+	f, err := os.Open(filepath.Join(cacheDir, indexFileName))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return nil, err
+	}
+	defer gz.Close()
+	var idx OSVIndex
+	if err := json.NewDecoder(gz).Decode(&idx); err != nil {
+		return nil, err
+	}
+	return &idx, nil
+}
+
+func writeIndex(cacheDir string, idx *OSVIndex) error {
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(cacheDir, ".osv-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	gz := gzip.NewWriter(tmp)
+	enc := json.NewEncoder(gz)
+	if err := enc.Encode(idx); err != nil {
+		gz.Close()
+		tmp.Close()
+		return err
+	}
+	if err := gz.Close(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, filepath.Join(cacheDir, indexFileName))
+}
+
+// ---- small helpers ----
+
+func preferCVE(id string, aliasLists ...[]string) string {
+	if strings.HasPrefix(id, "CVE-") {
+		return id
+	}
+	for _, list := range aliasLists {
+		for _, a := range list {
+			if strings.HasPrefix(a, "CVE-") {
+				return a
+			}
+		}
+	}
+	return id
+}
+
+func osvURL(id string) string {
+	if strings.HasPrefix(id, "CVE-") {
+		return "https://osv.dev/vulnerability/" + id
+	}
+	return "https://osv.dev/vulnerability/" + id
+}
+
+func firstSentence(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '.'); i > 0 && i < 160 {
+		return s[:i+1]
+	}
+	if len(s) > 160 {
+		return s[:160] + "…"
+	}
+	return s
+}
+
+// sortedEcosystems returns the ecosystem bases, for stable display/logs.
+func sortedEcosystems(ecos []string) []string {
+	cp := append([]string(nil), ecos...)
+	sort.Strings(cp)
+	return cp
+}

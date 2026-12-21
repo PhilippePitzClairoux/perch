@@ -94,10 +94,11 @@ func runMonitor(args []string) error {
 		tlMax      = fs.Int("timeline-max", 50000, "events kept in memory for the GUI (all are still written to disk)")
 		tlMaxSize  = fs.Int64("timeline-max-size", 512<<20, "rotate the timeline file past this many bytes (one .1 kept)")
 
-		vulnScan     = fs.Bool("vuln-scan", false, "periodically scan container images (and -vuln-scan-host packages) for known vulnerabilities via trivy; results persist and appear in the GUI")
+		vulnScan     = fs.Bool("vuln-scan", false, "periodically scan container images (and -vuln-scan-host packages) for known vulnerabilities; results persist and appear in the GUI")
 		vulnScanHost = fs.Bool("vuln-scan-host", false, "also vulnerability-scan the host's own package database (with -vuln-scan)")
+		vulnNative   = fs.Bool("vuln-native", false, "use the embedded OSV scanner (no trivy): extract image packages over the container socket and match an offline OSV index kept in <state-dir>/vulndb, synced automatically")
 		vulnInterval = fs.Duration("vuln-interval", 6*time.Hour, "how often the background vulnerability scan runs")
-		trivyPath    = fs.String("trivy-path", "", "path to the trivy binary (default: 'trivy' on PATH)")
+		trivyPath    = fs.String("trivy-path", "", "path to the trivy binary (default: 'trivy' on PATH; ignored with -vuln-native)")
 
 		resolveHosts = fs.Bool("resolve-hosts", true, "resolve contacted remote IPs to hostnames via reverse DNS for the Hosts/Trends views (best-effort)")
 	)
@@ -495,6 +496,7 @@ func runMonitor(args []string) error {
 				OnExclusionsChanged: loadExclusions,
 				VulnScan:            *vulnScan,
 				VulnScanHost:        *vulnScanHost,
+				VulnNative:          *vulnNative,
 				VulnInterval:        *vulnInterval,
 				TrivyPath:           *trivyPath,
 			})

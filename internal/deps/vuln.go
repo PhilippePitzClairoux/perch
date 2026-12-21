@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
 	"os/exec"
 	"sort"
 	"strconv"
@@ -67,6 +69,16 @@ type ScanOptions struct {
 	ScanHost bool
 	// PerTarget bounds a single target scan; 0 uses a default.
 	PerTarget time.Duration
+
+	// Native selects the embedded OSV scanner instead of trivy: perch extracts
+	// each local image's packages over the container socket and matches them
+	// against the offline OSV index in CacheDir. No external binary is needed.
+	Native bool
+	// CacheDir is where the embedded scanner's OSV index lives (native mode).
+	CacheDir string
+	// Sockets overrides the container sockets probed for image extraction
+	// (native mode). Nil probes the default docker/podman sockets.
+	Sockets []string
 }
 
 // trivyMax is the default cap on images scanned in one pass, so a host with a
@@ -78,6 +90,9 @@ const trivyMax = 40
 // reported via Available/Err, matching the rest of this package. ctx bounds the
 // whole scan; each target also gets its own smaller budget.
 func Scan(ctx context.Context, inv Inventory, opt ScanOptions) VulnReport {
+	if opt.Native {
+		return scanNative(ctx, inv, opt)
+	}
 	rep := VulnReport{Scanner: "trivy", ScannedAt: time.Now(), Summary: map[string]int{}}
 
 	run := opt.Runner
@@ -289,4 +304,141 @@ func appendErr(existing, add string) string {
 		return add
 	}
 	return existing + "; " + add
+}
+
+// ---- embedded (OSV, no-trivy) scanner ----
+
+// scanNative matches installed packages against the offline OSV index. It
+// extracts each local image's packages over the container socket in pure Go.
+func scanNative(ctx context.Context, inv Inventory, opt ScanOptions) VulnReport {
+	rep := VulnReport{Scanner: "osv", ScannedAt: time.Now(), Summary: map[string]int{}}
+	idx, err := LoadOSV(opt.CacheDir)
+	if err != nil {
+		rep.Err = "no local vulnerability database — run 'perch vulndb sync' (or start with -vuln-scan, which syncs)"
+		return rep
+	}
+	rep.Available = true
+	rep.Version = fmt.Sprintf("osv: %d advisories across %s, synced %s",
+		idx.Count, strings.Join(sortedEcosystems(idx.Ecosystems), ","), idx.SyncedAt.Format("2006-01-02"))
+
+	maxImages := opt.MaxImages
+	if maxImages <= 0 {
+		maxImages = trivyMax
+	}
+	sockets := opt.Sockets
+	if sockets == nil {
+		sockets = existingSockets(append(dockerSocketCandidates(Options{}), podmanSocketCandidates(Options{})...))
+	}
+
+	// Host packages.
+	if opt.ScanHost {
+		eco := hostEcosystem()
+		tr := TargetReport{Target: "host packages", Kind: "host", Summary: map[string]int{}}
+		if eco == "" {
+			tr.Err = "could not determine host distro from /etc/os-release"
+		} else {
+			matchInto(&tr, idx, eco, inv.Packages)
+		}
+		rep.Targets = append(rep.Targets, tr)
+	}
+
+	// Container images (docker/podman only — the socket extraction path).
+	seen := map[string]bool{}
+	scanned := 0
+	for _, im := range inv.Images {
+		if im.Runtime != "docker" && im.Runtime != "podman" {
+			continue
+		}
+		ref := imageRef(im)
+		if ref == "" || seen[ref] {
+			continue
+		}
+		seen[ref] = true
+		if scanned >= maxImages {
+			rep.Err = appendErr(rep.Err, "image scan capped at "+strconv.Itoa(maxImages))
+			break
+		}
+		scanned++
+		tr := TargetReport{Target: ref, Kind: "image", Summary: map[string]int{}}
+		ic, err := extractImage(ctx, sockets, ref)
+		if errors.Is(err, errNoPackages) {
+			// Readable image, but nothing to match (distroless/scratch): a clean
+			// result, not a failure.
+			rep.Targets = append(rep.Targets, tr)
+			continue
+		}
+		if err != nil {
+			tr.Err = trimErr(err)
+			rep.Targets = append(rep.Targets, tr)
+			continue
+		}
+		if ic.Ecosystem == "" {
+			tr.Err = "unrecognized distro (no OSV ecosystem); packages not matched"
+			rep.Targets = append(rep.Targets, tr)
+			continue
+		}
+		matchInto(&tr, idx, ic.Ecosystem, ic.Packages)
+		rep.Targets = append(rep.Targets, tr)
+	}
+
+	for _, t := range rep.Targets {
+		for sev, n := range t.Summary {
+			rep.Summary[sev] += n
+		}
+	}
+	return rep
+}
+
+// matchInto matches a package set against the index and fills a TargetReport,
+// deduping findings by advisory id and sorting most-severe first.
+func matchInto(tr *TargetReport, idx *OSVIndex, ecosystem string, pkgs []Package) {
+	byID := map[string]Vuln{}
+	for _, p := range pkgs {
+		if p.Version == "" {
+			continue
+		}
+		// OSV keys distro advisories by source/origin name; try it first, then
+		// the binary name.
+		names := []string{}
+		if p.Source != "" {
+			names = append(names, p.Source)
+		}
+		names = append(names, p.Name)
+		for _, n := range names {
+			for _, v := range idx.Match(ecosystem, n, p.Version) {
+				v.Target = tr.Target
+				// A finding keyed by the binary name we actually installed.
+				v.Pkg = p.Name
+				if _, dup := byID[v.ID]; !dup {
+					byID[v.ID] = v
+				}
+			}
+		}
+	}
+	for _, v := range byID {
+		tr.Vulns = append(tr.Vulns, v)
+		tr.Summary[v.Severity]++
+	}
+	sort.SliceStable(tr.Vulns, func(i, j int) bool {
+		a, b := tr.Vulns[i], tr.Vulns[j]
+		if severityOrder[a.Severity] != severityOrder[b.Severity] {
+			return severityOrder[a.Severity] < severityOrder[b.Severity]
+		}
+		if a.Pkg != b.Pkg {
+			return a.Pkg < b.Pkg
+		}
+		return a.ID < b.ID
+	})
+}
+
+// hostEcosystem derives the OSV ecosystem for the running host.
+func hostEcosystem() string {
+	for _, p := range []string{"/etc/os-release", "/usr/lib/os-release"} {
+		if b, err := os.ReadFile(p); err == nil {
+			if eco := ecosystemFromOSRelease(b); eco != "" {
+				return eco
+			}
+		}
+	}
+	return ""
 }
