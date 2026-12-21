@@ -307,7 +307,7 @@ func runBlock(args []string) error {
 	hashOf := fs.Bool("hash", false, "with -path: block the file's SHA-256 too (survives copies/renames)")
 	reason := fs.String("reason", "manual", "reason")
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: perch block [flags] list | add (-path P | -sha256 H) | remove PATH|SHA256")
+		fmt.Fprintln(os.Stderr, "usage: perch block [flags] list | add (-path P | -sha256 H) | remove PATH|SHA256 | export FILE | import FILE")
 		fs.PrintDefaults()
 	}
 	sub, pos := parseSub(fs, args, "list")
@@ -358,11 +358,98 @@ func runBlock(args []string) error {
 			return err
 		}
 		fmt.Printf("removed %d entr(ies)\n", n)
+	case "export":
+		if len(pos) != 1 {
+			fs.Usage()
+			return errors.New("export needs a destination file")
+		}
+		entries := bl.Entries()
+		b, err := json.MarshalIndent(entries, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(pos[0], append(b, '\n'), 0o600); err != nil {
+			return err
+		}
+		fmt.Printf("exported %d entr(ies) to %s\n", len(entries), pos[0])
+	case "import":
+		if len(pos) != 1 {
+			fs.Usage()
+			return errors.New("import needs a source file")
+		}
+		entries, err := parseBlockImport(pos[0])
+		if err != nil {
+			return err
+		}
+		added := 0
+		for _, e := range entries {
+			if e.Reason == "" {
+				e.Reason = "imported"
+			}
+			if err := bl.Add(e); err != nil {
+				return fmt.Errorf("import %s: %w", nonEmpty(e.SHA256, e.Path), err)
+			}
+			added++
+		}
+		fmt.Printf("imported %d entr(ies); a running monitor applies the change within 10s\n", added)
 	default:
 		fs.Usage()
 		return fmt.Errorf("unknown block command %q", sub)
 	}
 	return nil
+}
+
+// parseBlockImport reads a blocklist import file. It accepts either the JSON
+// array written by "block export", or a plain list with one value per line: a
+// 64-hex SHA-256, or an absolute path (blank lines and '#' comments ignored).
+func parseBlockImport(path string) ([]response.BlockEntry, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	trimmed := strings.TrimSpace(string(b))
+	if strings.HasPrefix(trimmed, "[") {
+		var entries []response.BlockEntry
+		if err := json.Unmarshal(b, &entries); err != nil {
+			return nil, fmt.Errorf("parse %s: %w", path, err)
+		}
+		return entries, nil
+	}
+	var entries []response.BlockEntry
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if isSHA256(line) {
+			entries = append(entries, response.BlockEntry{SHA256: strings.ToLower(line)})
+		} else if filepath.IsAbs(line) {
+			entries = append(entries, response.BlockEntry{Path: line})
+		} else {
+			return nil, fmt.Errorf("parse %s: %q is neither a SHA-256 nor an absolute path", path, line)
+		}
+	}
+	return entries, nil
+}
+
+// isSHA256 reports whether s is 64 hex characters.
+func isSHA256(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func nonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }
 
 // ------------------------------------------------------------- exclusions

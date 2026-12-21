@@ -41,6 +41,10 @@ const argNone = 0xff
 // disk but just means the map is full.
 const maxSensitivePaths = 4096
 
+// MaxSensitivePaths is the capacity of the kernel sensitive-paths map, exported
+// for preflight reporting (see "perch doctor").
+func MaxSensitivePaths() int { return maxSensitivePaths }
+
 // fileOps tells the kernel where path-taking syscalls keep their paths.
 // Each listed syscall is checked against the sensitive prefixes.
 var fileOps = map[string]perchFileOp{

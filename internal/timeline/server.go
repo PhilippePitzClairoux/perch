@@ -3,8 +3,10 @@ package timeline
 import (
 	"context"
 	"embed"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -12,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,6 +25,7 @@ import (
 	"github.com/perch/perch/internal/netmon"
 	"github.com/perch/perch/internal/suggest"
 	"github.com/perch/perch/internal/sysmon"
+	"github.com/perch/perch/internal/version"
 )
 
 //go:embed web/*
@@ -60,6 +64,8 @@ type Server struct {
 	depsMu    sync.Mutex
 	depsCache deps.Inventory
 	depsAt    time.Time
+
+	startedAt time.Time
 }
 
 // depsTTL bounds how often /api/deps re-inventories the host.
@@ -72,7 +78,7 @@ func NewServer(store *Store, addr string, opt Options) *Server {
 		opt.SuggestMin = 10
 	}
 	mux := http.NewServeMux()
-	s := &Server{store: store, addr: addr, opt: opt, srv: &http.Server{
+	s := &Server{store: store, addr: addr, opt: opt, startedAt: time.Now(), srv: &http.Server{
 		Handler:           secure(mux),
 		ReadHeaderTimeout: 10 * time.Second,
 	}}
@@ -94,6 +100,9 @@ func NewServer(store *Store, addr string, opt Options) *Server {
 	mux.HandleFunc("/api/deps", s.handleDeps)
 	mux.HandleFunc("/api/hosts", s.handleHosts)
 	mux.HandleFunc("/api/series", s.handleSeries)
+	mux.HandleFunc("/api/export", s.handleExport)
+	mux.HandleFunc("/metrics", s.handleMetrics)
+	mux.HandleFunc("/healthz", s.handleHealth)
 	sub, _ := fs.Sub(webFS, "web")
 	mux.Handle("/", http.FileServer(http.FS(sub)))
 	return s
@@ -160,8 +169,9 @@ func (s *Server) Start(ctx context.Context) (string, error) {
 	return ln.Addr().String(), nil
 }
 
-func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
+// filterFromQuery builds a timeline Filter from URL query parameters, shared by
+// the events and export endpoints.
+func filterFromQuery(q url.Values, defLimit int) Filter {
 	f := Filter{
 		Kinds:       splitCSV(q.Get("kind")),
 		Types:       splitCSV(q.Get("type")),
@@ -183,13 +193,110 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 			f.Until = t
 		}
 	}
-	f.Limit = atoiDefault(q.Get("limit"), 200)
+	f.Limit = atoiDefault(q.Get("limit"), defLimit)
 	f.Offset = atoiDefault(q.Get("offset"), 0)
-	writeJSON(w, s.store.Query(f))
+	return f
+}
+
+func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, s.store.Query(filterFromQuery(r.URL.Query(), 200)))
 }
 
 func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, s.store.Stats())
+}
+
+// handleExport streams the records matching the current filter as CSV
+// (default) or NDJSON (format=ndjson), as a file download. Up to 100000 rows.
+func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	f := filterFromQuery(q, 100000)
+	if f.Limit <= 0 || f.Limit > 100000 {
+		f.Limit = 100000
+	}
+	res := s.store.Query(f)
+	stamp := time.Now().Format("20060102-150405")
+	if q.Get("format") == "ndjson" {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=perch-timeline-%s.ndjson", stamp))
+		enc := json.NewEncoder(w)
+		for i := range res.Records {
+			if enc.Encode(res.Records[i]) != nil {
+				return
+			}
+		}
+		return
+	}
+	w.Header().Set("Content-Type", "text/csv")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=perch-timeline-%s.csv", stamp))
+	cw := csv.NewWriter(w)
+	defer cw.Flush()
+	cw.Write([]string{"seq", "time", "kind", "type", "severity", "pid", "ppid", "uid", "comm", "mitre", "excluded", "summary"})
+	for i := range res.Records {
+		rec := &res.Records[i]
+		excl := ""
+		if rec.Excluded {
+			excl = "true"
+		}
+		if cw.Write([]string{
+			strconv.FormatUint(rec.Seq, 10),
+			rec.Time.UTC().Format(time.RFC3339),
+			rec.Kind, rec.Type, rec.Severity,
+			u32(rec.PID), u32(rec.PPID), strconv.FormatUint(uint64(rec.UID), 10),
+			rec.Comm, strings.Join(rec.MITRE, " "), excl, rec.Summary,
+		}) != nil {
+			return
+		}
+	}
+}
+
+// handleMetrics exposes a minimal Prometheus text exposition of the timeline
+// counters (loopback-only, like the rest of this server).
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	st := s.store.Stats()
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+	fmt.Fprintf(w, "# HELP perch_records_total Records currently held in the timeline ring.\n")
+	fmt.Fprintf(w, "# TYPE perch_records_total gauge\nperch_records_total %d\n", st.Total)
+	fmt.Fprintf(w, "# HELP perch_ring_capacity Capacity of the timeline ring buffer.\n")
+	fmt.Fprintf(w, "# TYPE perch_ring_capacity gauge\nperch_ring_capacity %d\n", st.Capacity)
+	fmt.Fprintf(w, "# HELP perch_records_by_kind Records held, by kind.\n# TYPE perch_records_by_kind gauge\n")
+	for _, k := range sortedKeys(st.Kinds) {
+		fmt.Fprintf(w, "perch_records_by_kind{kind=%q} %d\n", k, st.Kinds[k])
+	}
+	fmt.Fprintf(w, "# HELP perch_alerts_by_severity Alerts held, by severity.\n# TYPE perch_alerts_by_severity gauge\n")
+	for _, sev := range []string{"info", "low", "medium", "high", "critical"} {
+		fmt.Fprintf(w, "perch_alerts_by_severity{severity=%q} %d\n", sev, st.Severities[sev])
+	}
+	fmt.Fprintf(w, "# HELP perch_uptime_seconds Seconds since the server started.\n")
+	fmt.Fprintf(w, "# TYPE perch_uptime_seconds counter\nperch_uptime_seconds %d\n", int(time.Since(s.startedAt).Seconds()))
+}
+
+// handleHealth reports liveness plus a compact snapshot for monitoring probes.
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	st := s.store.Stats()
+	writeJSON(w, map[string]any{
+		"status":         "ok",
+		"version":        version.Get().Version,
+		"uptime_seconds": int(time.Since(s.startedAt).Seconds()),
+		"records":        st.Total,
+		"capacity":       st.Capacity,
+	})
+}
+
+func u32(v uint32) string {
+	if v == 0 {
+		return ""
+	}
+	return strconv.FormatUint(uint64(v), 10)
+}
+
+func sortedKeys(m map[string]uint64) []string {
+	ks := make([]string, 0, len(m))
+	for k := range m {
+		ks = append(ks, k)
+	}
+	sort.Strings(ks)
+	return ks
 }
 
 // procRow is a process plus the count of alerts perch has recorded for it.

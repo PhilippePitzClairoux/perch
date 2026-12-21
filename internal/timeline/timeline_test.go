@@ -2,6 +2,7 @@ package timeline
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -622,5 +623,109 @@ func TestSeries(t *testing.T) {
 	}
 	if exec != 2 || net != 1 || alert != 1 {
 		t.Fatalf("totals exec=%d net=%d alert=%d", exec, net, alert)
+	}
+}
+
+func TestMetricsHealthExport(t *testing.T) {
+	s, _ := New(Config{Max: 10})
+	s.AppendEvent(mkEvent(100, "curl", "/usr/bin/curl"))
+	s.AppendAlert(detect.Alert{
+		Time: time.Now(), Rule: detect.Meta{ID: "EXEC_FROM_TMP", MITRE: []string{"T1059"}},
+		Severity: detect.SevHigh, PID: 101, Comm: "evil", Message: "executed /tmp/evil",
+	})
+	srv := NewServer(s, "127.0.0.1:0", Options{})
+	ts := httptest.NewServer(srv.srv.Handler)
+	defer ts.Close()
+
+	get := func(p string) (int, string) {
+		resp, err := http.Get(ts.URL + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+
+	// /metrics
+	code, body := get("/metrics")
+	if code != 200 {
+		t.Fatalf("/metrics status %d", code)
+	}
+	for _, want := range []string{"perch_records_total 2", `perch_alerts_by_severity{severity="high"} 1`, "perch_uptime_seconds"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("/metrics missing %q in:\n%s", want, body)
+		}
+	}
+
+	// /healthz
+	code, body = get("/healthz")
+	if code != 200 {
+		t.Fatalf("/healthz status %d", code)
+	}
+	var h struct {
+		Status  string `json:"status"`
+		Records int    `json:"records"`
+	}
+	if json.Unmarshal([]byte(body), &h) != nil || h.Status != "ok" || h.Records != 2 {
+		t.Fatalf("/healthz unexpected: %s", body)
+	}
+
+	// /api/export CSV: header + one data row per record.
+	code, body = get("/api/export")
+	if code != 200 {
+		t.Fatalf("/api/export status %d", code)
+	}
+	lines := strings.Split(strings.TrimSpace(body), "\n")
+	if len(lines) != 3 || !strings.HasPrefix(lines[0], "seq,time,kind,type") {
+		t.Fatalf("csv export wrong shape (%d lines):\n%s", len(lines), body)
+	}
+
+	// /api/export NDJSON honouring a kind filter.
+	code, body = get("/api/export?format=ndjson&kind=alert")
+	if code != 200 {
+		t.Fatalf("ndjson export status %d", code)
+	}
+	nd := strings.Split(strings.TrimSpace(body), "\n")
+	if len(nd) != 1 || !strings.Contains(nd[0], "EXEC_FROM_TMP") {
+		t.Fatalf("ndjson export wrong: %s", body)
+	}
+}
+
+func TestSummarize(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tl.ndjson")
+	lines := []string{
+		`{"seq":1,"time":"2026-12-20T10:00:00Z","kind":"alert","type":"EXEC_FROM_TMP","severity":"high","comm":"evil"}`,
+		`{"seq":2,"time":"2026-12-20T10:01:00Z","kind":"alert","type":"EXEC_FROM_TMP","severity":"high","comm":"evil"}`,
+		`{"seq":3,"time":"2026-12-20T10:02:00Z","kind":"alert","type":"REVERSE_SHELL","severity":"critical","comm":"bash","excluded":true}`,
+		`{"seq":4,"time":"2026-12-20T10:03:00Z","kind":"event","type":"exec","comm":"ls"}`,
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Summarize(path, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Total != 4 || rep.Kinds["alert"] != 3 || rep.Kinds["event"] != 1 {
+		t.Fatalf("kinds: %+v", rep)
+	}
+	if rep.Excluded != 1 || rep.Severities["high"] != 2 || rep.Severities["critical"] != 1 {
+		t.Fatalf("severities/excluded: %+v", rep)
+	}
+	if len(rep.TopRules) != 2 || rep.TopRules[0].Name != "EXEC_FROM_TMP" || rep.TopRules[0].Count != 2 {
+		t.Fatalf("top rules: %+v", rep.TopRules)
+	}
+	if rep.TopComms[0].Name != "evil" || rep.TopComms[0].Count != 2 {
+		t.Fatalf("top comms: %+v", rep.TopComms)
+	}
+	if rep.Oldest == nil || rep.Newest == nil || !rep.Newest.After(*rep.Oldest) {
+		t.Fatalf("span: %v..%v", rep.Oldest, rep.Newest)
+	}
+
+	// Missing file is an error.
+	if _, err := Summarize(filepath.Join(dir, "nope.ndjson"), 10); err == nil {
+		t.Fatal("expected error for missing file")
 	}
 }

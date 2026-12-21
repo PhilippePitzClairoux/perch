@@ -105,6 +105,10 @@ function selectRecord(r, tr) {
   const detail = $("detail"), body = $("detailBody");
   detail.classList.remove("hidden"); body.textContent = "";
   body.appendChild(el("h3", null, `${r.kind} · ${r.type || ""}`));
+  const copyBtn = el("button", "mini", "Copy JSON");
+  copyBtn.title = "copy this record's JSON to the clipboard";
+  copyBtn.addEventListener("click", () => copyRecordJSON(r, copyBtn));
+  body.appendChild(copyBtn);
   if (r.kind === "alert") {
     const ex = el("button", "mini", "Create exclusion from alert…");
     ex.title = "open the Exclusions tab with an add form prefilled from this alert";
@@ -210,6 +214,26 @@ window.addEventListener("click", hideCtxMenu);
 window.addEventListener("scroll", hideCtxMenu, true);
 window.addEventListener("keydown", (e) => { if (e.key === "Escape") hideCtxMenu(); });
 
+// copyRecordJSON copies a record's full payload (its raw alert/event JSON if
+// present, else the record itself) to the clipboard, pretty-printed.
+function copyRecordJSON(r, btn) {
+  const payload = parsedRaw(r) || r;
+  const text = JSON.stringify(payload, null, 2);
+  const done = () => { const o = btn.textContent; btn.textContent = "Copied ✓"; setTimeout(() => { btn.textContent = o; }, 1200); };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done, () => fallbackCopy(text, done));
+  } else {
+    fallbackCopy(text, done);
+  }
+}
+function fallbackCopy(text, done) {
+  const ta = document.createElement("textarea");
+  ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+  document.body.appendChild(ta); ta.select();
+  try { document.execCommand("copy"); done(); } catch { /* ignore */ }
+  ta.remove();
+}
+
 // parsedRaw returns a record's raw payload as an object (it is stored as a
 // JSON string on disk, already-parsed in the live feed).
 function parsedRaw(r) {
@@ -247,15 +271,21 @@ function prefillExclusionFromRecord(r) {
 async function loadStats() {
   let s; try { s = await (await fetch("/api/stats")).json(); } catch { return; }
   const box = $("stats"); box.textContent = "";
-  const chip = (label, val) => { const c = el("span", "chip");
-    c.appendChild(document.createTextNode(label + " ")); c.appendChild(el("b", null, String(val))); box.appendChild(c); };
+  // onClick, when given, makes the chip a one-click filter pivot.
+  const chip = (label, val, onClick) => {
+    const c = el("span", "chip");
+    c.appendChild(document.createTextNode(label + " ")); c.appendChild(el("b", null, String(val)));
+    if (onClick) { c.classList.add("clickable"); c.title = "filter by " + label; c.addEventListener("click", onClick); }
+    box.appendChild(c);
+  };
+  const setFilter = (id, val) => { $(id).value = val; loadTimeline(); };
   chip("records", `${s.total}/${s.capacity}`);
   const k = s.kinds || {};
-  if (k.alert) chip("alerts", k.alert);
-  if (k.event) chip("events", k.event);
-  if (k.response) chip("responses", k.response);
+  if (k.alert) chip("alerts", k.alert, () => setFilter("kind", "alert"));
+  if (k.event) chip("events", k.event, () => setFilter("kind", "event"));
+  if (k.response) chip("responses", k.response, () => setFilter("kind", "response"));
   for (const sev of ["critical", "high", "medium", "low", "info"])
-    if (s.severities && s.severities[sev]) chip(sev, s.severities[sev]);
+    if (s.severities && s.severities[sev]) chip(sev, s.severities[sev], () => setFilter("sev", sev));
 }
 
 // -------------------------------------------------------------- processes
@@ -802,6 +832,15 @@ $("clear").addEventListener("click", () => {
   for (const id of ["q", "type", "pid"]) $(id).value = "";
   $("kind").value = ""; $("sev").value = ""; $("limit").value = "200"; $("hideExcl").checked = false; loadTimeline();
 });
+// Export the current (filtered) view. The server streams a file download.
+function exportView(format) {
+  const p = new URLSearchParams(tlQuery());
+  p.delete("limit"); // let the server cap the export instead of the view limit
+  if (format) p.set("format", format);
+  window.location = "/api/export?" + p.toString();
+}
+$("exportCsv").addEventListener("click", () => exportView("csv"));
+$("exportNdjson").addEventListener("click", () => exportView("ndjson"));
 $("closeDetail").addEventListener("click", () => { $("detail").classList.add("hidden"); selected = null;
   for (const e of $("rows").querySelectorAll("tr.sel")) e.classList.remove("sel"); });
 

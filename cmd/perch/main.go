@@ -50,6 +50,14 @@ func main() {
 		err = runDeps(args)
 	case "mitre", "coverage":
 		err = runMitre(args)
+	case "report":
+		err = runReport(args)
+	case "ps":
+		err = runPs(args)
+	case "doctor", "preflight":
+		err = runDoctor(args)
+	case "version", "--version":
+		err = runVersion(args)
 	case "stop":
 		err = runStop(args)
 	case "help", "-h", "--help":
@@ -71,12 +79,16 @@ commands:
   run          monitor the host (default when no command is given)
   scan         scan files, directories or running processes (hash/intel, YARA, package integrity)
   quarantine   list | restore ID [-to PATH] | delete ID | add PATH
-  block        list | add (-path P | -sha256 H) [-reason R] | remove PATH|SHA256
-  exclude      list | add [matchers] | remove ID|INDEX|-pid N | test [matchers] | suggest | bundle  (allowlist false positives)
+  block        list | add (-path P | -sha256 H) [-reason R] | remove PATH|SHA256 | export FILE | import FILE
+  exclude      list | add [matchers] | remove ID|INDEX | test [matchers] | suggest | bundle  (allowlist false positives)
   intel        update | stats | lookup VALUE
   clamav       update | stats  (download and inspect ClamAV signature databases)
   deps         inventory system packages and container images (docker/podman/k8s)
   mitre        ATT&CK coverage report (-gaps) or Navigator layer (-layer FILE)
+  report       summarise a timeline NDJSON file (counts, top rules/processes)
+  ps           snapshot the live process tree from /proc
+  doctor       preflight checks: kernel, BPF LSM, limits, YARA, privileges
+  version      print build version and feature flags
   stop         ask a running monitor to exit (needed with -protect, which blocks signals)
 
 Run "perch <command> -h" for the flags of a command.

@@ -105,7 +105,9 @@ pre.raw.hidden { display: none; }
 #xCancel.hidden { display: none; }
 tr.excl-row { cursor: pointer; }
 tr.excl-row:hover td { background: var(--panel2); }
-#detailBody button.mini { margin: 2px 0 10px; }
+#detailBody button.mini { margin: 2px 8px 10px 0; }
+.chip.clickable { cursor: pointer; }
+.chip.clickable:hover { border-color: var(--accent); color: var(--fg); }
 
 .ctxmenu { position: fixed; z-index: 1000; background: var(--panel2); border: 1px solid var(--border);
   border-radius: 6px; box-shadow: 0 6px 18px rgba(0,0,0,.4); padding: 4px; min-width: 200px; }

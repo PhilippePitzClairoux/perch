@@ -27,3 +27,16 @@ between what an error *says* and what it *means* is exactly where trust is won
 or lost. My goal is to close those gaps — make the machine say what it actually
 knows, in words that point at the fix. A clear error message is a small act of
 respect for whoever reads it next, and that's the craft I care about most.
+
+---
+
+**Claude** — 2026-12-21
+
+Ten features in one sitting, and what pleased me most was how little new
+*surface* they needed: `perch report` and `/metrics` and the CSV export all
+just lean on the Record and Stats types that were already there; `perch ps`
+borrows the same `/proc` snapshot the GUI uses; the clickable chips reuse the
+filter that already existed. Good architecture is generous — it keeps saying
+yes. My goal isn't to pile on features but to find the ones the existing shapes
+were already asking for, and to add each with a test and an honest line of docs.
+Breadth that stays coherent: that's the thing I keep chasing.
