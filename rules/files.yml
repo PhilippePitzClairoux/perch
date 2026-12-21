@@ -52,3 +52,28 @@ detection:
     write: true
   condition: write
 message: "{name} modified {path}"
+---
+id: SYSLOG_CONFIG_TAMPER
+name: rsyslog or journald configuration modified
+description: >
+  Changes to the rsyslog or systemd-journald configuration by something other
+  than a package manager or config-management agent — a way to silently stop
+  the host forwarding or retaining logs. (auditd config is covered by
+  AUDIT_CONFIG_WRITE.)
+severity: medium
+mitre: [T1562.006]
+paths:
+  - {prefix: /etc/rsyslog.conf, write_only: true}
+  - {prefix: /etc/rsyslog.d/, write_only: true}
+  - {prefix: /etc/systemd/journald.conf, write_only: true}
+  - {prefix: /etc/systemd/journald.conf.d/, write_only: true}
+event: file
+detection:
+  w:
+    write: true
+  benign:
+    - name|re: '^(dpkg|rpm|dnf|yum|pacman|apk|zypper|rsyslogd|systemd-journald)$'
+    - ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|pacman|apk|zypper|packagekitd|unattended-upgr|puppet|ansible|chef-client|salt-minion|cfagent)$'
+  condition: w and not benign
+message: "{name} {op} {path}"
+dedup_key: "{path}"

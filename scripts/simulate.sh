@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Harmless simulations of the behaviours philonitor detects. Everything
+# Harmless simulations of the behaviours perch detects. Everything
 # stays on loopback and in a temp dir that is removed on exit. Run as a
-# normal user while philonitor runs as root in another terminal.
+# normal user while perch runs as root in another terminal.
 #
 #   ./scripts/simulate.sh            # run all
 #   ./scripts/simulate.sh revshell   # run one
 set -u
-W=$(mktemp -d /tmp/philonitor-sim.XXXXXX)
+W=$(mktemp -d /tmp/perch-sim.XXXXXX)
 trap 'rm -rf "$W"' EXIT
 PY=$(command -v python3 || true)
 
@@ -132,7 +132,7 @@ sim_shellnet() {
 	timeout 2 bash -c "exec 3<>/dev/tcp/$ns/53" 2>/dev/null
 }
 
-# Triggers for the example YAML rules in rules/ (run philonitor with -rules rules).
+# Triggers for the example YAML rules in rules/ (run perch with -rules rules).
 sim_yaml() {
 	step "INTERPRETER_SCRIPT_FROM_TMP: python running /tmp script"
 	[ -n "$PY" ] && { echo 'pass' > "$W/x.py"; "$PY" "$W/x.py"; }
@@ -154,7 +154,7 @@ PYEOF
 	[ -n "$PY" ] && "$PY" -c 'import ctypes; l=ctypes.CDLL(None); l.syscall(323, 0); l.syscall(311, 1, 0, 0, 0, 0, 0)'
 }
 
-# Triggers for the ATT&CK pack in rules/attack (run philonitor with -rules rules).
+# Triggers for the ATT&CK pack in rules/attack (run perch with -rules rules).
 # Every command fails harmlessly or works only on files in the temp dir.
 sim_attack() {
 	step "SUID_BINARY_SEARCH / PRIVESC_ENUMERATION_SCRIPT"

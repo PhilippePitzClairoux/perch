@@ -1,7 +1,7 @@
 // Package exclude implements operator-defined exclusions (an allowlist) that
 // suppress known false-positive alerts and keep active response from acting on
 // trusted images. Exclusions are kept in a YAML file that can be hand-edited or
-// managed with "philonitor exclude"; the monitor reloads it when it changes.
+// managed with "perch exclude"; the monitor reloads it when it changes.
 //
 // An alert is excluded when it matches every criterion of any one exclusion.
 // Within a criterion the values are OR-ed; an empty criterion is a wildcard.
@@ -27,7 +27,6 @@ type Exclusion struct {
 	Comm    []string  `yaml:"comm,omitempty" json:"comm,omitempty"`       // process comm, glob
 	Exe     []string  `yaml:"exe,omitempty" json:"exe,omitempty"`         // executable/image path, glob
 	Cmdline []string  `yaml:"cmdline,omitempty" json:"cmdline,omitempty"` // substring of the full command line
-	PID     []uint32  `yaml:"pid,omitempty" json:"pid,omitempty"`
 	UID     []uint32  `yaml:"uid,omitempty" json:"uid,omitempty"`
 	Added   time.Time `yaml:"added,omitempty" json:"added,omitempty"`
 }
@@ -36,13 +35,13 @@ type Exclusion struct {
 // which is never allowed.
 func (e Exclusion) empty() bool {
 	return len(e.Rules) == 0 && len(e.Comm) == 0 && len(e.Exe) == 0 &&
-		len(e.Cmdline) == 0 && len(e.PID) == 0 && len(e.UID) == 0
+		len(e.Cmdline) == 0 && len(e.UID) == 0
 }
 
 // Validate rejects an exclusion that would match everything.
 func (e Exclusion) Validate() error {
 	if e.empty() {
-		return fmt.Errorf("exclusion must set at least one of rules/comm/exe/cmdline/pid/uid")
+		return fmt.Errorf("exclusion must set at least one of rules/comm/exe/cmdline/uid")
 	}
 	return nil
 }
@@ -72,7 +71,7 @@ func (e Exclusion) label() string {
 }
 
 // matches reports whether the alert fields satisfy every set criterion.
-func (e Exclusion) matches(ruleID, comm, exe, cmdline string, pid, uid uint32) bool {
+func (e Exclusion) matches(ruleID, comm, exe, cmdline string, uid uint32) bool {
 	if e.empty() {
 		return false
 	}
@@ -86,9 +85,6 @@ func (e Exclusion) matches(ruleID, comm, exe, cmdline string, pid, uid uint32) b
 		return false
 	}
 	if len(e.Cmdline) > 0 && !anySubstr(e.Cmdline, cmdline) {
-		return false
-	}
-	if len(e.PID) > 0 && !anyU32(e.PID, pid) {
 		return false
 	}
 	if len(e.UID) > 0 && !anyU32(e.UID, uid) {
@@ -114,12 +110,12 @@ func NewSet(items []Exclusion) *Set {
 }
 
 // Match returns whether the alert is excluded and, if so, a reason. Nil-safe.
-func (s *Set) Match(ruleID, comm, exe, cmdline string, pid, uid uint32) (bool, string) {
+func (s *Set) Match(ruleID, comm, exe, cmdline string, uid uint32) (bool, string) {
 	if s == nil {
 		return false, ""
 	}
 	for _, e := range s.items {
-		if e.matches(ruleID, comm, exe, cmdline, pid, uid) {
+		if e.matches(ruleID, comm, exe, cmdline, uid) {
 			return true, e.label()
 		}
 	}

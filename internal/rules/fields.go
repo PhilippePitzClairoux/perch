@@ -7,10 +7,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/philonitor/philonitor/internal/detect"
-	"github.com/philonitor/philonitor/internal/event"
-	"github.com/philonitor/philonitor/internal/proc"
-	"github.com/philonitor/philonitor/internal/users"
+	"github.com/perch/perch/internal/detect"
+	"github.com/perch/perch/internal/event"
+	"github.com/perch/perch/internal/proc"
+	"github.com/perch/perch/internal/users"
 )
 
 // Field values are one of: string, int64, bool, netip.Addr, []string.

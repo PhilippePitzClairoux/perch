@@ -1,10 +1,10 @@
 /*
- * philonitor bundled YARA rules: generic Linux threat indicators.
+ * perch bundled YARA rules: generic Linux threat indicators.
  * Loaded with -yara rules/yara (binary built with -tags yara).
  * The "severity" meta (low/medium/high/critical) sets the alert severity.
  */
 
-rule PHILO_UPX_Packed_ELF
+rule PERCH_UPX_Packed_ELF
 {
     meta:
         description = "ELF packed with UPX (common for Linux malware droppers)"
@@ -19,7 +19,7 @@ rule PHILO_UPX_Packed_ELF
         uint32(0) == 0x464c457f and ($upx1 in (0..1024) or $upx2)
 }
 
-rule PHILO_XMRig_Miner
+rule PERCH_XMRig_Miner
 {
     meta:
         description = "XMRig / RandomX cryptocurrency miner"
@@ -36,7 +36,7 @@ rule PHILO_XMRig_Miner
         uint32(0) == 0x464c457f and 3 of them
 }
 
-rule PHILO_Mirai_Like_Bot
+rule PERCH_Mirai_Like_Bot
 {
     meta:
         description = "Mirai-family IoT bot strings"
@@ -54,7 +54,7 @@ rule PHILO_Mirai_Like_Bot
         uint32(0) == 0x464c457f and (1 of ($s1, $s5) or 4 of them)
 }
 
-rule PHILO_LD_PRELOAD_Rootkit
+rule PERCH_LD_PRELOAD_Rootkit
 {
     meta:
         description = "Userland LD_PRELOAD rootkit: hooks readdir/stat to hide files"
@@ -74,7 +74,7 @@ rule PHILO_LD_PRELOAD_Rootkit
         uint32(0) == 0x464c457f and uint16(16) == 3 and $p and $h5 and 2 of ($h1, $h2, $h3, $h4) and 1 of ($hide*, $h6)
 }
 
-rule PHILO_Reverse_Shell_Script
+rule PERCH_Reverse_Shell_Script
 {
     meta:
         description = "Script containing a reverse shell one-liner"
@@ -91,7 +91,7 @@ rule PHILO_Reverse_Shell_Script
         filesize < 1MB and any of them
 }
 
-rule PHILO_PHP_Webshell
+rule PERCH_PHP_Webshell
 {
     meta:
         description = "PHP web shell: request data passed to code execution"
@@ -107,7 +107,7 @@ rule PHILO_PHP_Webshell
         filesize < 2MB and $php and any of ($e*)
 }
 
-rule PHILO_Linux_Ransomware_Note_Strings
+rule PERCH_Linux_Ransomware_Note_Strings
 {
     meta:
         description = "Linux/ESXi ransomware: encryption + ransom note strings"
@@ -127,7 +127,7 @@ rule PHILO_Linux_Ransomware_Note_Strings
         uint32(0) == 0x464c457f and (1 of ($n1, $n2, $n3)) and ($n4 or 1 of ($v*)) and 1 of ($c*)
 }
 
-rule PHILO_Kernel_Rootkit_Module
+rule PERCH_Kernel_Rootkit_Module
 {
     meta:
         description = "Kernel module with rootkit hooking/hiding symbols"
@@ -147,7 +147,7 @@ rule PHILO_Kernel_Rootkit_Module
         uint32(0) == 0x464c457f and uint16(16) == 1 and $mod and 2 of ($k*) and 1 of ($h*)
 }
 
-rule PHILO_SSH_Backdoor_Strings
+rule PERCH_SSH_Backdoor_Strings
 {
     meta:
         description = "Trojanised SSH client/server: credential logging or magic password"
@@ -160,4 +160,118 @@ rule PHILO_SSH_Backdoor_Strings
         $l3 = "user:%s pass:%s" ascii nocase
     condition:
         uint32(0) == 0x464c457f and $ssh and 2 of ($l*)
+}
+
+rule PERCH_Linux_C2_Framework_Artifacts
+{
+    meta:
+        description = "Artifacts of known offensive C2 / implant frameworks (Meterpreter, Sliver, Mythic, Merlin, Havoc, PoshC2, Covenant)"
+        severity = "critical"
+        mitre = "T1071.001"
+    strings:
+        // Each token is specific enough to a named C2 framework that it is
+        // highly unlikely to appear in benign software, so any one is enough.
+        // Metasploit / Meterpreter (incl. the Linux "mettle" payload)
+        $ms1 = "meterpreter" ascii nocase
+        $ms2 = "metsrv" ascii
+        $ms3 = "stdapi_sys_process_execute" ascii
+        $ms4 = "priv_passwd_get_sam_hashes" ascii
+        // Sliver
+        $sl1 = "sliverpb." ascii
+        $sl2 = "github.com/bishopfox/sliver" ascii
+        // Mythic agents (Poseidon, Apfell, Athena, …)
+        $my1 = "github.com/MythicAgents" ascii
+        $my2 = "MythicC2Profile" ascii
+        // Merlin
+        $me1 = "github.com/Ne0nd0g/merlin" ascii
+        // Havoc / Demon
+        $hv1 = "github.com/HavocFramework" ascii
+        $hv2 = "KaynLdr" ascii
+        // PoshC2 / Covenant Grunt
+        $pc1 = "PoshC2" ascii
+        $cv1 = "GruntHTTP" ascii
+    condition:
+        uint32(0) == 0x464c457f and any of them
+}
+
+rule PERCH_ELF_Process_Hollowing_Injector
+{
+    meta:
+        description = "ELF that writes another process's memory via ptrace or process_vm_writev (injection)"
+        severity = "critical"
+        mitre = "T1055.009"
+    strings:
+        $p1 = "PTRACE_POKETEXT" ascii
+        $p2 = "PTRACE_POKEDATA" ascii
+        $p3 = "PTRACE_SETREGS" ascii
+        $p4 = "PTRACE_ATTACH" ascii
+        $p5 = "process_vm_writev" ascii
+        $m1 = "/proc/%d/mem" ascii
+        $m2 = "/proc/%d/maps" ascii
+        $m3 = "/proc/%s/mem" ascii
+    condition:
+        uint32(0) == 0x464c457f and 2 of ($p*) and 1 of ($m*)
+}
+
+rule PERCH_Bash_Env_Backdoor
+{
+    meta:
+        description = "Shell profile / env backdoor exporting a reverse shell or LD_PRELOAD"
+        severity = "high"
+        mitre = "T1546.004"
+    strings:
+        $pre = "export LD_PRELOAD=" ascii
+        $rc1 = /\/dev\/tcp\/[0-9a-zA-Z.\-]+\/[0-9]{2,5}/
+        $rc2 = /PROMPT_COMMAND=.{0,80}(curl|wget|\/dev\/tcp)/
+        $rc3 = /trap\s+.{0,60}(bash\s+-i|\/dev\/tcp)/
+        $hide = /unset\s+HISTFILE|HISTFILE=\/dev\/null|set\s+\+o\s+history/
+    condition:
+        filesize < 512KB and (($pre and $hide) or 1 of ($rc*))
+}
+
+/*
+ * Broad heuristic rules below. They match on generic indicator words rather
+ * than framework-specific artifacts, so they cast a wide net but are prone to
+ * false positives on benign network/container tooling (Go HTTP clients, the
+ * runc/containerd shim, file-transfer utilities). They are kept separate and
+ * named "Generic", at medium severity, so an operator can tune or exclude them
+ * (e.g. `exclude add -rules YARA_MATCH:PERCH_Generic_*`) independently of the
+ * high-confidence rules above.
+ */
+
+rule PERCH_Generic_C2_Agent_Strings
+{
+    meta:
+        description = "GENERIC heuristic: C2 / RAT-like strings (beacon, tasking, shell, HTTP UA) — broad, may match benign HTTP/container tooling"
+        severity = "medium"
+        mitre = "T1071.001"
+    strings:
+        $b1 = "beacon" ascii nocase
+        $b2 = "check_in" ascii nocase
+        $b3 = "sleep_interval" ascii nocase
+        $b4 = "c2_server" ascii nocase
+        $t1 = "/bin/sh" ascii
+        $t2 = "cmd_exec" ascii nocase
+        $t3 = "upload_file" ascii nocase
+        $t4 = "download_file" ascii nocase
+        $u1 = "User-Agent:" ascii
+        $u2 = "Mozilla/5.0" ascii
+    condition:
+        uint32(0) == 0x464c457f and 1 of ($b*) and 1 of ($t*) and 1 of ($u*)
+}
+
+rule PERCH_Generic_Memfd_Fileless_Loader
+{
+    meta:
+        description = "GENERIC heuristic: anonymous-memfd execution strings (fileless) — broad, also matches runc/containerd's CVE-2019-5736 mitigation"
+        severity = "medium"
+        mitre = "T1620"
+    strings:
+        $m1 = "memfd:" ascii
+        $s1 = "memfd_create" ascii
+        $s2 = "/proc/self/fd/" ascii
+        $s3 = "fexecve" ascii
+        $s4 = "execveat" ascii
+    condition:
+        uint32(0) == 0x464c457f and ($m1 or $s1) and 2 of ($s2, $s3, $s4)
 }

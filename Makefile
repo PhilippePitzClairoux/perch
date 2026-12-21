@@ -1,22 +1,26 @@
-# philonitor build. Requires: go >= 1.25, clang, bpftool (for vmlinux.h), kernel BTF.
-BIN      := bin/philonitor
-BPF_SRC  := bpf/philonitor.bpf.c bpf/enforce.bpf.c bpf/common.h bpf/philonitor.h
-GEN      := internal/probe/philonitor_x86_bpfel.go
+# perch build. Requires: go >= 1.25, clang, bpftool (for vmlinux.h), kernel BTF.
+BIN      := bin/perch
+BPF_SRC  := bpf/perch.bpf.c bpf/enforce.bpf.c bpf/common.h bpf/perch.h
+GEN      := internal/probe/perch_x86_bpfel.go
 
-.PHONY: all build build-yara generate vmlinux run simulate test clean
+.PHONY: all build build-yara build-pure generate vmlinux run simulate test clean
 
 all: build
 
+# Default build: full feature set, including YARA (cgo + libyara-dev + pkg-config).
 build: $(GEN)
-	go build -o $(BIN) ./cmd/philonitor
+	CGO_ENABLED=1 go build -tags yara -o $(BIN) ./cmd/perch
 
-# With YARA support (cgo + libyara-dev + pkg-config).
-build-yara: $(GEN)
-	go build -tags yara -o $(BIN) ./cmd/philonitor
+# Alias kept for compatibility; identical to the default build.
+build-yara: build
+
+# Dependency-free build without YARA (pure Go, no cgo), for hosts that lack
+# libyara. Every other feature is identical; only YARA scanning is stubbed out.
+build-pure: $(GEN)
+	CGO_ENABLED=0 go build -o $(BIN) ./cmd/perch
 
 test:
-	go test ./...
-	go test -tags yara ./internal/scan
+	go test -tags yara ./...
 
 # Regenerate the BPF object + Go bindings when the C sources change.
 $(GEN): $(BPF_SRC) bpf/vmlinux.h
@@ -30,10 +34,10 @@ vmlinux bpf/vmlinux.h:
 	bpftool btf dump file /sys/kernel/btf/vmlinux format c > bpf/vmlinux.h
 
 run: build
-	sudo ./$(BIN) -rules rules
+	sudo ./$(BIN) run -rules rules -sigma sigma -yara rules/yara
 
 simulate:
 	./scripts/simulate.sh
 
 clean:
-	rm -rf bin internal/probe/philonitor_x86_bpfel.* internal/probe/enforce_x86_bpfel.*
+	rm -rf bin internal/probe/perch_x86_bpfel.* internal/probe/enforce_x86_bpfel.*

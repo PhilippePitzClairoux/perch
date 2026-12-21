@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/philonitor/philonitor/internal/intel"
+	"github.com/perch/perch/internal/intel"
 )
 
 func TestYara(t *testing.T) {
@@ -31,12 +31,26 @@ func TestYara(t *testing.T) {
 	for _, m := range r.Yara {
 		names[m.Rule] = true
 	}
-	if !names["PHILO_Reverse_Shell_Script"] || !names["feed_rule"] {
+	if !names["PERCH_Reverse_Shell_Script"] || !names["feed_rule"] {
 		t.Fatalf("matches: %+v", r.Yara)
 	}
+	// One alert per matched rule, each naming the specific YARA rule in its ID.
 	al := Findings(r)
-	if len(al) != 1 || al[0].Finding.Severity.String() != "HIGH" {
-		t.Errorf("findings: %+v", al)
+	if len(al) != len(r.Yara) {
+		t.Fatalf("want one finding per match (%d), got %d: %+v", len(r.Yara), len(al), al)
+	}
+	ids := map[string]bool{}
+	for _, a := range al {
+		ids[a.Meta.ID] = true
+		if a.Meta.Severity.String() != "HIGH" {
+			t.Errorf("severity: %+v", a.Meta)
+		}
+		if got := a.Meta.ID; len(got) < len("YARA_MATCH:") || got[:len("YARA_MATCH:")] != "YARA_MATCH:" {
+			t.Errorf("rule ID %q is not YARA_MATCH-prefixed", got)
+		}
+	}
+	if !ids["YARA_MATCH:PERCH_Reverse_Shell_Script"] || !ids["YARA_MATCH:feed_rule"] {
+		t.Errorf("finding IDs do not name the rules: %v", ids)
 	}
 	if r := s.ScanPath("/usr/bin/ls"); len(r.Yara) != 0 {
 		t.Errorf("false positive on ls: %+v", r.Yara)

@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/philonitor/philonitor/internal/detect"
-	"github.com/philonitor/philonitor/internal/event"
+	"github.com/perch/perch/internal/detect"
+	"github.com/perch/perch/internal/event"
 )
 
 // Rules returns the engine rules matching telemetry against m's indicators.

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/philonitor/philonitor/internal/exclude"
+	"github.com/perch/perch/internal/exclude"
 )
 
 func TestSuggestable(t *testing.T) {
@@ -39,6 +39,57 @@ func joinLines(ls []string) string {
 	return out
 }
 
+func TestFromTimelineGroupsByCommonPath(t *testing.T) {
+	// One rule firing for three programs under /tmp/game: each below min on its
+	// own (2,2,1) but together 5 — must collapse into one /tmp/game/* candidate.
+	// A second rule fires for two files directly in /usr/bin: /usr/bin is a
+	// broad dir, so they must NOT merge into /usr/bin/* — they stay separate.
+	path := writeTimeline(t,
+		`{"kind":"alert","type":"TMP_EXEC","comm":"a","raw":{"exe":"/tmp/game/a"}}`,
+		`{"kind":"alert","type":"TMP_EXEC","comm":"a","raw":{"exe":"/tmp/game/a"}}`,
+		`{"kind":"alert","type":"TMP_EXEC","comm":"b","raw":{"exe":"/tmp/game/b"}}`,
+		`{"kind":"alert","type":"TMP_EXEC","comm":"b","raw":{"exe":"/tmp/game/b"}}`,
+		`{"kind":"alert","type":"TMP_EXEC","comm":"c","raw":{"exe":"/tmp/game/c"}}`,
+		`{"kind":"alert","type":"WEIRD","comm":"foo","raw":{"exe":"/usr/bin/foo"}}`,
+		`{"kind":"alert","type":"WEIRD","comm":"foo","raw":{"exe":"/usr/bin/foo"}}`,
+		`{"kind":"alert","type":"WEIRD","comm":"foo","raw":{"exe":"/usr/bin/foo"}}`,
+		`{"kind":"alert","type":"WEIRD","comm":"bar","raw":{"exe":"/usr/bin/bar"}}`,
+		`{"kind":"alert","type":"WEIRD","comm":"bar","raw":{"exe":"/usr/bin/bar"}}`,
+		`{"kind":"alert","type":"WEIRD","comm":"bar","raw":{"exe":"/usr/bin/bar"}}`,
+	)
+	cands, err := FromTimeline(path, 3, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var group *Candidate
+	usrbin := map[string]int{}
+	for i := range cands {
+		c := cands[i]
+		switch {
+		case c.Rule == "TMP_EXEC":
+			if group != nil {
+				t.Fatalf("TMP_EXEC should yield one grouped candidate, got extra %+v", c)
+			}
+			group = &cands[i]
+		case c.Rule == "WEIRD":
+			usrbin[c.Exe] = c.Count
+		}
+	}
+	if group == nil {
+		t.Fatal("no grouped TMP_EXEC candidate")
+	}
+	if group.Exe != "/tmp/game/*" || group.Count != 5 || len(group.Members) != 3 {
+		t.Fatalf("grouped candidate = %+v (want /tmp/game/* count 5 members 3)", *group)
+	}
+	// /usr/bin files must remain separate exact paths, never /usr/bin/*.
+	if _, bad := usrbin["/usr/bin/*"]; bad {
+		t.Fatal("must not widen into the broad dir /usr/bin/*")
+	}
+	if usrbin["/usr/bin/foo"] != 3 || usrbin["/usr/bin/bar"] != 3 {
+		t.Fatalf("usr/bin candidates = %+v (want foo=3 bar=3, unmerged)", usrbin)
+	}
+}
+
 func TestFromTimeline(t *testing.T) {
 	// TMP_EXEC fires 3x for /tmp/app (candidate at min=3), SHELL_OUTBOUND once
 	// (below min), a SELF_ rule 5x (never suggestable), and one already-excluded
@@ -54,7 +105,7 @@ func TestFromTimeline(t *testing.T) {
 		`{"kind":"alert","type":"SELF_PROTECTION_MAP_TAMPERED","comm":"x","raw":{"exe":"/x"}}`,
 		`{"kind":"alert","type":"SELF_PROTECTION_MAP_TAMPERED","comm":"x","raw":{"exe":"/x"}}`,
 	)
-	cands, err := FromTimeline(path, 3, nil)
+	cands, err := FromTimeline(path, 3, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,12 +123,54 @@ func TestFromTimeline(t *testing.T) {
 
 	// An existing exclusion that already covers the alert suppresses it.
 	cur := exclude.NewSet([]exclude.Exclusion{{Rules: []string{"TMP_EXEC"}, Exe: []string{"/tmp/app"}}})
-	cands, err = FromTimeline(path, 3, cur)
+	cands, err = FromTimeline(path, 3, cur, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(cands) != 0 {
 		t.Fatalf("already-covered candidate should be filtered, got %+v", cands)
+	}
+
+	// A cleared (dismissed) suggestion is filtered, and persists across reload.
+	dpath := filepath.Join(t.TempDir(), "suggest-dismissed.json")
+	dis, err := LoadDismissed(dpath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !dis.Add(Candidate{Rule: "TMP_EXEC", Exe: "/tmp/app"}) {
+		t.Fatal("Add should report a new entry")
+	}
+	if dis.Add(Candidate{Rule: "TMP_EXEC", Exe: "/tmp/app"}) {
+		t.Fatal("duplicate Add should report false")
+	}
+	if err := SaveDismissed(dpath, dis); err != nil {
+		t.Fatal(err)
+	}
+	dis2, err := LoadDismissed(dpath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dis2.Len() != 1 {
+		t.Fatalf("reloaded dismissed len=%d, want 1", dis2.Len())
+	}
+	cands, err = FromTimeline(path, 3, nil, dis2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cands) != 0 {
+		t.Fatalf("cleared candidate should be filtered, got %+v", cands)
+	}
+	// Reset forgets it again.
+	if err := SaveDismissed(dpath, nil); err != nil {
+		t.Fatal(err)
+	}
+	dis3, _ := LoadDismissed(dpath)
+	if dis3.Len() != 0 {
+		t.Fatalf("after reset len=%d, want 0", dis3.Len())
+	}
+	cands, _ = FromTimeline(path, 3, nil, dis3)
+	if len(cands) != 1 {
+		t.Fatalf("after reset candidate should return, got %+v", cands)
 	}
 }
 
@@ -87,7 +180,7 @@ func TestCandidateExclusion(t *testing.T) {
 	if len(e.Rules) != 1 || e.Rules[0] != "TMP_EXEC" || len(e.Exe) != 1 || e.Exe[0] != "/tmp/app" {
 		t.Fatalf("bad exclusion %+v", e)
 	}
-	if ok, _ := exclude.NewSet([]exclude.Exclusion{e}).Match("TMP_EXEC", "app", "/tmp/app", "", 0, 0); !ok {
+	if ok, _ := exclude.NewSet([]exclude.Exclusion{e}).Match("TMP_EXEC", "app", "/tmp/app", "", 0); !ok {
 		t.Fatal("generated exclusion should match its own alert")
 	}
 }

@@ -17,15 +17,16 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/philonitor/philonitor/internal/clamav"
-	"github.com/philonitor/philonitor/internal/detect"
-	"github.com/philonitor/philonitor/internal/exclude"
-	"github.com/philonitor/philonitor/internal/intel"
-	"github.com/philonitor/philonitor/internal/mitre"
-	"github.com/philonitor/philonitor/internal/proc"
-	"github.com/philonitor/philonitor/internal/response"
-	"github.com/philonitor/philonitor/internal/scan"
-	"github.com/philonitor/philonitor/internal/suggest"
+	"github.com/perch/perch/internal/clamav"
+	"github.com/perch/perch/internal/deps"
+	"github.com/perch/perch/internal/detect"
+	"github.com/perch/perch/internal/exclude"
+	"github.com/perch/perch/internal/intel"
+	"github.com/perch/perch/internal/mitre"
+	"github.com/perch/perch/internal/proc"
+	"github.com/perch/perch/internal/response"
+	"github.com/perch/perch/internal/scan"
+	"github.com/perch/perch/internal/suggest"
 )
 
 // ------------------------------------------------------------------- scan
@@ -47,7 +48,7 @@ func runScan(args []string) error {
 	)
 	inf := addIntelFlags(fs)
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: philonitor scan [flags] [PATH...]")
+		fmt.Fprintln(os.Stderr, "usage: perch scan [flags] [PATH...]")
 		fs.PrintDefaults()
 	}
 	first, more := parseSub(fs, args, "")
@@ -226,7 +227,7 @@ func runQuarantine(args []string) error {
 	jsonOut := fs.Bool("json", false, "JSON output for list")
 	reason := fs.String("reason", "manual", "reason recorded with add")
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: philonitor quarantine [flags] list | add PATH | restore ID | delete ID")
+		fmt.Fprintln(os.Stderr, "usage: perch quarantine [flags] list | add PATH | restore ID | delete ID")
 		fs.PrintDefaults()
 	}
 	sub, pos := parseSub(fs, args, "list")
@@ -306,7 +307,7 @@ func runBlock(args []string) error {
 	hashOf := fs.Bool("hash", false, "with -path: block the file's SHA-256 too (survives copies/renames)")
 	reason := fs.String("reason", "manual", "reason")
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: philonitor block [flags] list | add (-path P | -sha256 H) | remove PATH|SHA256")
+		fmt.Fprintln(os.Stderr, "usage: perch block [flags] list | add (-path P | -sha256 H) | remove PATH|SHA256")
 		fs.PrintDefaults()
 	}
 	sub, pos := parseSub(fs, args, "list")
@@ -376,15 +377,16 @@ func runExclude(args []string) error {
 	commF := fs.String("comm", "", "process comm(s), comma separated; globs ok")
 	exeF := fs.String("exe", "", "executable/image path(s), comma separated; globs ok (e.g. /opt/app/*)")
 	cmdF := fs.String("cmdline", "", "command-line substring(s), comma separated")
-	pidF := fs.String("pid", "", "pid(s), comma separated")
 	uidF := fs.String("uid", "", "uid(s), comma separated")
 	tlFile := fs.String("timeline", "", "timeline NDJSON to analyse for suggestions (default <state-dir>/timeline.ndjson)")
 	minN := fs.Int("min", 25, "with suggest: minimum repeat count to propose an exclusion")
 	groupMin := fs.Int("group-min", 3, "with bundle: minimum exclusions sharing a prefix to propose consolidation")
 	apply := fs.Bool("apply", false, "with suggest/bundle: write the proposed change to the file")
+	clearSug := fs.Bool("clear", false, "with suggest: clear the listed suggestions so they stop appearing")
+	resetSug := fs.Bool("reset", false, "with suggest: forget all previously cleared suggestions")
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: philonitor exclude [flags] list | add [matchers] | remove ID|INDEX | test [matchers] | suggest [-min N] [-apply] | bundle [-group-min N] [-apply]")
-		fmt.Fprintln(os.Stderr, "matchers: -rule -comm -exe -cmdline -pid -uid (an alert matches when every set matcher matches)")
+		fmt.Fprintln(os.Stderr, "usage: perch exclude [flags] list | add [matchers] | remove ID|INDEX | test [matchers] | suggest [-min N] [-apply|-clear|-reset] | bundle [-group-min N] [-apply]")
+		fmt.Fprintln(os.Stderr, "matchers: -rule -comm -exe -cmdline -uid (an alert matches when every set matcher matches)")
 		fs.PrintDefaults()
 	}
 	sub, pos := parseSub(fs, args, "list")
@@ -399,10 +401,6 @@ func runExclude(args []string) error {
 	}
 
 	build := func() (exclude.Exclusion, error) {
-		pids, err := parseU32List(*pidF)
-		if err != nil {
-			return exclude.Exclusion{}, fmt.Errorf("pid: %w", err)
-		}
 		uids, err := parseU32List(*uidF)
 		if err != nil {
 			return exclude.Exclusion{}, fmt.Errorf("uid: %w", err)
@@ -410,18 +408,18 @@ func runExclude(args []string) error {
 		return exclude.Exclusion{
 			ID: *id, Reason: *reason,
 			Rules: splitList(*rulesF), Comm: splitList(*commF), Exe: splitList(*exeF),
-			Cmdline: splitList(*cmdF), PID: pids, UID: uids,
+			Cmdline: splitList(*cmdF), UID: uids,
 		}, nil
 	}
 
 	switch sub {
 	case "list", "ls":
 		tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(tw, "#\tID\tRULES\tCOMM\tEXE\tCMDLINE\tPID\tUID\tREASON")
+		fmt.Fprintln(tw, "#\tID\tRULES\tCOMM\tEXE\tCMDLINE\tUID\tREASON")
 		for i, e := range set.List() {
-			fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", i, dash(e.ID),
+			fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", i, dash(e.ID),
 				join(e.Rules), join(e.Comm), join(e.Exe), join(e.Cmdline),
-				joinU32(e.PID), joinU32(e.UID), dash(e.Reason))
+				joinU32(e.UID), dash(e.Reason))
 		}
 		return tw.Flush()
 
@@ -443,12 +441,18 @@ func runExclude(args []string) error {
 	case "remove", "rm":
 		if len(pos) != 1 {
 			fs.Usage()
-			return errors.New("remove needs an ID or index")
+			return errors.New("remove needs an ID or an index")
 		}
 		items := set.List()
 		var kept []exclude.Exclusion
 		removed := 0
-		if idx, err := strconv.Atoi(pos[0]); err == nil && idx >= 0 && idx < len(items) {
+		var what string
+		if idx, err := strconv.Atoi(pos[0]); err == nil {
+			// Positional is a numeric list index.
+			what = "index " + pos[0]
+			if idx < 0 || idx >= len(items) {
+				return fmt.Errorf("index %d out of range (0..%d)", idx, len(items)-1)
+			}
 			for i, e := range items {
 				if i == idx {
 					removed++
@@ -457,6 +461,8 @@ func runExclude(args []string) error {
 				kept = append(kept, e)
 			}
 		} else {
+			// Positional is an exclusion ID.
+			what = "id " + pos[0]
 			for _, e := range items {
 				if e.ID != "" && e.ID == pos[0] {
 					removed++
@@ -466,7 +472,7 @@ func runExclude(args []string) error {
 			}
 		}
 		if removed == 0 {
-			return fmt.Errorf("no exclusion matched %q", pos[0])
+			return fmt.Errorf("no exclusion matched %s", what)
 		}
 		if err := exclude.Save(path, kept); err != nil {
 			return err
@@ -478,31 +484,48 @@ func runExclude(args []string) error {
 		if err != nil {
 			return err
 		}
-		var pid, uid uint32
-		if len(e.PID) > 0 {
-			pid = e.PID[0]
-		}
+		var uid uint32
 		if len(e.UID) > 0 {
 			uid = e.UID[0]
 		}
 		rule, comm, exe, cmd := first(e.Rules), first(e.Comm), first(e.Exe), first(e.Cmdline)
-		if ok, by := set.Match(rule, comm, exe, cmd, pid, uid); ok {
+		if ok, by := set.Match(rule, comm, exe, cmd, uid); ok {
 			fmt.Printf("EXCLUDED by: %s\n", by)
 		} else {
 			fmt.Println("not excluded")
 		}
 
 	case "suggest":
+		if *apply && *clearSug {
+			return errors.New("give -apply or -clear, not both")
+		}
+		dismissedPath := filepath.Join(filepath.Dir(path), "suggest-dismissed.json")
+		dis, err := suggest.LoadDismissed(dismissedPath)
+		if err != nil {
+			return fmt.Errorf("read cleared suggestions %s: %w", dismissedPath, err)
+		}
+		if *resetSug {
+			n := dis.Len()
+			if err := suggest.SaveDismissed(dismissedPath, nil); err != nil {
+				return err
+			}
+			fmt.Printf("forgot %d cleared suggestion(s); they can be suggested again\n", n)
+			return nil
+		}
 		tlPath := *tlFile
 		if tlPath == "" {
 			tlPath = filepath.Join(*stateDir, "timeline.ndjson")
 		}
-		cands, err := suggest.FromTimeline(tlPath, *minN, set)
+		cands, err := suggest.FromTimeline(tlPath, *minN, set, dis)
 		if err != nil {
 			return fmt.Errorf("read timeline %s: %w (enable -timeline on the monitor first)", tlPath, err)
 		}
 		if len(cands) == 0 {
-			fmt.Printf("no exclusion suggestions: no non-malware rule fired >= %d times for one program in %s\n", *minN, tlPath)
+			cleared := ""
+			if dis.Len() > 0 {
+				cleared = fmt.Sprintf(" (%d cleared; `exclude suggest -reset` to restore)", dis.Len())
+			}
+			fmt.Printf("no exclusion suggestions: no non-malware rule fired >= %d times for one program in %s%s\n", *minN, tlPath, cleared)
 			return nil
 		}
 		tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
@@ -512,12 +535,28 @@ func runExclude(args []string) error {
 			if prog == "" {
 				prog = "comm:" + c.Comm
 			}
+			if len(c.Members) > 0 {
+				prog = fmt.Sprintf("%s (%d paths)", prog, len(c.Members))
+			}
 			fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\n", c.Rule, prog, c.Count,
 				c.First.Format("2006-01-02 15:04"), c.Last.Format("2006-01-02 15:04"))
 		}
 		tw.Flush()
+		if *clearSug {
+			n := 0
+			for _, c := range cands {
+				if dis.Add(c) {
+					n++
+				}
+			}
+			if err := suggest.SaveDismissed(dismissedPath, dis); err != nil {
+				return err
+			}
+			fmt.Printf("\ncleared %d suggestion(s); they will no longer appear (`exclude suggest -reset` to restore)\n", n)
+			return nil
+		}
 		if !*apply {
-			fmt.Printf("\n%d suggestion(s). Review, then re-run with -apply to add them, or craft your own with `exclude add`.\n", len(cands))
+			fmt.Printf("\n%d suggestion(s). Review, then re-run with -apply to add them, -clear to dismiss them, or craft your own with `exclude add`.\n", len(cands))
 			return nil
 		}
 		items := set.List()
@@ -642,7 +681,7 @@ func runIntel(args []string) error {
 	stateDir := fs.String("state-dir", defaultStateDir, "state directory (feed cache)")
 	inf := addIntelFlags(fs)
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: philonitor intel [flags] update | stats | lookup VALUE...")
+		fmt.Fprintln(os.Stderr, "usage: perch intel [flags] update | stats | lookup VALUE...")
 		fs.PrintDefaults()
 	}
 	sub, pos := parseSub(fs, args, "stats")
@@ -730,7 +769,7 @@ func runClamav(args []string) error {
 	ua := fs.String("user-agent", clamav.DefaultUserAgent, "HTTP User-Agent (the ClamAV CDN rejects unknown agents)")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: philonitor clamav [flags] update | stats")
+		fmt.Fprintln(os.Stderr, "usage: perch clamav [flags] update | stats")
 		fmt.Fprintln(os.Stderr, "  update  download/refresh ClamAV signature databases")
 		fmt.Fprintln(os.Stderr, "  stats   load the local databases and report signature counts")
 		fs.PrintDefaults()
@@ -776,7 +815,7 @@ func runClamav(args []string) error {
 			st := db.Stats()
 			fmt.Fprintf(os.Stderr, "loaded %d DB file(s): md5=%d sha1=%d sha256=%d allow=%d skipped=%d\n",
 				st.Files, st.MD5, st.SHA1, st.SHA256, st.Allow, st.Skipped)
-			fmt.Fprintf(os.Stderr, "use: philonitor run -clamav %s   (or: scan -clamav %s PATH)\n", dbDir, dbDir)
+			fmt.Fprintf(os.Stderr, "use: perch run -clamav %s   (or: scan -clamav %s PATH)\n", dbDir, dbDir)
 		}
 		if failed {
 			return errors.New("one or more databases failed to download")
@@ -810,13 +849,103 @@ func runClamav(args []string) error {
 	}
 }
 
+// ------------------------------------------------------------------ deps
+
+func runDeps(args []string) error {
+	fs := flag.NewFlagSet("deps", flag.ExitOnError)
+	jsonOut := fs.Bool("json", false, "emit the full inventory as JSON")
+	noImages := fs.Bool("no-images", false, "skip container image runtimes (packages only)")
+	noCrictl := fs.Bool("no-crictl", false, "skip the crictl (CRI/Kubernetes) image source")
+	noContainerd := fs.Bool("no-containerd", false, "skip the containerd (ctr) image source")
+	fs.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: perch deps [-json] [-no-images] [-no-crictl] [-no-containerd]")
+		fmt.Fprintln(os.Stderr, "inventory installed system packages (dpkg/rpm/apk/pacman) and container images (docker/podman/containerd/cri)")
+		fs.PrintDefaults()
+	}
+	fs.Parse(args)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	inv := deps.Collect(ctx, deps.Options{DisableCrictl: *noCrictl, DisableContainerd: *noContainerd})
+	if *noImages {
+		inv.Images = nil
+		kept := inv.Sources[:0]
+		for _, s := range inv.Sources {
+			if s.Kind != "images" {
+				kept = append(kept, s)
+			}
+		}
+		inv.Sources = kept
+	}
+
+	if *jsonOut {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(inv)
+	}
+
+	fmt.Printf("dependency inventory @ %s\n", inv.Collected.Format("2006-01-02 15:04:05"))
+	fmt.Println("\nsources:")
+	stw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(stw, "  SOURCE\tKIND\tCOUNT\tNOTE")
+	for _, s := range inv.Sources {
+		note := "ok"
+		if s.Err != "" {
+			note = "error: " + s.Err
+		}
+		fmt.Fprintf(stw, "  %s\t%s\t%d\t%s\n", s.Name, s.Kind, s.Count, note)
+	}
+	stw.Flush()
+
+	fmt.Printf("\npackages (%d):\n", len(inv.Packages))
+	ptw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(ptw, "  MANAGER\tNAME\tVERSION\tARCH")
+	for _, p := range inv.Packages {
+		fmt.Fprintf(ptw, "  %s\t%s\t%s\t%s\n", p.Manager, p.Name, dash(p.Version), dash(p.Arch))
+	}
+	ptw.Flush()
+
+	fmt.Printf("\nimages (%d):\n", len(inv.Images))
+	itw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(itw, "  RUNTIME\tIMAGE\tID\tSIZE\tCTRS")
+	for _, im := range inv.Images {
+		ref := im.Repository
+		if ref == "" {
+			ref = "<none>"
+		}
+		if im.Tag != "" {
+			ref += ":" + im.Tag
+		}
+		fmt.Fprintf(itw, "  %s\t%s\t%s\t%s\t%d\n", im.Runtime, ref, dash(im.ID), humanSize(im.Size), im.Containers)
+	}
+	itw.Flush()
+	return nil
+}
+
+// humanSize renders a byte count as a compact human-readable string.
+func humanSize(n int64) string {
+	if n <= 0 {
+		return "-"
+	}
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%dB", n)
+	}
+	div, exp := int64(unit), 0
+	for m := n / unit; m >= unit; m /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f%cB", float64(n)/float64(div), "KMGTPE"[exp])
+}
+
 // ------------------------------------------------------------------ mitre
 
 func runMitre(args []string) error {
 	fs := flag.NewFlagSet("mitre", flag.ExitOnError)
 	gaps := fs.Bool("gaps", false, "list uncovered techniques")
 	layer := fs.String("layer", "", "write an ATT&CK Navigator layer (JSON) to this file ('-' = stdout)")
-	name := fs.String("name", "philonitor coverage", "layer name")
+	name := fs.String("name", "perch coverage", "layer name")
 	rf := addRuleFlags(fs)
 	fs.Parse(args)
 	set, err := rf.load()

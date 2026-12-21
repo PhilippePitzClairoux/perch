@@ -4,8 +4,8 @@
  * bpf2go generates matching Go structs from these (see internal/probe/gen.go),
  * so any change here is picked up by `go generate`.
  */
-#ifndef __PHILONITOR_H
-#define __PHILONITOR_H
+#ifndef __PERCH_H
+#define __PERCH_H
 
 #define TASK_COMM_LEN   16
 #define PATH_LEN        256
@@ -38,7 +38,7 @@ enum watch_flags {
 	/*
 	 * Emit only when the target pid argument names the monitor itself (or
 	 * is -1, "every process"). Lets frequent syscalls such as kill() be
-	 * watched for attacks on philonitor without shipping every call.
+	 * watched for attacks on perch without shipping every call.
 	 */
 	WATCH_SELF0 = 1 << 3, /* target pid in arg0 */
 	WATCH_SELF1 = 1 << 4, /* target pid in arg1 */
@@ -159,4 +159,4 @@ struct inode_key {
 	__u64 ino;
 };
 
-#endif /* __PHILONITOR_H */
+#endif /* __PERCH_H */

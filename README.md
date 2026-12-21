@@ -1,4 +1,4 @@
-# philonitor
+# perch
 
 An eBPF host monitor and lightweight EDR for Linux. Sensors written in C run in the kernel and collect telemetry on **processes**, **files**, **syscalls** and **network** activity. A Go userspace keeps a process table and runs **detections** on that telemetry:
 
@@ -8,10 +8,10 @@ An eBPF host monitor and lightweight EDR for Linux. Sensors written in C run in 
 - **active response** (opt-in): kill, quarantine, and **block executables** in the kernel with a BPF LSM
 - **self-protection and integrity checks**: the monitor's process and files are shielded, and tampering with the sensor, foreign BPF programs/kprobes, kernel taint, hidden modules and hidden processes are detected
 - **timeline and local web GUI** (opt-in): every event, alert and response is kept in full on a durable, searchable timeline with a loopback-only web console for investigation
-- **exclusions** (allowlist): tune out false positives by rule, process, path, command line, pid or uid — suppressed alerts are still recorded for audit, and the file hot-reloads
+- **exclusions** (allowlist): tune out false positives by rule, process, path, command line or uid — suppressed alerts are still recorded for audit, and the file hot-reloads
 
 ```
- kernel (bpf/philonitor.bpf.c)                     userspace (Go)
+ kernel (bpf/perch.bpf.c)                     userspace (Go)
  ┌──────────────────────────────┐   ring buffer    ┌───────────────────────────────┐
  │ tp_btf sched_process_exec    │ ───────────────▶ │ probe   decode → event.*      │
  │ tp_btf sched_process_exit    │                  │ proc    process table (/proc  │
@@ -44,27 +44,28 @@ No tracefs or debugfs is needed: tracepoints are attached as BTF raw tracepoints
 ```sh
 make vmlinux     # once per kernel (CO-RE makes the binary portable afterwards)
 make build       # go generate (clang → BPF object + Go bindings) + go build
-sudo ./bin/philonitor
+sudo ./bin/perch
 ```
 
-On Debian/Ubuntu: `apt install golang clang llvm libbpf-dev bpftool`.
+On Debian/Ubuntu: `apt install golang clang llvm libbpf-dev bpftool libyara-dev pkg-config`.
 
-YARA support needs libyara and cgo: `apt install libyara-dev pkg-config`, then `make build-yara` (or `go build -tags yara ./cmd/philonitor`). Without the tag the binary is pure Go and `-yara` reports that YARA is not compiled in.
+**The default `make build` is the full build and includes YARA** (cgo + libyara). If you need a dependency-free, pure-Go binary on a host without libyara, use `make build-pure` instead — every other feature is identical, only YARA scanning is stubbed out (`-yara` then reports that YARA is not compiled in). `make build-yara` is kept as an alias of the default build.
 
-Blocking executables and `-protect` need the BPF LSM: the kernel must have `CONFIG_BPF_LSM=y` and `bpf` in its active LSM list (`cat /sys/kernel/security/lsm`; add `lsm=...,bpf` to the kernel command line if missing). Without it, philonitor falls back to killing blocked images on exec.
+Blocking executables and `-protect` need the BPF LSM: the kernel must have `CONFIG_BPF_LSM=y` and `bpf` in its active LSM list (`cat /sys/kernel/security/lsm`; add `lsm=...,bpf` to the kernel command line if missing). Without it, perch falls back to killing blocked images on exec.
 
 ### Commands
 
 | command | |
 |---|---|
-| `philonitor [run]` | monitor the host (default) |
-| `philonitor scan [-yara DIR] [-intel FILE] [-procs] PATH…` | on-demand scan of files or running processes; exit code 2 if anything is flagged |
-| `philonitor quarantine list\|add PATH\|restore ID [-to P]\|delete ID` | manage quarantined files |
-| `philonitor block list\|add -path P [-hash]\|add -sha256 H\|remove V` | manage the executable blocklist (a running monitor picks up changes within 10s) |
-| `philonitor exclude list\|add\|remove\|test\|suggest [-apply]\|bundle [-apply]` | manage the allowlist; `suggest` proposes exclusions from recurring benign alerts, `bundle` consolidates path exclusions that share a directory |
-| `philonitor intel update\|stats\|lookup VALUE…` | download feeds, show counts, look up an IP/domain/URL/hash |
-| `philonitor mitre [-gaps] [-layer FILE]` | ATT&CK coverage report or Navigator layer |
-| `philonitor stop` | stop a running monitor through its control socket (needed with `-protect`) |
+| `perch [run]` | monitor the host (default) |
+| `perch scan [-yara DIR] [-intel FILE] [-procs] PATH…` | on-demand scan of files or running processes; exit code 2 if anything is flagged |
+| `perch quarantine list\|add PATH\|restore ID [-to P]\|delete ID` | manage quarantined files |
+| `perch block list\|add -path P [-hash]\|add -sha256 H\|remove V` | manage the executable blocklist (a running monitor picks up changes within 10s) |
+| `perch exclude list\|add\|remove ID\|INDEX\|test\|suggest [-apply]\|bundle [-apply]` | manage the allowlist; `remove` takes an ID or a list index; `suggest` proposes exclusions from recurring benign alerts, `bundle` consolidates path exclusions that share a directory |
+| `perch intel update\|stats\|lookup VALUE…` | download feeds, show counts, look up an IP/domain/URL/hash |
+| `perch deps [-json] [-no-images] [-no-crictl] [-no-containerd]` | inventory system packages (dpkg/rpm/apk/pacman) and container images (docker/podman/containerd/cri) |
+| `perch mitre [-gaps] [-layer FILE]` | ATT&CK coverage report or Navigator layer |
+| `perch stop` | stop a running monitor through its control socket (needed with `-protect`) |
 
 ### Flags
 
@@ -76,7 +77,7 @@ Blocking executables and `-protect` need the BPF LSM: the kernel must have `CONF
 | `-min-severity` | low | `info\|low\|medium\|high\|critical` |
 | `-disable` | | comma-separated rule IDs to turn off |
 | `-exclusions` | `<state-dir>/exclusions.yml` | YAML allowlist that suppresses matching alerts and response (hot-reloaded) |
-| `-show-excluded` | false | still print alerts suppressed by exclusions (no response) |
+| `-show-excluded` | false | print the full detail of excluded alerts (otherwise shown as a one-line INFO false-positive marker; never any response) |
 | `-dedup` | 1m | suppress repeats of the same (rule, key) |
 | `-stats` | 0 (off) | print top syscalls / processes at this interval |
 | `-syscall-rate` | 100000 | per-process syscalls/s threshold for `SYSCALL_FLOOD` |
@@ -91,7 +92,7 @@ Blocking executables and `-protect` need the BPF LSM: the kernel must have `CONF
 | **scanning** | | |
 | `-scan` | true | hash and inspect every executed image (and the script, for shebang scripts) |
 | `-sweep` | true | also scan the images of processes already running at startup |
-| `-yara` | | YARA rule files/directories, e.g. `rules/yara` (needs a `-tags yara` build) |
+| `-yara` | | YARA rule files/directories, e.g. `rules/yara` (built in by default; absent only in `make build-pure`) |
 | `-verify-packages` | true | check executed system binaries against dpkg md5sums / `rpm -V` |
 | `-scan-workers` `-scan-max-size` `-scan-exclude` | 2, 128 MiB, | scanner tuning |
 | **threat intel** | | |
@@ -103,12 +104,12 @@ Blocking executables and `-protect` need the BPF LSM: the kernel must have `CONF
 | `-respond` | | `kill,quarantine,block` for images that match intel or YARA at `-respond-severity` (default high) or above |
 | `-kill-on` | | also kill processes that trigger these rule IDs (with `-respond kill`) |
 | `-respond-exclude` | | path prefixes that are never killed or quarantined |
-| `-protect` | false | BPF LSM self-protection: deny signals, ptrace and writes to philonitor's binary and rules |
-| `-state-dir` | /var/lib/philonitor | quarantine, blocklist, intel cache |
+| `-protect` | false | BPF LSM self-protection: deny signals, ptrace and writes to perch's binary and rules |
+| `-state-dir` | /var/lib/perch | quarantine, blocklist, intel cache, contacted-host registry (`hosts.json`), dependency inventory (`deps.json`) |
 | **integrity** | | |
 | `-integrity` | true | own-file hashes, canary heartbeat, BPF program/kprobe inventory, kernel taint, hidden modules/processes |
 | `-integrity-interval` | 30s | |
-| `-control` | /run/philonitor.sock | root-only control socket for `philonitor stop` |
+| `-control` | /run/perch.sock | root-only control socket for `perch stop` |
 | **timeline** | | |
 | `-timeline` | false | record every event, alert and response to a durable timeline and serve a local web GUI |
 | `-timeline-addr` | 127.0.0.1:7117 | web GUI bind address (`''` = persist only, no GUI); keep it on loopback |
@@ -117,8 +118,8 @@ Blocking executables and `-protect` need the BPF LSM: the kernel must have `CONF
 | `-timeline-max-size` | 512 MiB | rotate the NDJSON file past this (one `.1` kept) |
 
 ```sh
-sudo ./bin/philonitor -events exec,net -stats 10s
-sudo ./bin/philonitor -json | jq 'select(.kind=="alert" and .severity=="CRITICAL")'
+sudo ./bin/perch -events exec,net -stats 10s
+sudo ./bin/perch -json | jq 'select(.kind=="alert" and .severity=="CRITICAL")'
 ```
 
 ## ATT&CK rule pack
@@ -126,9 +127,9 @@ sudo ./bin/philonitor -json | jq 'select(.kind=="alert" and .severity=="CRITICAL
 `rules/attack/` contains about 140 YAML rules, organised by tactic (initial access, execution, persistence, privilege escalation, defense evasion, credential access, discovery, lateral movement, collection, command and control, exfiltration, impact). They cover the Linux techniques that this telemetry can observe. Load them with `-rules rules`. Check what is covered, including the built-in, scanner and integrity rules, with:
 
 ```sh
-philonitor mitre -rules rules            # per-tactic report
-philonitor mitre -rules rules -gaps      # include uncovered techniques
-philonitor mitre -rules rules -sigma ~/sigma/rules/linux -layer layer.json   # ATT&CK Navigator
+perch mitre -rules rules            # per-tactic report
+perch mitre -rules rules -gaps      # include uncovered techniques
+perch mitre -rules rules -sigma ~/sigma/rules/linux -layer layer.json   # ATT&CK Navigator
 ```
 
 ## File scanning, YARA and package integrity
@@ -147,27 +148,27 @@ Before any I/O, the image path is classified (`internal/pathclass`) so images on
 | `PROCESS_IMAGE_DELETED` | (startup sweep) a process runs from a deleted or memfd image |
 | `UNSIGNED_KERNEL_MODULE` | `finit_module` of a module without an appended signature |
 
-`rules/yara/linux_threats.yar` ships generic rules (miners, Mirai, LD_PRELOAD and LKM rootkits, reverse-shell scripts, PHP web shells, ransomware notes, backdoored sshd). Any YARA rule set works, including ones written for LOKI/THOR: the externals `filename`, `filepath`, `extension`, `filetype` and `owner` are defined. Sources that fail to compile are skipped with a warning. YARA rules distributed in OTX pulses or MISP events are compiled in as well.
+`rules/yara/linux_threats.yar` ships generic rules (miners, Mirai, LD_PRELOAD and LKM rootkits, reverse-shell scripts, PHP web shells, ransomware notes, backdoored sshd, known C2-framework artifacts (Meterpreter, Sliver, Mythic, Merlin, Havoc, …), ptrace/process_vm_writev injectors, and shell-profile backdoors), plus a couple of broad `PERCH_Generic_*` heuristics (generic C2/RAT strings, memfd fileless execution) kept separate at medium severity because they cast a wide net and can match benign network/container tooling — tune or exclude them with a glob like `YARA_MATCH:PERCH_Generic_*`. Any YARA rule set works, including ones written for LOKI/THOR: the externals `filename`, `filepath`, `extension`, `filetype` and `owner` are defined. Sources that fail to compile are skipped with a warning. YARA rules distributed in OTX pulses or MISP events are compiled in as well. Each matching rule raises its own alert whose rule id names the YARA rule — `YARA_MATCH:<rule_name>` (e.g. `YARA_MATCH:PERCH_XMRig_Miner`) — so the specific rule shows up directly in the CLI and GUI; an exclusion glob such as `YARA_MATCH*` still suppresses them all, while `YARA_MATCH:PERCH_XMRig_Miner` targets one.
 
-`philonitor scan` runs the same checks on demand:
+`perch scan` runs the same checks on demand:
 
 ```sh
-philonitor scan -yara rules/yara -intel iocs/ /tmp /var/www /home   # executables, scripts, libraries, modules
-philonitor scan -yara rules/yara -procs                             # images of running processes
-philonitor scan -all -json /srv/upload | jq 'select(.findings)'
+perch scan -yara rules/yara -intel iocs/ /tmp /var/www /home   # executables, scripts, libraries, modules
+perch scan -yara rules/yara -procs                             # images of running processes
+perch scan -all -json /srv/upload | jq 'select(.findings)'
 ```
 
 ## ClamAV signatures
 
-philonitor can use ClamAV's signature corpus with **no C dependency**. Point `-clamav` (on `run` or `scan`) at ClamAV hash-signature databases — the whole-file MD5 (`.hdb`) and SHA1/SHA256 (`.hsb`) sets, including those packed inside `.cvd`/`.cld` containers — and matched files raise `CLAMAV_SIGNATURE_MATCH`. The `.fp`/`.sfp` false-positive (allow) lists are honoured, so an allowlisted hash never fires. Matching reuses the digests philonitor already computes, so it adds no extra I/O.
+perch can use ClamAV's signature corpus with **no C dependency**. Point `-clamav` (on `run` or `scan`) at ClamAV hash-signature databases — the whole-file MD5 (`.hdb`) and SHA1/SHA256 (`.hsb`) sets, including those packed inside `.cvd`/`.cld` containers — and matched files raise `CLAMAV_SIGNATURE_MATCH`. The `.fp`/`.sfp` false-positive (allow) lists are honoured, so an allowlisted hash never fires. Matching reuses the digests perch already computes, so it adds no extra I/O.
 
-`philonitor clamav update` downloads and refreshes the official databases from the ClamAV CDN (the same `main.cvd`/`daily.cvd` freshclam uses) into `<state-dir>/clamav`, skipping any the mirror reports unchanged. Then point `-clamav` at that directory:
+`perch clamav update` downloads and refreshes the official databases from the ClamAV CDN (the same `main.cvd`/`daily.cvd` freshclam uses) into `<state-dir>/clamav`, skipping any the mirror reports unchanged. Then point `-clamav` at that directory:
 
 ```sh
-sudo ./bin/philonitor clamav update                          # fetch into /var/lib/philonitor/clamav
-./bin/philonitor clamav stats                                # signature counts on disk
-sudo ./bin/philonitor run -clamav /var/lib/philonitor/clamav # use them
-./bin/philonitor scan -clamav main.cvd,daily.cvd /usr/bin    # or point at specific files
+sudo ./bin/perch clamav update                          # fetch into /var/lib/perch/clamav
+./bin/perch clamav stats                                # signature counts on disk
+sudo ./bin/perch run -clamav /var/lib/perch/clamav # use them
+./bin/perch scan -clamav main.cvd,daily.cvd /usr/bin    # or point at specific files
 ```
 
 The CDN rejects requests with an unrecognised `User-Agent` (HTTP 403); the downloader sends a freshclam-compatible one by default (`-user-agent` to override). Only whole-file hash signatures are used; body/logical signatures (`.ndb`, `.ldb`) and PE section-hash signatures (`.hmb`, `.mdb`, `.msb`) need the full ClamAV matcher and are skipped (counted in the load summary). This covers the large hash-identified-malware subset of the corpus in pure, in-process Go. Point `-clamav` at specific databases if memory matters — the full daily set loads millions of hashes into memory.
@@ -176,36 +177,36 @@ The CDN rejects requests with an unrecognised `User-Agent` (HTTP 403); the downl
 
 | source | flag |
 |---|---|
-| AlienVault OTX: subscribed pulses, incremental sync, cached for offline restarts | `OTX_API_KEY=… philonitor …` or `-otx-key-file` |
+| AlienVault OTX: subscribed pulses, incremental sync, cached for offline restarts | `OTX_API_KEY=… perch …` or `-otx-key-file` |
 | STIX 2.1 bundles (indicator patterns and SCOs), MISP event JSON, OTX pulse exports | `-intel FILE_OR_DIR` |
 | plain text / CSV / hosts-file lists (every field that looks like an IP, CIDR, domain, URL or hash) | `-intel` or `-intel-url URL` |
 
-Indicators are matched by `INTEL_NETWORK` (connections and UDP sends to an indicator IP or CIDR), `INTEL_CMDLINE` (URLs, hostnames and IPs in command lines; a domain indicator also matches its subdomains) and `INTEL_FILE_HASH`. Each alert names the pulse or report, the malware tags and the ATT&CK ids from the feed. `philonitor intel update` populates the cache, and `philonitor intel lookup 203.0.113.7 evil.example` queries it.
+Indicators are matched by `INTEL_NETWORK` (connections and UDP sends to an indicator IP or CIDR), `INTEL_CMDLINE` (URLs, hostnames and IPs in command lines; a domain indicator also matches its subdomains) and `INTEL_FILE_HASH`. Each alert names the pulse or report, the malware tags and the ATT&CK ids from the feed. `perch intel update` populates the cache, and `perch intel lookup 203.0.113.7 evil.example` queries it.
 
 ## Active response
 
 Nothing is done unless you ask for it:
 
-- `-respond kill`: SIGKILL, sent through a pidfd after checking that the pid still runs the scanned inode, so a reused pid is never hit. pid 1, philonitor itself, its ancestors and `-respond-exclude` paths are never killed. `-kill-on RULE,…` also kills on engine alerts, for example `-kill-on REVERSE_SHELL,CRYPTOMINER_EXECUTED`.
-- `-respond quarantine`: the file is copied into `<state-dir>/quarantine/<id>/` (0700 directory, file mode 0400) with JSON metadata (original path, mode, owner, SHA-256, reason). The original is then made non-executable and removed. Files verified against the package database are never quarantined. `philonitor quarantine restore ID` puts a file back with its mode and owner.
+- `-respond kill`: SIGKILL, sent through a pidfd after checking that the pid still runs the scanned inode, so a reused pid is never hit. pid 1, perch itself, its ancestors and `-respond-exclude` paths are never killed. `-kill-on RULE,…` also kills on engine alerts, for example `-kill-on REVERSE_SHELL,CRYPTOMINER_EXECUTED`.
+- `-respond quarantine`: the file is copied into `<state-dir>/quarantine/<id>/` (0700 directory, file mode 0400) with JSON metadata (original path, mode, owner, SHA-256, reason). The original is then made non-executable and removed. Files verified against the package database are never quarantined. `perch quarantine restore ID` puts a file back with its mode and owner.
 - `-respond block`: the inode goes into the kernel `blocked_inodes` map. The BPF LSM then denies its execution (`bprm_check_security`) and executable mappings (`mmap_file`). On kernels where `mmap_file` cannot be attached, all opens are denied instead.
-- The **blocklist** (`philonitor block add -path /opt/x` or `-sha256 H`) is persistent. Path entries are enforced in the kernel at startup. Hash entries kill the process and block the inode wherever a matching file is executed.
+- The **blocklist** (`perch block add -path /opt/x` or `-sha256 H`) is persistent. Path entries are enforced in the kernel at startup. Hash entries kill the process and block the inode wherever a matching file is executed.
 
 Denials produce `ENFORCEMENT_DENIED` alerts.
 
 ## Self-protection and integrity
 
-- `-protect` attaches BPF LSM hooks. Signals that would stop philonitor are denied unless they come from philonitor itself or pid 1, so stop it with `philonitor stop` or your service manager. ptrace and `/proc/<pid>/mem` access are denied, and so are write, unlink, rename and truncate of its binary, rules, YARA files and feeds.
+- `-protect` attaches BPF LSM hooks. Signals that would stop perch are denied unless they come from perch itself or pid 1, so stop it with `perch stop` or your service manager. ptrace and `/proc/<pid>/mem` access are denied, and so are write, unlink, rename and truncate of its binary, rules, YARA files and feeds.
 - With or without `-protect`, rules report attempts: `SELF_SIGNAL`, `SELF_TRACE` (ptrace, `process_vm_readv`/`writev`), `BPF_OBJECT_TAMPERING` (`BPF_LINK_DETACH`, `BPF_PROG_DETACH`, `*_GET_FD_BY_ID` by other processes), and `SELF_FILE_TAMPERED`. The binary and rule files are also re-hashed every interval.
 - `SENSOR_BLIND`: a canary exec with a random nonce runs every interval and must come back through the kernel pipeline. If two in a row are missed, telemetry is not arriving: the BPF programs were detached, the ring buffer was tampered with, or the host is badly overloaded.
-- `SELF_PROTECTION_MAP_TAMPERED`: the enforcement inode maps (`protected_inodes`, `blocked_inodes`) are plain BPF hash maps, so a process with `CAP_BPF` can delete their entries with `bpftool` and silently disable blocking — detection alone would miss the deletion itself. Every interval philonitor re-applies its authoritative entries and reports how many had been removed; enforcement is restored in the same pass. (The signal/ptrace guard needs no such repair: `self_tgid` lives in a frozen `.rodata` map that the kernel refuses to let userspace rewrite.)
-- `SENSOR_EVENTS_DROPPED`: each BPF object counts the events it could not deliver because its ring buffer was full. An attacker can try to bury activity under an event flood; if the counter grows between intervals, philonitor reports the gap so dropped telemetry is never silent.
+- `SELF_PROTECTION_MAP_TAMPERED`: the enforcement inode maps (`protected_inodes`, `blocked_inodes`) are plain BPF hash maps, so a process with `CAP_BPF` can delete their entries with `bpftool` and silently disable blocking — detection alone would miss the deletion itself. Every interval perch re-applies its authoritative entries and reports how many had been removed; enforcement is restored in the same pass. (The signal/ptrace guard needs no such repair: `self_tgid` lives in a frozen `.rodata` map that the kernel refuses to let userspace rewrite.)
+- `SENSOR_EVENTS_DROPPED`: each BPF object counts the events it could not deliver because its ring buffer was full. An attacker can try to bury activity under an event flood; if the counter grows between intervals, perch reports the gap so dropped telemetry is never silent.
 - `SENSOR_PROGRAM_REMOVED`, `BPF_PROGRAM_LOADED` (new kprobe/tracing/LSM programs by others, the usual eBPF-rootkit vector), and `KPROBE_OR_FTRACE_HOOK_ADDED` (new entries in kprobes/list, kprobe_events, uprobe_events, enabled_functions).
 - `KERNEL_TAINTED` (new taint bits, high severity for unsigned, out-of-tree or forced modules), `HIDDEN_KERNEL_MODULE` (live in `/sys/module` but unlinked from `/proc/modules`), `HIDDEN_PROCESS` (alive and reachable as `/proc/<pid>`, but missing from the `/proc` listing), and `LD_PRELOAD_ACTIVE`.
 
 ## Behavioural analytics (statistical baselines)
 
-Signatures catch *known-bad*; behavioural analytics catch *unusual-for-this-host*. With `-behavior` (on by default) philonitor builds a per-executable statistical baseline from the live event stream — which child processes each program spawns, which destination ports it dials — and raises an alert when a program with a **mature** baseline does something it has never done:
+Signatures catch *known-bad*; behavioural analytics catch *unusual-for-this-host*. With `-behavior` (on by default) perch builds a per-executable statistical baseline from the live event stream — which child processes each program spawns, which destination ports it dials — and raises an alert when a program with a **mature** baseline does something it has never done:
 
 - **`UNUSUAL_CHILD_PROCESS`** — e.g. a web server or database that suddenly spawns `bash` or `nc` (classic web-shell / living-off-the-land). `T1059`, `T1203`.
 - **`UNUSUAL_OUTBOUND_CONNECTION`** — e.g. a daemon that only ever used `:443` connecting to `:4444`. `T1071`, `T1571`.
@@ -218,19 +219,22 @@ Anomalies are ordinary alerts: they print, drive response if configured, land on
 
 Not every detection is malicious on your hosts — a CI runner that execs from a temp dir, a health probe that reads a sensitive file. Exclusions let you silence those without disabling a whole rule (`-disable`) or widening the code-level allowlists.
 
-An exclusion matches an alert when **every** criterion it sets matches (and within a criterion, any value matches). An exclusion with no criteria is rejected, so a blank entry can never silence everything. Matchable fields: `rules` (rule IDs, glob, case-insensitive), `comm`, `exe` (path, glob like `/opt/app/*`), `cmdline` (substring), `pid`, `uid`.
+An exclusion matches an alert when **every** criterion it sets matches (and within a criterion, any value matches). An exclusion with no criteria is rejected, so a blank entry can never silence everything. Matchable fields: `rules` (rule IDs, glob, case-insensitive), `comm`, `exe` (path, glob like `/opt/app/*`), `cmdline` (substring), `uid`.
 
 Manage them with the `exclude` subcommand (writes the YAML file) or edit the file by hand — a running monitor reloads it within ~10s:
 
 ```sh
 # a CI runner's temp-exec is expected
-sudo ./bin/philonitor exclude add -id ci -reason "CI runner" -rule EXEC_FROM_TMP -exe '/opt/ci/*'
+sudo ./bin/perch exclude add -id ci -reason "CI runner" -rule EXEC_FROM_TMP -exe '/opt/ci/*'
 # a health check that opens a sensitive path
-sudo ./bin/philonitor exclude add -reason "health probe" -comm healthcheck -cmdline '--probe'
-sudo ./bin/philonitor exclude list
-sudo ./bin/philonitor exclude test -rule EXEC_FROM_TMP -exe /opt/ci/runner   # -> EXCLUDED by: CI runner
-sudo ./bin/philonitor exclude remove ci
+sudo ./bin/perch exclude add -reason "health probe" -comm healthcheck -cmdline '--probe'
+sudo ./bin/perch exclude list
+sudo ./bin/perch exclude test -rule EXEC_FROM_TMP -exe /opt/ci/runner   # -> EXCLUDED by: CI runner
+sudo ./bin/perch exclude remove ci
+sudo ./bin/perch exclude remove 0            # by list index
 ```
+
+Each exclusion ANDs its set matchers: `rules` **and** `comm` **and** `exe` **and** `cmdline` **and** `uid` must all match for an alert to be suppressed (values within one field OR; an unset field is a wildcard). So an exclusion can be scoped to specific rule(s) *and* a specific path/comm/command line at once.
 
 The file (`-exclusions`, default `<state-dir>/exclusions.yml`) is plain YAML:
 
@@ -245,23 +249,27 @@ exclusions:
     cmdline: ["--probe"]
 ```
 
-- A matched alert is **not printed and does not drive active response** (kill / quarantine / block, including `-kill-on` and scanner verdicts for a matching image). Explicit `block`-list entries and `-respond-exclude` behave as before.
-- Excluded alerts are **still recorded on the timeline** (marked `excluded` with the reason) so suppression is auditable and reversible. Run with `-show-excluded` to also print them to the console.
+- A matched alert **does not drive active response** (kill / quarantine / block, including `-kill-on` and scanner verdicts for a matching image) and is demoted to a one-line INFO marker rather than a full alert. Explicit `block`-list entries and `-respond-exclude` behave as before.
+- Excluded alerts are **still recorded on the timeline** (marked `excluded` with the reason) so suppression is auditable and reversible. They are also printed to the console as a one-line **INFO** false-positive marker (naming the rule and the exclusion that matched); run with `-show-excluded` to print the full alert detail instead.
 
 ### Automatic exclusion suggestions
 
-philonitor proposes exclusions for you — it never applies them on its own. When a non-malware rule keeps firing for the same program, the running monitor logs a one-time hint (`-suggest-exclusions`, on by default; threshold `-suggest-threshold`, default 25):
+perch proposes exclusions for you — it never applies them on its own. When a non-malware rule keeps firing for the same program, the running monitor logs a one-time hint (`-suggest-exclusions`, on by default; threshold `-suggest-threshold`, default 25):
 
 ```
-exclusion suggestion ... rule=EXEC_FROM_TMP exe=/opt/ci/runner count=25 hint="philonitor exclude add -rule EXEC_FROM_TMP -exe /opt/ci/runner"
+exclusion suggestion ... rule=EXEC_FROM_TMP exe=/opt/ci/runner count=25 hint="perch exclude add -rule EXEC_FROM_TMP -exe /opt/ci/runner"
 ```
 
 For a full report, `exclude suggest` mines the timeline file (so `-timeline` must be or have been enabled) and lists every `(rule, program)` pair that fired at least `-min` times, skipping anything already covered by the current exclusions:
 
 ```sh
-sudo ./bin/philonitor exclude suggest -min 25            # review candidates
-sudo ./bin/philonitor exclude suggest -min 25 -apply     # append them to the exclusions file
+sudo ./bin/perch exclude suggest -min 25            # review candidates
+sudo ./bin/perch exclude suggest -min 25 -apply     # append them to the exclusions file
+sudo ./bin/perch exclude suggest -min 25 -clear     # dismiss the listed suggestions so they stop appearing
+sudo ./bin/perch exclude suggest -reset             # forget everything previously cleared
 ```
+
+Suggestions are recomputed from the timeline each time, so a candidate you don't want would keep coming back. `-clear` records the listed suggestions in `<state-dir>/suggest-dismissed.json` and `exclude suggest` (and the GUI) filter them out from then on; `-reset` empties that file so they can be suggested again. The GUI mirrors this: each suggestion has a **clear** button, plus **clear all** and **restore cleared** actions in the section header.
 
 Tamper, self-protection, malware-identity (intel/YARA) and kernel-integrity signals are **never** suggested — silencing those is almost always wrong, so they must be excluded by hand if truly needed.
 
@@ -270,33 +278,34 @@ Tamper, self-protection, malware-identity (intel/YARA) and kernel-integrity sign
 Over time a path allowlist accumulates near-duplicates — one entry per Steam game, per plugin, per build output. `exclude bundle` finds groups of path (exe) exclusions that share a directory and proposes replacing each group with a single prefix exclusion:
 
 ```sh
-sudo ./bin/philonitor exclude bundle -group-min 3          # review proposed consolidations
-sudo ./bin/philonitor exclude bundle -group-min 3 -apply   # replace each group with one prefix
+sudo ./bin/perch exclude bundle -group-min 3          # review proposed consolidations
+sudo ./bin/perch exclude bundle -group-min 3 -apply   # replace each group with one prefix
 ```
 
-So a dozen `…/Steam/steamapps/common/<game>/…` entries collapse into one `…/Steam/steamapps/common/*`. The suggested prefix is the groups' longest common directory, but it can **never widen into a shared directory**: it always stops one segment past the deepest "broad" directory, so `/`, `/home/<user>`, `/home/<user>/.local`, `/home/<user>/.local/share`, `/usr/bin`, `/opt` and the like are off-limits as bundle targets, and two unrelated apps under `~/.local/share` are never merged. Only exclusions constrained purely by path (optionally with the same rule set) are bundled; one that also narrows by comm/cmdline/pid/uid is left alone. The Exclusions tab of the web GUI shows the same proposals under **Consolidate**, each with a one-click **bundle** button.
+So a dozen `…/Steam/steamapps/common/<game>/…` entries collapse into one `…/Steam/steamapps/common/*`. The suggested prefix is the groups' longest common directory, but it can **never widen into a shared directory**: it always stops one segment past the deepest "broad" directory, so `/`, `/home/<user>`, `/home/<user>/.local`, `/home/<user>/.local/share`, `/usr/bin`, `/opt` and the like are off-limits as bundle targets, and two unrelated apps under `~/.local/share` are never merged. Only exclusions constrained purely by path (optionally with the same rule set) are bundled; one that also narrows by comm/cmdline/uid is left alone. The Exclusions tab of the web GUI shows the same proposals under **Consolidate**, each with a one-click **bundle** button.
 
 ## Timeline and web GUI
 
-With `-timeline`, philonitor keeps a complete record of everything it observes — every raw event, every alert, and every response action — and serves a local web console to search and investigate it.
+With `-timeline`, perch keeps a complete record of everything it observes — every raw event, every alert, and every response action — and serves a local web console to search and investigate it.
 
 ```sh
-sudo ./bin/philonitor run -rules rules -respond kill,quarantine,block -timeline
+sudo ./bin/perch run -rules rules -respond kill,quarantine,block -timeline
 #  → timeline web GUI  url=http://127.0.0.1:7117
 ```
 
 - **Durable, lossless.** Each record is appended as one NDJSON line to `<state-dir>/timeline.ndjson` (mode `0600`) and keeps the full original event/alert JSON under a `raw` field, so nothing is thrown away. The file rotates to `timeline.ndjson.1` once it passes `-timeline-max-size`. On restart the most recent records are reloaded so the console keeps context.
 - **Compression.** Pass `-timeline-compress` (or give `-timeline-file` a `.gz` name) to gzip the on-disk timeline — roughly an 8× saving on this very repetitive JSON. The writer flushes after every record so the stream stays valid and readable live; a restart appends a new gzip member (multistream), and all readers (reload, `exclude suggest`) transparently decompress.
 - **In-memory index.** The newest `-timeline-max` records (default 50 000) are held in memory for instant search; older ones remain on disk.
-- **Web console** (`http://127.0.0.1:7117`) with six tabs, a shared live-refresh toggle, and client-side filtering:
-  - **Timeline** — filter by kind (event / alert / response), minimum severity, type, PID, and a free-text search that matches the whole record including the raw JSON (process names, argv, filenames, IPs, rule IDs). Click any row to see every field and the pretty-printed raw payload, with MITRE ATT&CK techniques linked out.
+- **Web console** (`http://127.0.0.1:7117`) with seven tabs, a shared live-refresh toggle, and client-side filtering:
+  - **Timeline** — filter by kind (event / alert / response), minimum severity, type, PID, and a free-text search that matches the whole record including the raw JSON (process names, argv, filenames, IPs, rule IDs), and a **hide excluded** toggle to drop alerts an exclusion already suppressed. Click any row to see every field, the process ancestry (the alerting process and its parent chain, shown by default and collapsible), and MITRE ATT&CK techniques linked out; the full raw JSON payload is tucked behind a **show raw** toggle so the useful fields are not buried. **Right-click an alert** (or use the button in its detail pane) to jump to the Exclusions tab with an add-form prefilled from that alert — rule id, comm, exe, cmdline and uid — ready to review and save.
   - **Processes** — a live `htop`-style process tree read from `/proc` (pid, ppid, user, state, threads, RSS, CPU seconds, command), sortable by CPU / memory / pid / alert count or shown as a tree. Processes that have fired detections are flagged with an alert count so you can pivot from "what's running" to "what tripped a rule".
   - **Connections** — a live `netstat`-style view of TCP/UDP sockets (v4 and v6) read from `/proc/net`, each mapped to its owning pid/comm via socket inodes, with protocol / state / listening-only filters. When both ends of a connection are visible (e.g. a loopback pair) the **peer** column names the process on the other end, so inter-socket communication is easy to trace.
-  - **Hosts** — a registry of every remote host the box has contacted, aggregated from the live stream: remote IP (flagged **foreign** when it is a routable public address, vs private / CGNAT / link-local / ULA), connection count, the set of ports and protocols, which local processes reached it, and first/last seen. Answers "what external hosts has this machine talked to, and who did it".
-  - **Trends** — time-bucketed charts (inline SVG, no external code) over a selectable window: activity (events / alerts / responses), the process-creation vs network-connection rate, and the top remote hosts by connection count.
-  - **Exclusions** — manage the allowlist from the browser: see the current entries, add one with a form, remove one with a click, one-click-accept the auto-suggestions mined from the timeline, and one-click-**consolidate** groups of path exclusions that share a directory. It reads and writes the same YAML file as the CLI, so the running monitor reloads changes within ~10s. This is the one write-capable part of the GUI; see the hardening note below.
-- **JSON API** behind the GUI: `GET /api/events?q=&kind=&min_severity=&type=&pid=&since=&until=&limit=&offset=` (records newest-first), `GET /api/stats` (counts by kind/severity/type), `GET /api/processes` (process snapshot + per-pid alert counts), `GET /api/connections` (socket snapshot with pid/comm), `GET/POST /api/exclusions` (list / add), `POST /api/exclusions/delete`, `GET /api/suggestions` (proposed exclusions), `GET /api/exclusions/bundles` + `POST /api/exclusions/bundle` (propose / apply path consolidations), `GET /api/hosts` (foreign-host registry), `GET /api/series?window=&buckets=` (time-bucketed trends).
-- **Exposure.** The GUI is read-only except for the Exclusions endpoints. Reads are `GET`/`HEAD`; every write is a `POST` that must carry a custom `X-Philonitor` header and, if an `Origin` is present, be same-origin — a cross-site page cannot set a custom header on a "simple" request without a CORS preflight the server never grants, so this blocks CSRF and DNS-rebinding writes. The server sets `nosniff`/CSP/`no-referrer` headers and renders untrusted strings with `textContent` so a crafted process name cannot run script in the browser. It has **no authentication**: it carries sensitive host telemetry (and now edits the allowlist) and is meant for a loopback bind. Binding `-timeline-addr` to a non-loopback address logs a warning — put it behind SSH port-forwarding or a reverse proxy with auth instead. Use `-timeline-addr ''` to record to disk without a GUI.
+  - **Hosts** — a registry of every remote host the box has contacted, aggregated from the live stream: remote IP **and its reverse-DNS hostname** when one resolves (flagged **foreign** when it is a routable public address, vs private / CGNAT / link-local / ULA), connection count, the set of ports and protocols, which local processes reached it, and first/last seen. Answers "what external hosts has this machine talked to, and who did it". Hostnames are resolved best-effort off the event path and cached; disable with `-resolve-hosts=false`. The registry is **persisted** to `<state-dir>/hosts.json` (every minute and on clean shutdown) and reloaded on start, so the history and the Trends top-hosts chart survive restarts.
+  - **Trends** — time-bucketed charts (inline SVG, no external code) over a selectable window: activity (events / alerts / responses), the process-creation vs network-connection rate, and the top remote hosts by connection count (labelled by hostname when resolved, IP otherwise; hover for both).
+  - **Dependencies** — a software inventory of the host: installed **system packages** (read straight from the package manager's own database — dpkg, apk and pacman with no shelling out; rpm via its CLI when present) and **container images** known to the local runtimes. Images are gathered from Docker and Podman over their unix-socket API — **including rootless and Docker-Desktop** daemons, found via `DOCKER_HOST`/`CONTAINER_HOST`, `XDG_RUNTIME_DIR`, every user's `/run/user/<uid>/` socket, each user's `~/.docker/` sockets and the endpoint of every configured docker **context** — from **containerd** directly via `ctr` (every namespace: `moby`, `k8s.io`, …, so Kubernetes nodes and the Docker containerd image store are covered), and from CRI runtimes via `crictl`. Shows each source's status and count, a searchable package table (manager / name / version / arch) and image table (runtime+namespace / image / tag / id / size / containers-using-it). Re-collected at most once every 30s (**Rescan** forces a refresh) and **persisted** to `<state-dir>/deps.json`, so the last inventory is shown immediately after a restart. Also available as `perch deps [-json]`.
+  - **Exclusions** — manage the allowlist from the browser: see the current entries, add one with a form, **click an entry to load it into the form and update it in place** (the button switches to **Update exclusion**; **Cancel** returns to add mode), remove one with a click, one-click-accept (or **clear**) the auto-suggestions mined from the timeline, and one-click-**consolidate** groups of path exclusions that share a directory (consolidating removes the superseded entries automatically). It reads and writes the same YAML file as the CLI; because the server runs in the monitor process, a change made here reloads **immediately**. This is the one write-capable part of the GUI; see the hardening note below.
+- **JSON API** behind the GUI: `GET /api/events?q=&kind=&min_severity=&type=&pid=&since=&until=&limit=&offset=` (records newest-first), `GET /api/stats` (counts by kind/severity/type), `GET /api/processes` (process snapshot + per-pid alert counts), `GET /api/connections` (socket snapshot with pid/comm), `GET/POST /api/exclusions` (list / add), `POST /api/exclusions/delete`, `GET /api/suggestions` (proposed exclusions) + `POST /api/suggestions/dismiss` (clear one / all / reset), `GET /api/exclusions/bundles` + `POST /api/exclusions/bundle` (propose / apply path consolidations), `GET /api/hosts` (foreign-host registry), `GET /api/series?window=&buckets=` (time-bucketed trends), `GET /api/deps` (system-package + container-image inventory, cached ~30s).
+- **Exposure.** The GUI is read-only except for the exclusion and suggestion-clearing endpoints. Reads are `GET`/`HEAD`; every write is a `POST` that must carry a custom `X-Perch` header and, if an `Origin` is present, be same-origin — a cross-site page cannot set a custom header on a "simple" request without a CORS preflight the server never grants, so this blocks CSRF and DNS-rebinding writes. The server sets `nosniff`/CSP/`no-referrer` headers and renders untrusted strings with `textContent` so a crafted process name cannot run script in the browser. It has **no authentication**: it carries sensitive host telemetry (and now edits the allowlist) and is meant for a loopback bind. Binding `-timeline-addr` to a non-loopback address logs a warning — put it behind SSH port-forwarding or a reverse proxy with auth instead. Use `-timeline-addr ''` to record to disk without a GUI.
 
 ## Custom detections in YAML
 
@@ -317,11 +326,11 @@ message: "{name} launched from a scheduled task: {cmdline}"
 ```
 
 ```sh
-philonitor -rules rules/ -validate     # check rules (no root)
-sudo philonitor -rules rules/
+perch -rules rules/ -validate     # check rules (no root)
+sudo perch -rules rules/
 ```
 
-`rules/` ships 16 example rules across process, network, syscall and file events. Rules can declare the extra syscalls and file paths they need, and philonitor adds those to the kernel-side watch lists at startup.
+`rules/` ships 16 example rules across process, network, syscall and file events. Rules can declare the extra syscalls and file paths they need, and perch adds those to the kernel-side watch lists at startup.
 
 ## Built-in detections
 
@@ -358,7 +367,7 @@ Sample output:
 
 ### Testing the detections
 
-`scripts/simulate.sh` triggers each rule harmlessly. Everything stays on loopback, and temp files are removed when it exits. Run philonitor as root in one terminal, then run the script as a normal user in another:
+`scripts/simulate.sh` triggers each rule harmlessly. Everything stays on loopback, and temp files are removed when it exits. Run perch as root in one terminal, then run the script as a normal user in another:
 
 ```sh
 ./scripts/simulate.sh                 # all default simulations
@@ -367,7 +376,7 @@ Sample output:
 ./scripts/simulate.sh shellnet        # TCP connect to your DNS server's port 53
 ./scripts/simulate.sh yaml            # triggers for the example YAML rules (run with -rules rules)
 ./scripts/simulate.sh attack          # triggers for the ATT&CK pack (run with -rules rules)
-./scripts/simulate.sh yara            # YARA_MATCH (run a -tags yara build with -yara rules/yara)
+./scripts/simulate.sh yara            # YARA_MATCH (default build; pass -yara rules/yara)
 ```
 
 Unit tests for the rule logic and event decoding (no root needed): `go test ./...`. Benchmarks for the hot path: `go test -run ^$ -bench . ./internal/probe ./internal/rules`.
@@ -375,8 +384,8 @@ Unit tests for the rule logic and event decoding (no root needed): `go test ./..
 ## Layout
 
 ```
-bpf/philonitor.bpf.c      eBPF programs (CO-RE)
-bpf/philonitor.h          event structs shared with Go (bpf2go generates the Go types)
+bpf/perch.bpf.c      eBPF programs (CO-RE)
+bpf/perch.h          event structs shared with Go (bpf2go generates the Go types)
 bpf/vmlinux.h             generated from kernel BTF (`make vmlinux`)
 internal/probe            load/attach, ring buffer reader, decoding, map polling
 internal/event            Go event types
@@ -393,25 +402,27 @@ internal/exclude          operator exclusions (allowlist): YAML store + matcher
 internal/behavior         behavioural analytics: per-executable statistical baselines + anomaly rules
 internal/suggest          automatic exclusion suggestions (offline timeline analysis + live tracker)
 internal/integrity        self-protection rules, canary, BPF/kprobe/taint/module/process checks
-internal/timeline         durable (optionally gzip) NDJSON timeline + in-memory index + trends series + local web GUI (6 tabs)
+internal/timeline         durable (optionally gzip) NDJSON timeline + in-memory index + trends series + local web GUI (7 tabs)
+internal/deps             dependency inventory: system packages (dpkg/rpm/apk/pacman) + container images (docker/podman/containerd/cri); persisted to deps.json
 internal/sysmon           /proc snapshots for the process-tree and connections GUI tabs (+ inter-socket peer pairing)
-internal/netmon           foreign-host registry: remote hosts contacted, aggregated by IP
+internal/netmon           foreign-host registry: remote hosts contacted, aggregated by IP (+ reverse-DNS hostnames); persisted to hosts.json across restarts
 internal/users            uid → user name cache
 bpf/enforce.bpf.c         BPF LSM programs: exec/open/mmap blocking, self-protection
 rules/                    example YAML rules; rules/attack: ATT&CK pack; rules/yara: YARA rules
+sigma/                    example Sigma rules (load with -sigma sigma)
 internal/output           text / JSON printer
 internal/syscalls         x86_64 syscall name table
-cmd/philonitor            CLI (run, scan, quarantine, block, intel, mitre, stop)
+cmd/perch            CLI (run, scan, quarantine, block, intel, mitre, stop)
 ```
 
 ### Adding a rule
 
-Write a YAML rule if you can ([RULES.md](RULES.md)). For a Go rule, implement `detect.Rule` (`Meta()`) plus one or more of `ExecRule`, `NetRule`, `SyscallRule`, `FileRule` or `AnyRule`, then add it to `DefaultRules()` in `internal/detect/rules.go`. If a rule needs a syscall's arguments, add the syscall to `defaultWatch()` in `cmd/philonitor/run.go`. It is then sent to userspace as an `event.Syscall`.
+Write a YAML rule if you can ([RULES.md](RULES.md)). For a Go rule, implement `detect.Rule` (`Meta()`) plus one or more of `ExecRule`, `NetRule`, `SyscallRule`, `FileRule` or `AnyRule`, then add it to `DefaultRules()` in `internal/detect/rules.go`. If a rule needs a syscall's arguments, add the syscall to `defaultWatch()` in `cmd/perch/run.go`. It is then sent to userspace as an `event.Syscall`.
 
 ## Design notes & limitations
 
 - **Overhead.** Every syscall goes through `sys_enter`, but only map counter updates happen there. Events go to userspace only for watched syscalls, which are rare by design, and for opens under sensitive prefixes. The prefix check is a single LPM-trie lookup in the kernel. UDP sends are deduplicated per (pid, destination) for 5s in the kernel.
-- **Containers.** When philonitor runs inside a non-init PID namespace, the BPF side translates every PID into that namespace so it matches `/proc`. Events from tasks outside that namespace (host processes, kernel threads) are dropped. They can't be looked up in the monitor's `/proc`, and their global PIDs would collide with namespaced ones.
+- **Containers.** When perch runs inside a non-init PID namespace, the BPF side translates every PID into that namespace so it matches `/proc`. Events from tasks outside that namespace (host processes, kernel threads) are dropped. They can't be looked up in the monitor's `/proc`, and their global PIDs would collide with namespaced ones.
 - **Attempts, not outcomes.** Syscall events come from `sys_enter`, so `ptrace`, `setuid(0)`, `finit_module` and `/etc/shadow` opens are reported even when they fail with `EPERM`. That is intentional for detection, but it means a report is an attempt, not a success.
 - **Paths are as passed.** Sensitive-path matching uses the pathname the caller passed. A relative `openat(dirfd, "shadow")` from inside `/etc` is missed. Resolving the full path would need an LSM/fentry hook on `security_file_open`.
 - **x86_64 only.** This covers the syscall table and the `pt_regs` argument access. Porting to arm64 means a different `-target`/`__TARGET_ARCH_arm64` and another syscall table.

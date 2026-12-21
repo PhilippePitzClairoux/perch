@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/philonitor/philonitor/internal/exclude"
+	"github.com/perch/perch/internal/exclude"
 )
 
 func exe(paths ...string) exclude.Exclusion { return exclude.Exclusion{Exe: paths} }

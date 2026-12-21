@@ -20,21 +20,21 @@ import (
 
 	"github.com/cilium/ebpf"
 
-	"github.com/philonitor/philonitor/internal/behavior"
-	"github.com/philonitor/philonitor/internal/detect"
-	"github.com/philonitor/philonitor/internal/event"
-	"github.com/philonitor/philonitor/internal/exclude"
-	"github.com/philonitor/philonitor/internal/integrity"
-	"github.com/philonitor/philonitor/internal/intel"
-	"github.com/philonitor/philonitor/internal/netmon"
-	"github.com/philonitor/philonitor/internal/output"
-	"github.com/philonitor/philonitor/internal/probe"
-	"github.com/philonitor/philonitor/internal/proc"
-	"github.com/philonitor/philonitor/internal/response"
-	"github.com/philonitor/philonitor/internal/rules"
-	"github.com/philonitor/philonitor/internal/scan"
-	"github.com/philonitor/philonitor/internal/suggest"
-	"github.com/philonitor/philonitor/internal/timeline"
+	"github.com/perch/perch/internal/behavior"
+	"github.com/perch/perch/internal/detect"
+	"github.com/perch/perch/internal/event"
+	"github.com/perch/perch/internal/exclude"
+	"github.com/perch/perch/internal/integrity"
+	"github.com/perch/perch/internal/intel"
+	"github.com/perch/perch/internal/netmon"
+	"github.com/perch/perch/internal/output"
+	"github.com/perch/perch/internal/probe"
+	"github.com/perch/perch/internal/proc"
+	"github.com/perch/perch/internal/response"
+	"github.com/perch/perch/internal/rules"
+	"github.com/perch/perch/internal/scan"
+	"github.com/perch/perch/internal/suggest"
+	"github.com/perch/perch/internal/timeline"
 )
 
 func runMonitor(args []string) error {
@@ -70,15 +70,15 @@ func runMonitor(args []string) error {
 		killRules  = fs.String("kill-on", "", "also kill processes that trigger these rule IDs (needs -respond kill)")
 		respondSev = fs.String("respond-severity", "high", "minimum scanner verdict severity that triggers -respond")
 		respExcl   = fs.String("respond-exclude", "", "path prefixes never killed/quarantined (comma separated)")
-		protect    = fs.Bool("protect", false, "BPF LSM self-protection: deny signals, ptrace and writes to philonitor's process and files")
+		protect    = fs.Bool("protect", false, "BPF LSM self-protection: deny signals, ptrace and writes to perch's process and files")
 		enforce    = fs.Bool("enforce", true, "load the BPF LSM blocker when -respond block or a blocklist is used")
 
 		integ      = fs.Bool("integrity", true, "periodic tamper checks: own files, canary, BPF programs, kprobes, taint, hidden modules/processes")
 		integEvery = fs.Duration("integrity-interval", 30*time.Second, "interval of the integrity checks")
-		ctlPath    = fs.String("control", defaultControlSocket, "control socket for \"philonitor stop\" ('' = off)")
+		ctlPath    = fs.String("control", defaultControlSocket, "control socket for \"perch stop\" ('' = off)")
 
 		exclFile     = fs.String("exclusions", "", "YAML exclusions (allowlist) file; suppresses matching alerts and response (default <state-dir>/exclusions.yml)")
-		showExcluded = fs.Bool("show-excluded", false, "still print alerts suppressed by exclusions (dimmed, no response)")
+		showExcluded = fs.Bool("show-excluded", false, "print the full detail of excluded alerts (they are otherwise shown as a one-line INFO false-positive marker)")
 
 		behave       = fs.Bool("behavior", true, "behavioural analytics: learn a per-executable baseline and flag novel child processes and outbound ports")
 		behaveState  = fs.String("behavior-state", "", "behavioural baseline file (default <state-dir>/behavior.json)")
@@ -93,6 +93,8 @@ func runMonitor(args []string) error {
 		tlCompress = fs.Bool("timeline-compress", false, "gzip the on-disk timeline (also implied when -timeline-file ends in .gz)")
 		tlMax      = fs.Int("timeline-max", 50000, "events kept in memory for the GUI (all are still written to disk)")
 		tlMaxSize  = fs.Int64("timeline-max-size", 512<<20, "rotate the timeline file past this many bytes (one .1 kept)")
+
+		resolveHosts = fs.Bool("resolve-hosts", true, "resolve contacted remote IPs to hostnames via reverse DNS for the Hosts/Trends views (best-effort)")
 	)
 	rf := addRuleFlags(fs)
 	inf := addIntelFlags(fs)
@@ -291,10 +293,19 @@ func runMonitor(args []string) error {
 	if exclPath == "" {
 		exclPath = filepath.Join(*stateDir, "exclusions.yml")
 	}
+	dismissedPath := filepath.Join(filepath.Dir(exclPath), "suggest-dismissed.json")
 	var exclSet atomic.Pointer[exclude.Set]
 	exclSet.Store(exclude.NewSet(nil))
+	var exclMu sync.Mutex
 	var exclMtime time.Time
+	// loadExclusions reloads the file when its mtime has advanced. It is called
+	// both from the periodic poll (catching CLI and hand edits from other
+	// processes) and, via the web server's OnExclusionsChanged hook, the instant
+	// the in-process GUI writes the file — so edits take effect immediately
+	// rather than after the next poll. The mutex serialises those two callers.
 	loadExclusions := func() {
+		exclMu.Lock()
+		defer exclMu.Unlock()
 		st, err := os.Stat(exclPath)
 		if err != nil {
 			if !os.IsNotExist(err) {
@@ -315,11 +326,11 @@ func runMonitor(args []string) error {
 		slog.Info("exclusions loaded", "file", exclPath, "count", set.Len())
 	}
 	loadExclusions()
-	engine.SetExclude(func(ruleID, comm, exe, cmdline string, pid, uid uint32) (bool, string) {
-		return exclSet.Load().Match(ruleID, comm, exe, cmdline, pid, uid)
+	engine.SetExclude(func(ruleID, comm, exe, cmdline string, _, uid uint32) (bool, string) {
+		return exclSet.Load().Match(ruleID, comm, exe, cmdline, uid)
 	})
-	resp.SetExcluded(func(exe, comm string, pid, uid uint32) bool {
-		ok, _ := exclSet.Load().Match("", comm, exe, "", pid, uid)
+	resp.SetExcluded(func(exe, comm string, _, uid uint32) bool {
+		ok, _ := exclSet.Load().Match("", comm, exe, "", uid)
 		return ok
 	})
 
@@ -329,7 +340,9 @@ func runMonitor(args []string) error {
 	// Declared here so the scanner/alert closures below capture it; created
 	// further down once stateDir and ctx are settled.
 	var tlStore *timeline.Store
-	hostReg := netmon.New(netmon.Config{}) // foreign-host registry (fed below)
+	hostReg := netmon.New(netmon.Config{Resolve: *resolveHosts, File: filepath.Join(*stateDir, "hosts.json")}) // foreign-host registry (fed below), persisted across restarts
+	hostReg.StartResolver(ctx)                                                                                 // best-effort reverse DNS, off the event loop
+	hostReg.StartPersister(ctx, time.Minute)                                                                   // periodic + shutdown snapshot
 
 	// ---- intel + YARA
 	if intelMgr.Enabled() {
@@ -440,12 +453,12 @@ func runMonitor(args []string) error {
 				return d
 			},
 		}, func(m detect.Meta, f *detect.Finding) {
-			engine.Raise(m, f, &event.Header{PID: uint32(os.Getpid()), Comm: "philonitor", Time: time.Now()})
+			engine.Raise(m, f, &event.Header{PID: uint32(os.Getpid()), Comm: "perch", Time: time.Now()})
 		})
 		integMon.Baseline()
 	}
 
-	slog.Info("philonitor running", "rules", len(engine.Rules()), "yaml_rules", len(ruleSet.Rules),
+	slog.Info("perch running", "rules", len(engine.Rules()), "yaml_rules", len(ruleSet.Rules),
 		"sigma_skipped", len(ruleSet.Skipped), "processes", procs.Len(), "watched_syscalls", len(cfg.WatchSyscalls),
 		"sensitive_paths", len(cfg.SensitivePaths), "scan", scanner != nil, "yara_rules", yr.Count(),
 		"intel_indicators", intelMgr.Store().Len(), "enforcer", enf != nil, "respond", *respond, "protect", enf != nil && *protect)
@@ -471,7 +484,10 @@ func runMonitor(args []string) error {
 				}
 			}
 			srv := timeline.NewServer(tlStore, *tlAddr, timeline.Options{
-				ExclusionsPath: exclPath, TimelinePath: file, SuggestMin: *suggestAfter, Net: hostReg,
+				ExclusionsPath: exclPath, TimelinePath: file, DismissedPath: dismissedPath,
+				SuggestMin: *suggestAfter, Net: hostReg,
+				DepsPath:            filepath.Join(*stateDir, "deps.json"),
+				OnExclusionsChanged: loadExclusions,
 			})
 			if addr, e := srv.Start(ctx); e != nil {
 				slog.Warn("timeline web GUI", "err", e)
@@ -498,14 +514,18 @@ func runMonitor(args []string) error {
 		for a := range engine.Alerts() {
 			tlStore.AppendAlert(a) // recorded even when excluded, for audit
 			if a.Excluded {
+				// A known false positive: show it, but marked INFO, and never
+				// act on it. -show-excluded expands it to the full alert detail.
 				if *showExcluded {
 					printer.Alert(a)
+				} else {
+					printer.AlertExcluded(a)
 				}
-				continue // suppressed: no console noise, no response
+				continue // suppressed: no response
 			}
 			printer.Alert(a)
 			if c, ok := sugg.Observe(a.Rule.ID, a.Exe, a.Comm, a.Time); ok {
-				hint := "philonitor exclude add -rule " + c.Rule
+				hint := "perch exclude add -rule " + c.Rule
 				if c.Exe != "" {
 					hint += " -exe " + c.Exe
 				} else {

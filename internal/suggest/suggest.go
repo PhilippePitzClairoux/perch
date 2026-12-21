@@ -1,7 +1,7 @@
 // Package suggest proposes exclusions automatically. Recurring alerts that
 // look like benign noise — the same rule firing again and again for the same
 // program — are good exclusion candidates. suggest aggregates them, either
-// offline from the timeline file (for "philonitor exclude suggest") or live
+// offline from the timeline file (for "perch exclude suggest") or live
 // from the alert stream (for runtime hints), and never applies anything on its
 // own: an operator always reviews and confirms.
 package suggest
@@ -18,23 +18,31 @@ import (
 	"sync"
 	"time"
 
-	"github.com/philonitor/philonitor/internal/exclude"
+	"github.com/perch/perch/internal/exclude"
 )
 
-// Candidate is a proposed exclusion with the evidence behind it.
+// Candidate is a proposed exclusion with the evidence behind it. When Members
+// is set, the candidate groups several program paths that fired the same rule
+// under one safe directory prefix: Exe is the prefix glob and Members lists the
+// concrete paths it covers.
 type Candidate struct {
-	Rule  string    `json:"rule"`
-	Exe   string    `json:"exe,omitempty"`
-	Comm  string    `json:"comm,omitempty"`
-	Count int       `json:"count"`
-	First time.Time `json:"first"`
-	Last  time.Time `json:"last"`
+	Rule    string    `json:"rule"`
+	Exe     string    `json:"exe,omitempty"`
+	Comm    string    `json:"comm,omitempty"`
+	Members []string  `json:"members,omitempty"`
+	Count   int       `json:"count"`
+	First   time.Time `json:"first"`
+	Last    time.Time `json:"last"`
 }
 
 // Exclusion renders the candidate as an exclusion entry.
 func (c Candidate) Exclusion() exclude.Exclusion {
+	reason := "auto-suggested from " + itoa(c.Count) + " alerts"
+	if len(c.Members) > 0 {
+		reason += " across " + itoa(len(c.Members)) + " paths"
+	}
 	e := exclude.Exclusion{
-		Reason: "auto-suggested from " + itoa(c.Count) + " alerts",
+		Reason: reason,
 		Rules:  []string{c.Rule},
 		Added:  time.Now(),
 	}
@@ -95,8 +103,9 @@ type alertLine struct {
 
 // FromTimeline reads the NDJSON timeline at path and returns exclusion
 // candidates for alerts that fired at least min times, ignoring alerts already
-// excluded and any that the current exclusion set (cur, may be nil) covers.
-func FromTimeline(path string, min int, cur *exclude.Set) ([]Candidate, error) {
+// excluded, any that the current exclusion set (cur, may be nil) covers, and
+// any suggestion the operator has cleared (dis, may be nil).
+func FromTimeline(path string, min int, cur *exclude.Set, dis *Dismissed) ([]Candidate, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -130,7 +139,7 @@ func FromTimeline(path string, min int, cur *exclude.Set) ([]Candidate, error) {
 		}
 		exe := a.Raw.Exe
 		// Skip if an existing exclusion would already cover this alert.
-		if ok, _ := cur.Match(a.Type, a.Comm, exe, "", 0, 0); ok {
+		if ok, _ := cur.Match(a.Type, a.Comm, exe, "", 0); ok {
 			continue
 		}
 		k, kexe, kcomm := groupKey(a.Type, exe, a.Comm)
@@ -150,15 +159,102 @@ func FromTimeline(path string, min int, cur *exclude.Set) ([]Candidate, error) {
 	if err := sc.Err(); err != nil {
 		return nil, err
 	}
-	var out []Candidate
+
+	// Group the per-(rule,exe) aggregates by detection type, and within each
+	// rule collapse program paths that share a safe common directory into one
+	// prefix suggestion. Comm-only aggregates have no path to group on.
+	byRule := map[string][]*agg{}
+	ruleOrder := []string{}
+	var commAggs []*agg
 	for _, g := range groups {
-		if g.count >= min {
-			out = append(out, Candidate{Rule: g.rule, Exe: g.exe, Comm: g.comm,
-				Count: g.count, First: g.first, Last: g.last})
+		if g.exe != "" {
+			if _, seen := byRule[g.rule]; !seen {
+				ruleOrder = append(ruleOrder, g.rule)
+			}
+			byRule[g.rule] = append(byRule[g.rule], g)
+		} else {
+			commAggs = append(commAggs, g)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Count > out[j].Count })
+	var cands []Candidate
+	for _, rule := range ruleOrder {
+		cands = append(cands, groupByCommonPath(rule, byRule[rule])...)
+	}
+	for _, a := range commAggs {
+		cands = append(cands, Candidate{Rule: a.rule, Comm: a.comm,
+			Count: a.count, First: a.first, Last: a.last})
+	}
+
+	var out []Candidate
+	for _, c := range cands {
+		if c.Count < min { // below the repeat threshold (grouped count counts)
+			continue
+		}
+		if dis.Has(c) { // operator cleared this one
+			continue
+		}
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Count != out[j].Count {
+			return out[i].Count > out[j].Count
+		}
+		return out[i].Rule < out[j].Rule
+	})
 	return out, nil
+}
+
+// groupByCommonPath merges per-exe aggregates for one rule into a single prefix
+// candidate whenever two or more program paths share a safe common directory
+// (determined by the same safeAnchor/commonDir/broadDir machinery the bundle
+// feature uses, so the prefix can never widen into a shared directory like
+// "/usr/bin" or "/home/<user>/.local/share"). Paths that do not group stay as
+// exact-path candidates.
+func groupByCommonPath(rule string, exeAggs []*agg) []Candidate {
+	anchors := map[string][]*agg{}
+	order := []string{}
+	for _, a := range exeAggs {
+		anchor, ok := safeAnchor(a.exe)
+		if !ok {
+			anchor = "\x00" + a.exe // its own bucket; never merges with others
+		}
+		if _, seen := anchors[anchor]; !seen {
+			order = append(order, anchor)
+		}
+		anchors[anchor] = append(anchors[anchor], a)
+	}
+	var out []Candidate
+	for _, anchor := range order {
+		grp := anchors[anchor]
+		if len(grp) >= 2 {
+			paths := make([]string, 0, len(grp))
+			total := 0
+			var first, last time.Time
+			for _, a := range grp {
+				paths = append(paths, a.exe)
+				total += a.count
+				if first.IsZero() || a.first.Before(first) {
+					first = a.first
+				}
+				if a.last.After(last) {
+					last = a.last
+				}
+			}
+			sort.Strings(paths)
+			if prefix := commonDir(paths); prefix != "" && !broadDir(prefix) {
+				out = append(out, Candidate{
+					Rule: rule, Exe: prefix + "/*", Members: paths,
+					Count: total, First: first, Last: last,
+				})
+				continue
+			}
+		}
+		for _, a := range grp { // singleton, or no safe shared prefix
+			out = append(out, Candidate{Rule: rule, Exe: a.exe,
+				Count: a.count, First: a.first, Last: a.last})
+		}
+	}
+	return out
 }
 
 // Tracker surfaces suggestions live from the alert stream. It proposes each

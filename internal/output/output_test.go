@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/philonitor/philonitor/internal/detect"
+	"github.com/perch/perch/internal/detect"
 )
 
 func TestSanitizeStripsControlBytes(t *testing.T) {

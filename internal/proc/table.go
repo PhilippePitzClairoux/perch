@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/philonitor/philonitor/internal/event"
+	"github.com/perch/perch/internal/event"
 )
 
 // Process is what we know about a live (or recently exited) process.

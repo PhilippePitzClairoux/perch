@@ -61,7 +61,7 @@ type Set struct {
 	Syscalls []string
 	Paths    []PathSpec
 	// Skipped lists rules that were not loaded (Sigma rules using fields
-	// or log sources philonitor cannot observe, deprecated rules, ...).
+	// or log sources perch cannot observe, deprecated rules, ...).
 	Skipped []Skip
 }
 

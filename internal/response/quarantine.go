@@ -17,7 +17,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/philonitor/philonitor/internal/scan"
+	"github.com/perch/perch/internal/scan"
 )
 
 // QuarantineEntry describes a quarantined file.

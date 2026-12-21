@@ -9,15 +9,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/philonitor/philonitor/internal/clamav"
-	"github.com/philonitor/philonitor/internal/detect"
-	"github.com/philonitor/philonitor/internal/integrity"
-	"github.com/philonitor/philonitor/internal/intel"
-	"github.com/philonitor/philonitor/internal/rules"
-	"github.com/philonitor/philonitor/internal/scan"
+	"github.com/perch/perch/internal/clamav"
+	"github.com/perch/perch/internal/detect"
+	"github.com/perch/perch/internal/integrity"
+	"github.com/perch/perch/internal/intel"
+	"github.com/perch/perch/internal/rules"
+	"github.com/perch/perch/internal/scan"
 )
 
-const defaultStateDir = "/var/lib/philonitor"
+const defaultStateDir = "/var/lib/perch"
 
 // ruleFlags are shared by run and mitre.
 type ruleFlags struct {
@@ -118,7 +118,7 @@ func (f *intelFlags) config(stateDir string) (intel.Config, error) {
 func loadYara(paths []string, feed []intel.YaraRule) (*scan.Yara, error) {
 	if !scan.YaraSupported {
 		if len(paths) > 0 {
-			return nil, errors.New("YARA support not compiled in: rebuild with -tags yara (needs libyara-dev)")
+			return nil, errors.New("YARA support not compiled in: this is a pure-Go build (make build-pure); use the default build (make build / -tags yara, needs libyara-dev) for YARA")
 		}
 		return nil, nil
 	}

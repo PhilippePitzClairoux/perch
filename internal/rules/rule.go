@@ -11,9 +11,9 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/philonitor/philonitor/internal/detect"
-	"github.com/philonitor/philonitor/internal/event"
-	"github.com/philonitor/philonitor/internal/syscalls"
+	"github.com/perch/perch/internal/detect"
+	"github.com/perch/perch/internal/event"
+	"github.com/perch/perch/internal/syscalls"
 )
 
 var idRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]*$`)

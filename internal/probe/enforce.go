@@ -13,7 +13,7 @@ import (
 	"github.com/cilium/ebpf/ringbuf"
 	"golang.org/x/sys/unix"
 
-	"github.com/philonitor/philonitor/internal/event"
+	"github.com/perch/perch/internal/event"
 )
 
 // EnforceConfig selects the enforcement hooks to attach.
@@ -219,8 +219,8 @@ func (e *Enforcer) Run(out chan<- event.Event) error {
 		if err := load(rec.RawSample, &ev); err != nil {
 			continue
 		}
-		// enforceEventHdr and philonitorEventHdr are the same C struct.
-		h := (*philonitorEventHdr)(unsafe.Pointer(&ev.Hdr))
+		// enforceEventHdr and perchEventHdr are the same C struct.
+		h := (*perchEventHdr)(unsafe.Pointer(&ev.Hdr))
 		out <- &event.Enforce{
 			Header: header(e.bootTime, h),
 			Action: event.EnforceAction(ev.Action),

@@ -13,7 +13,7 @@ import (
 	"github.com/cilium/ebpf"
 )
 
-type philonitorEventHdr struct {
+type perchEventHdr struct {
 	_        structs.HostLayout
 	Type     uint32
 	Pid      uint32
@@ -26,37 +26,37 @@ type philonitorEventHdr struct {
 	Comm     [16]int8
 }
 
-type philonitorEventType uint32
+type perchEventType uint32
 
 const (
-	philonitorEventTypeEVENT_EXEC    philonitorEventType = 1
-	philonitorEventTypeEVENT_EXIT    philonitorEventType = 2
-	philonitorEventTypeEVENT_FORK    philonitorEventType = 3
-	philonitorEventTypeEVENT_SYSCALL philonitorEventType = 4
-	philonitorEventTypeEVENT_NET     philonitorEventType = 5
-	philonitorEventTypeEVENT_FILE    philonitorEventType = 6
-	philonitorEventTypeEVENT_ENFORCE philonitorEventType = 7
+	perchEventTypeEVENT_EXEC    perchEventType = 1
+	perchEventTypeEVENT_EXIT    perchEventType = 2
+	perchEventTypeEVENT_FORK    perchEventType = 3
+	perchEventTypeEVENT_SYSCALL perchEventType = 4
+	perchEventTypeEVENT_NET     perchEventType = 5
+	perchEventTypeEVENT_FILE    perchEventType = 6
+	perchEventTypeEVENT_ENFORCE perchEventType = 7
 )
 
-type philonitorExecEvent struct {
+type perchExecEvent struct {
 	_         structs.HostLayout
-	Hdr       philonitorEventHdr
+	Hdr       perchEventHdr
 	ArgsLen   uint32
 	ArgsTrunc uint32
 	Filename  [256]int8
 	Args      [1024]int8
 }
 
-type philonitorExitEvent struct {
+type perchExitEvent struct {
 	_        structs.HostLayout
-	Hdr      philonitorEventHdr
+	Hdr      perchEventHdr
 	ExitCode int32
 	Signal   uint32
 }
 
-type philonitorFileEvent struct {
+type perchFileEvent struct {
 	_      structs.HostLayout
-	Hdr    philonitorEventHdr
+	Hdr    perchEventHdr
 	Nr     uint32
 	Flags  int32
 	Mode   uint32
@@ -65,7 +65,7 @@ type philonitorFileEvent struct {
 	Path2  [256]int8
 }
 
-type philonitorFileOp struct {
+type perchFileOp struct {
 	_        structs.HostLayout
 	Kind     uint8
 	PathArg  uint8
@@ -75,31 +75,31 @@ type philonitorFileOp struct {
 	Pad      [3]uint8
 }
 
-type philonitorFileOpKind uint32
+type perchFileOpKind uint32
 
 const (
-	philonitorFileOpKindFOP_OPEN     philonitorFileOpKind = 1
-	philonitorFileOpKindFOP_OPEN_HOW philonitorFileOpKind = 2
-	philonitorFileOpKindFOP_MODIFY   philonitorFileOpKind = 3
+	perchFileOpKindFOP_OPEN     perchFileOpKind = 1
+	perchFileOpKindFOP_OPEN_HOW perchFileOpKind = 2
+	perchFileOpKindFOP_MODIFY   perchFileOpKind = 3
 )
 
-type philonitorForkEvent struct {
+type perchForkEvent struct {
 	_   structs.HostLayout
-	Hdr philonitorEventHdr
+	Hdr perchEventHdr
 }
 
-type philonitorNetDir uint32
+type perchNetDir uint32
 
 const (
-	philonitorNetDirNET_CONNECT philonitorNetDir = 1
-	philonitorNetDirNET_ACCEPT  philonitorNetDir = 2
-	philonitorNetDirNET_LISTEN  philonitorNetDir = 3
-	philonitorNetDirNET_UDP     philonitorNetDir = 4
+	perchNetDirNET_CONNECT perchNetDir = 1
+	perchNetDirNET_ACCEPT  perchNetDir = 2
+	perchNetDirNET_LISTEN  perchNetDir = 3
+	perchNetDirNET_UDP     perchNetDir = 4
 )
 
-type philonitorNetEvent struct {
+type perchNetEvent struct {
 	_        structs.HostLayout
-	Hdr      philonitorEventHdr
+	Hdr      perchEventHdr
 	Family   uint16
 	Protocol uint16
 	Sport    uint16
@@ -110,28 +110,28 @@ type philonitorNetEvent struct {
 	Daddr    [16]uint8
 }
 
-type philonitorPathKey struct {
+type perchPathKey struct {
 	_         structs.HostLayout
 	Prefixlen uint32
 	Path      [256]int8
 }
 
-type philonitorPathMode uint32
+type perchPathMode uint32
 
 const (
-	philonitorPathModePATH_ANY   philonitorPathMode = 1
-	philonitorPathModePATH_WRITE philonitorPathMode = 2
+	perchPathModePATH_ANY   perchPathMode = 1
+	perchPathModePATH_WRITE perchPathMode = 2
 )
 
-type philonitorSyscallEvent struct {
+type perchSyscallEvent struct {
 	_    structs.HostLayout
-	Hdr  philonitorEventHdr
+	Hdr  perchEventHdr
 	Nr   uint64
 	Args [6]uint64
 	Str  [64]int8
 }
 
-type philonitorUdpKey struct {
+type perchUdpKey struct {
 	_      structs.HostLayout
 	Tgid   uint32
 	Dport  uint16
@@ -139,77 +139,77 @@ type philonitorUdpKey struct {
 	Daddr  [16]uint8
 }
 
-type philonitorWatchFlags uint32
+type perchWatchFlags uint32
 
 const (
-	philonitorWatchFlagsWATCH_EMIT  philonitorWatchFlags = 1
-	philonitorWatchFlagsWATCH_STR0  philonitorWatchFlags = 2
-	philonitorWatchFlagsWATCH_STR1  philonitorWatchFlags = 4
-	philonitorWatchFlagsWATCH_SELF0 philonitorWatchFlags = 8
-	philonitorWatchFlagsWATCH_SELF1 philonitorWatchFlags = 16
+	perchWatchFlagsWATCH_EMIT  perchWatchFlags = 1
+	perchWatchFlagsWATCH_STR0  perchWatchFlags = 2
+	perchWatchFlagsWATCH_STR1  perchWatchFlags = 4
+	perchWatchFlagsWATCH_SELF0 perchWatchFlags = 8
+	perchWatchFlagsWATCH_SELF1 perchWatchFlags = 16
 )
 
 // Names of all BPF objects in the ELF.
 //
 // Used for safe lookups in a Collection or CollectionSpec.
 const (
-	philonitorMapEvents              = "events"
-	philonitorMapFileOps             = "file_ops"
-	philonitorMapPathScratch         = "path_scratch"
-	philonitorMapProcSyscalls        = "proc_syscalls"
-	philonitorMapRingbufDrops        = "ringbuf_drops"
-	philonitorMapSensitivePaths      = "sensitive_paths"
-	philonitorMapSyscallCounts       = "syscall_counts"
-	philonitorMapSyscallWatch        = "syscall_watch"
-	philonitorMapUdpSeen             = "udp_seen"
-	philonitorProgHandleAccept       = "handle_accept"
-	philonitorProgHandleExec         = "handle_exec"
-	philonitorProgHandleExit         = "handle_exit"
-	philonitorProgHandleFork         = "handle_fork"
-	philonitorProgHandleListen       = "handle_listen"
-	philonitorProgHandleSysEnter     = "handle_sys_enter"
-	philonitorProgHandleTcpConnect   = "handle_tcp_connect"
-	philonitorProgHandleUdpSendmsg   = "handle_udp_sendmsg"
-	philonitorProgHandleUdpv6Sendmsg = "handle_udpv6_sendmsg"
-	philonitorVarPidnsDev            = "pidns_dev"
-	philonitorVarPidnsIno            = "pidns_ino"
-	philonitorVarSelfTgid            = "self_tgid"
-	philonitorVarUnusedEventType     = "unused_event_type"
-	philonitorVarUnusedExec          = "unused_exec"
-	philonitorVarUnusedExit          = "unused_exit"
-	philonitorVarUnusedFile          = "unused_file"
-	philonitorVarUnusedFileOp        = "unused_file_op"
-	philonitorVarUnusedFileOpKind    = "unused_file_op_kind"
-	philonitorVarUnusedFork          = "unused_fork"
-	philonitorVarUnusedNet           = "unused_net"
-	philonitorVarUnusedNetDir        = "unused_net_dir"
-	philonitorVarUnusedPathMode      = "unused_path_mode"
-	philonitorVarUnusedSyscall       = "unused_syscall"
-	philonitorVarUnusedWatchFlags    = "unused_watch_flags"
+	perchMapEvents              = "events"
+	perchMapFileOps             = "file_ops"
+	perchMapPathScratch         = "path_scratch"
+	perchMapProcSyscalls        = "proc_syscalls"
+	perchMapRingbufDrops        = "ringbuf_drops"
+	perchMapSensitivePaths      = "sensitive_paths"
+	perchMapSyscallCounts       = "syscall_counts"
+	perchMapSyscallWatch        = "syscall_watch"
+	perchMapUdpSeen             = "udp_seen"
+	perchProgHandleAccept       = "handle_accept"
+	perchProgHandleExec         = "handle_exec"
+	perchProgHandleExit         = "handle_exit"
+	perchProgHandleFork         = "handle_fork"
+	perchProgHandleListen       = "handle_listen"
+	perchProgHandleSysEnter     = "handle_sys_enter"
+	perchProgHandleTcpConnect   = "handle_tcp_connect"
+	perchProgHandleUdpSendmsg   = "handle_udp_sendmsg"
+	perchProgHandleUdpv6Sendmsg = "handle_udpv6_sendmsg"
+	perchVarPidnsDev            = "pidns_dev"
+	perchVarPidnsIno            = "pidns_ino"
+	perchVarSelfTgid            = "self_tgid"
+	perchVarUnusedEventType     = "unused_event_type"
+	perchVarUnusedExec          = "unused_exec"
+	perchVarUnusedExit          = "unused_exit"
+	perchVarUnusedFile          = "unused_file"
+	perchVarUnusedFileOp        = "unused_file_op"
+	perchVarUnusedFileOpKind    = "unused_file_op_kind"
+	perchVarUnusedFork          = "unused_fork"
+	perchVarUnusedNet           = "unused_net"
+	perchVarUnusedNetDir        = "unused_net_dir"
+	perchVarUnusedPathMode      = "unused_path_mode"
+	perchVarUnusedSyscall       = "unused_syscall"
+	perchVarUnusedWatchFlags    = "unused_watch_flags"
 )
 
-// loadPhilonitor returns the embedded CollectionSpec for philonitor.
-func loadPhilonitor() (*ebpf.CollectionSpec, error) {
-	reader := bytes.NewReader(_PhilonitorBytes)
+// loadPerch returns the embedded CollectionSpec for perch.
+func loadPerch() (*ebpf.CollectionSpec, error) {
+	reader := bytes.NewReader(_PerchBytes)
 	spec, err := ebpf.LoadCollectionSpecFromReader(reader)
 	if err != nil {
-		return nil, fmt.Errorf("can't load philonitor: %w", err)
+		return nil, fmt.Errorf("can't load perch: %w", err)
 	}
 
 	return spec, err
 }
 
-// loadPhilonitorObjects loads philonitor and converts it into a struct.
+// loadPerchObjects loads perch and converts it into a struct.
 //
 // The following types are suitable as obj argument:
 //
-//	*philonitorObjects
-//	*philonitorPrograms
-//	*philonitorMaps
+//	*perchObjects
+//	*perchPrograms
+//	*perchMaps
 //
 // See ebpf.CollectionSpec.LoadAndAssign documentation for details.
-func loadPhilonitorObjects(obj any, opts *ebpf.CollectionOptions) error {
-	spec, err := loadPhilonitor()
+func loadPerchObjects(obj any, opts *ebpf.CollectionOptions) error {
+	spec, err := loadPerch()
 	if err != nil {
 		return err
 	}
@@ -217,19 +217,19 @@ func loadPhilonitorObjects(obj any, opts *ebpf.CollectionOptions) error {
 	return spec.LoadAndAssign(obj, opts)
 }
 
-// philonitorSpecs contains maps and programs before they are loaded into the kernel.
+// perchSpecs contains maps and programs before they are loaded into the kernel.
 //
 // It can be passed ebpf.CollectionSpec.Assign.
-type philonitorSpecs struct {
-	philonitorProgramSpecs
-	philonitorMapSpecs
-	philonitorVariableSpecs
+type perchSpecs struct {
+	perchProgramSpecs
+	perchMapSpecs
+	perchVariableSpecs
 }
 
-// philonitorProgramSpecs contains programs before they are loaded into the kernel.
+// perchProgramSpecs contains programs before they are loaded into the kernel.
 //
 // It can be passed ebpf.CollectionSpec.Assign.
-type philonitorProgramSpecs struct {
+type perchProgramSpecs struct {
 	HandleAccept       *ebpf.ProgramSpec `ebpf:"handle_accept"`
 	HandleExec         *ebpf.ProgramSpec `ebpf:"handle_exec"`
 	HandleExit         *ebpf.ProgramSpec `ebpf:"handle_exit"`
@@ -241,10 +241,10 @@ type philonitorProgramSpecs struct {
 	HandleUdpv6Sendmsg *ebpf.ProgramSpec `ebpf:"handle_udpv6_sendmsg"`
 }
 
-// philonitorMapSpecs contains maps before they are loaded into the kernel.
+// perchMapSpecs contains maps before they are loaded into the kernel.
 //
 // It can be passed ebpf.CollectionSpec.Assign.
-type philonitorMapSpecs struct {
+type perchMapSpecs struct {
 	Events         *ebpf.MapSpec `ebpf:"events"`
 	FileOps        *ebpf.MapSpec `ebpf:"file_ops"`
 	PathScratch    *ebpf.MapSpec `ebpf:"path_scratch"`
@@ -256,10 +256,10 @@ type philonitorMapSpecs struct {
 	UdpSeen        *ebpf.MapSpec `ebpf:"udp_seen"`
 }
 
-// philonitorVariableSpecs contains global variables before they are loaded into the kernel.
+// perchVariableSpecs contains global variables before they are loaded into the kernel.
 //
 // It can be passed ebpf.CollectionSpec.Assign.
-type philonitorVariableSpecs struct {
+type perchVariableSpecs struct {
 	PidnsDev         *ebpf.VariableSpec `ebpf:"pidns_dev"`
 	PidnsIno         *ebpf.VariableSpec `ebpf:"pidns_ino"`
 	SelfTgid         *ebpf.VariableSpec `ebpf:"self_tgid"`
@@ -277,26 +277,26 @@ type philonitorVariableSpecs struct {
 	UnusedWatchFlags *ebpf.VariableSpec `ebpf:"unused_watch_flags"`
 }
 
-// philonitorObjects contains all objects after they have been loaded into the kernel.
+// perchObjects contains all objects after they have been loaded into the kernel.
 //
-// It can be passed to loadPhilonitorObjects or ebpf.CollectionSpec.LoadAndAssign.
-type philonitorObjects struct {
-	philonitorPrograms
-	philonitorMaps
-	philonitorVariables
+// It can be passed to loadPerchObjects or ebpf.CollectionSpec.LoadAndAssign.
+type perchObjects struct {
+	perchPrograms
+	perchMaps
+	perchVariables
 }
 
-func (o *philonitorObjects) Close() error {
-	return _PhilonitorClose(
-		&o.philonitorPrograms,
-		&o.philonitorMaps,
+func (o *perchObjects) Close() error {
+	return _PerchClose(
+		&o.perchPrograms,
+		&o.perchMaps,
 	)
 }
 
-// philonitorMaps contains all maps after they have been loaded into the kernel.
+// perchMaps contains all maps after they have been loaded into the kernel.
 //
-// It can be passed to loadPhilonitorObjects or ebpf.CollectionSpec.LoadAndAssign.
-type philonitorMaps struct {
+// It can be passed to loadPerchObjects or ebpf.CollectionSpec.LoadAndAssign.
+type perchMaps struct {
 	Events         *ebpf.Map `ebpf:"events"`
 	FileOps        *ebpf.Map `ebpf:"file_ops"`
 	PathScratch    *ebpf.Map `ebpf:"path_scratch"`
@@ -308,8 +308,8 @@ type philonitorMaps struct {
 	UdpSeen        *ebpf.Map `ebpf:"udp_seen"`
 }
 
-func (m *philonitorMaps) Close() error {
-	return _PhilonitorClose(
+func (m *perchMaps) Close() error {
+	return _PerchClose(
 		m.Events,
 		m.FileOps,
 		m.PathScratch,
@@ -322,10 +322,10 @@ func (m *philonitorMaps) Close() error {
 	)
 }
 
-// philonitorVariables contains all global variables after they have been loaded into the kernel.
+// perchVariables contains all global variables after they have been loaded into the kernel.
 //
-// It can be passed to loadPhilonitorObjects or ebpf.CollectionSpec.LoadAndAssign.
-type philonitorVariables struct {
+// It can be passed to loadPerchObjects or ebpf.CollectionSpec.LoadAndAssign.
+type perchVariables struct {
 	PidnsDev         *ebpf.Variable `ebpf:"pidns_dev"`
 	PidnsIno         *ebpf.Variable `ebpf:"pidns_ino"`
 	SelfTgid         *ebpf.Variable `ebpf:"self_tgid"`
@@ -343,10 +343,10 @@ type philonitorVariables struct {
 	UnusedWatchFlags *ebpf.Variable `ebpf:"unused_watch_flags"`
 }
 
-// philonitorPrograms contains all programs after they have been loaded into the kernel.
+// perchPrograms contains all programs after they have been loaded into the kernel.
 //
-// It can be passed to loadPhilonitorObjects or ebpf.CollectionSpec.LoadAndAssign.
-type philonitorPrograms struct {
+// It can be passed to loadPerchObjects or ebpf.CollectionSpec.LoadAndAssign.
+type perchPrograms struct {
 	HandleAccept       *ebpf.Program `ebpf:"handle_accept"`
 	HandleExec         *ebpf.Program `ebpf:"handle_exec"`
 	HandleExit         *ebpf.Program `ebpf:"handle_exit"`
@@ -358,8 +358,8 @@ type philonitorPrograms struct {
 	HandleUdpv6Sendmsg *ebpf.Program `ebpf:"handle_udpv6_sendmsg"`
 }
 
-func (p *philonitorPrograms) Close() error {
-	return _PhilonitorClose(
+func (p *perchPrograms) Close() error {
+	return _PerchClose(
 		p.HandleAccept,
 		p.HandleExec,
 		p.HandleExit,
@@ -372,7 +372,7 @@ func (p *philonitorPrograms) Close() error {
 	)
 }
 
-func _PhilonitorClose(closers ...io.Closer) error {
+func _PerchClose(closers ...io.Closer) error {
 	for _, closer := range closers {
 		if err := closer.Close(); err != nil {
 			return err
@@ -383,5 +383,5 @@ func _PhilonitorClose(closers ...io.Closer) error {
 
 // Do not access this directly.
 //
-//go:embed philonitor_x86_bpfel.o
-var _PhilonitorBytes []byte
+//go:embed perch_x86_bpfel.o
+var _PerchBytes []byte

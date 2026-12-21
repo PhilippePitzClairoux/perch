@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/philonitor/philonitor/internal/event"
-	"github.com/philonitor/philonitor/internal/proc"
+	"github.com/perch/perch/internal/event"
+	"github.com/perch/perch/internal/proc"
 )
 
 func hdr(t event.Type, pid, ppid, uid, euid uint32, comm string) event.Header {

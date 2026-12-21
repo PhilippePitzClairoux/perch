@@ -1,4 +1,4 @@
-# Process-execution detections. Run `philonitor -list-fields exec` to see
+# Process-execution detections. Run `perch -list-fields exec` to see
 # every field you can match on.
 
 id: INTERPRETER_SCRIPT_FROM_TMP
@@ -98,3 +98,37 @@ threshold:
   window: 60s
   group_by: [name]
 message: "{name} crashed {count} times within a minute (last signal {signal})"
+---
+id: CONTAINER_ESCAPE_NSENTER
+name: nsenter entering host namespaces (container escape)
+description: >
+  nsenter targeting PID 1 is the canonical "escape to the host" move from
+  inside a privileged container: it re-enters init's mount/pid/net namespaces
+  and runs a command there, outside the container boundary.
+severity: critical
+mitre: [T1611, T1610]
+event: exec
+detection:
+  nsenter:
+    name: nsenter
+  host_pid1:
+    cmdline|re: '(^|\s)(-t|--target[= ])\s*1(\s|$)'
+  condition: nsenter and host_pid1
+message: "nsenter into host namespaces: {cmdline}"
+dedup_key: "{pid}"
+---
+id: OBFUSCATED_BASE64_EXEC
+name: Base64-decoded payload piped into a shell
+description: >
+  `echo ... | base64 -d | bash` and friends: a decode step feeding a shell is
+  a very common way to smuggle a payload past naive command inspection.
+severity: high
+mitre: [T1140, T1059.004, T1027]
+event: exec
+detection:
+  decoder:
+    cmdline|re: 'base64\s+(-{1,2}[a-z0-9]+\s+)*(--decode|-[a-z0-9]*d[a-z0-9]*)\b'
+  into_shell:
+    cmdline|re: '\|\s*(ba|da|z|k|a|c)?sh\b'
+  condition: decoder and into_shell
+message: "base64-decoded payload piped to a shell: {cmdline}"

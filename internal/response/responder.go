@@ -14,10 +14,10 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/philonitor/philonitor/internal/detect"
-	"github.com/philonitor/philonitor/internal/event"
-	"github.com/philonitor/philonitor/internal/probe"
-	"github.com/philonitor/philonitor/internal/scan"
+	"github.com/perch/perch/internal/detect"
+	"github.com/perch/perch/internal/event"
+	"github.com/perch/perch/internal/probe"
+	"github.com/perch/perch/internal/scan"
 )
 
 // Config selects responses. Everything is off by default.
@@ -31,7 +31,7 @@ type Config struct {
 	MinSeverity detect.Severity
 	// Exclude path prefixes from every response.
 	Exclude []string
-	// StateDir holds the quarantine and blocklist (default /var/lib/philonitor).
+	// StateDir holds the quarantine and blocklist (default /var/lib/perch).
 	StateDir string
 }
 
@@ -91,7 +91,7 @@ func (r *Responder) isExcluded(exe, comm string, pid, uid uint32) bool {
 // New prepares a responder; enf may be nil.
 func New(cfg Config, enf *probe.Enforcer) (*Responder, error) {
 	if cfg.StateDir == "" {
-		cfg.StateDir = "/var/lib/philonitor"
+		cfg.StateDir = "/var/lib/perch"
 	}
 	if cfg.MinSeverity == 0 {
 		cfg.MinSeverity = detect.SevHigh
@@ -163,7 +163,7 @@ func (r *Responder) loadBlocklistLocked() []Action {
 }
 
 // ReloadIfChanged re-reads the blocklist when another process (the
-// "philonitor block" command) changed it.
+// "perch block" command) changed it.
 func (r *Responder) ReloadIfChanged() []Action {
 	if r == nil {
 		return nil
@@ -184,7 +184,7 @@ func (r *Responder) ReloadIfChanged() []Action {
 
 // Reseal re-applies the persistent path blocklist to the BPF map and returns
 // how many entries had been removed since the last call. A privileged
-// attacker can flush philonitor's blocked_inodes map with bpftool; the
+// attacker can flush perch's blocked_inodes map with bpftool; the
 // integrity monitor calls this to detect that and restore enforcement.
 // Hash-based blocks re-apply themselves on the next matching exec.
 func (r *Responder) Reseal() int {

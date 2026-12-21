@@ -4,7 +4,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/philonitor/philonitor/internal/exclude"
+	"github.com/perch/perch/internal/exclude"
 )
 
 // Bundle proposes replacing several path-based exclusions that share a common
@@ -51,7 +51,7 @@ func BundleExclusions(items []exclude.Exclusion, min int) []Bundle {
 			continue
 		}
 		// Only exe-only (plus rules) exclusions are safe to widen by path.
-		if len(e.Comm) > 0 || len(e.Cmdline) > 0 || len(e.PID) > 0 || len(e.UID) > 0 {
+		if len(e.Comm) > 0 || len(e.Cmdline) > 0 || len(e.UID) > 0 {
 			continue
 		}
 		rk := ruleKey(e.Rules)

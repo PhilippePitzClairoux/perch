@@ -12,7 +12,7 @@ import (
 
 	yara "github.com/hillu/go-yara/v4"
 
-	"github.com/philonitor/philonitor/internal/intel"
+	"github.com/perch/perch/internal/intel"
 )
 
 // YaraSupported reports whether this binary was built with libyara.

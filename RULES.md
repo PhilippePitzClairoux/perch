@@ -1,16 +1,16 @@
 # Writing YAML detections
 
-philonitor loads detection rules from YAML files and runs them next to the built-in Go rules. The format is close to [Sigma](https://sigmahq.io). You write named **selections** of field matchers and combine them with a boolean **condition**.
+perch loads detection rules from YAML files and runs them next to the built-in Go rules. The format is close to [Sigma](https://sigmahq.io). You write named **selections** of field matchers and combine them with a boolean **condition**.
 
 ```sh
-sudo philonitor -rules rules/                 # files and/or directories, comma separated
-sudo philonitor -rules rules/ -no-builtin     # only your YAML rules
-philonitor -rules rules/ -validate            # check rules without loading BPF (no root)
-philonitor -list-fields exec                  # fields available for an event type
-philonitor -rules rules/ -list-rules          # everything that would run, with source file
+sudo perch -rules rules/                 # files and/or directories, comma separated
+sudo perch -rules rules/ -no-builtin     # only your YAML rules
+perch -rules rules/ -validate            # check rules without loading BPF (no root)
+perch -list-fields exec                  # fields available for an event type
+perch -rules rules/ -list-rules          # everything that would run, with source file
 ```
 
-Directories are searched recursively for `*.yml` / `*.yaml`. One file can hold several rules separated by `---`. If any rule is invalid, philonitor refuses to start and lists every error with its file, rule and line. Unknown keys such as a misspelt `severty:` are errors too.
+Directories are searched recursively for `*.yml` / `*.yaml`. One file can hold several rules separated by `---`. If any rule is invalid, perch refuses to start and lists every error with its file, rule and line. Unknown keys such as a misspelt `severty:` are errors too.
 
 ## Anatomy of a rule
 
@@ -92,7 +92,7 @@ threshold:
 
 ### Telemetry a rule needs
 
-The kernel only sends some data to userspace on request. A rule declares what it needs, and philonitor configures the kernel side at startup:
+The kernel only sends some data to userspace on request. A rule declares what it needs, and perch configures the kernel side at startup:
 
 ```yaml
 syscalls: [userfaultfd, process_vm_writev]   # for event: syscall rules
@@ -139,9 +139,11 @@ On a `listen` event the bound address is in `src` / `src_port`.
 
 ## Sigma rules
 
-`-sigma DIR` imports [Sigma](https://github.com/SigmaHQ/sigma) rules, for example the `rules/linux` tree of SigmaHQ. Rules that philonitor cannot observe are skipped and listed by `-validate`, along with the reason.
+`-sigma DIR` imports [Sigma](https://github.com/SigmaHQ/sigma) rules, for example the `rules/linux` tree of SigmaHQ. The repo also ships a small example set in `sigma/` (`perch ... -sigma sigma`). Rules that perch cannot observe are skipped and listed by `-validate`, along with the reason.
 
-| Sigma log source | philonitor event | notable field mappings |
+Sigma rules are kept in their own directory, not under `rules/`, because `-rules` parses every `*.yml`/`*.yaml` it finds as native rules.
+
+| Sigma log source | perch event | notable field mappings |
 |---|---|---|
 | `category: process_creation` | exec | `Image`→exe, `CommandLine`→cmdline, `ParentImage`→parent.exe, `User`→user, `CurrentDirectory`→cwd |
 | `category: network_connection` | net | `DestinationIp`→dst, `DestinationPort`→dst_port, `Initiated`→initiated |
@@ -155,7 +157,7 @@ Flags: `-sigma-min-severity` (default low), `-sigma-all-statuses` (also deprecat
 
 ## ATT&CK coverage
 
-`philonitor mitre -rules rules [-sigma …]` prints the techniques covered by the loaded rules, one block per tactic, against a catalog of Linux techniques that are observable from this telemetry. `-gaps` also lists uncovered techniques. `-layer coverage.json` writes an [ATT&CK Navigator](https://mitre-attack.github.io/attack-navigator/) layer. Unknown or non-Linux technique ids are reported, which catches typos.
+`perch mitre -rules rules [-sigma …]` prints the techniques covered by the loaded rules, one block per tactic, against a catalog of Linux techniques that are observable from this telemetry. `-gaps` also lists uncovered techniques. `-layer coverage.json` writes an [ATT&CK Navigator](https://mitre-attack.github.io/attack-navigator/) layer. Unknown or non-Linux technique ids are reported, which catches typos.
 
 ## Examples
 

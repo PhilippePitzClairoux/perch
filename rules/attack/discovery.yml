@@ -54,7 +54,7 @@ detection:
   search:
     name|re: '^(ps|pgrep|pkill|grep|egrep|systemctl|service|pidof|rpm|dpkg|dpkg-query)$'
   target:
-    cmdline|re: '(?i)\b(falco|osquery|auditd|wazuh|ossec|crowdstrike|falcon|sentinel|carbonblack|cbagent|cylance|sophos|clamav|clamd|aide|tripwire|tetragon|tracee|sysdig|philonitor|elastic-agent|auditbeat|qualys|mdatp|eset|trend|aliyun|qcloud|bcm-agent|yunjing)\b'
+    cmdline|re: '(?i)\b(falco|osquery|auditd|wazuh|ossec|crowdstrike|falcon|sentinel|carbonblack|cbagent|cylance|sophos|clamav|clamd|aide|tripwire|tetragon|tracee|sysdig|perch|elastic-agent|auditbeat|qualys|mdatp|eset|trend|aliyun|qcloud|bcm-agent|yunjing)\b'
   condition: search and target
 message: "{cmdline}"
 dedup_key: "{ppid}"

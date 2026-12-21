@@ -9,7 +9,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/philonitor/philonitor/internal/event"
+	"github.com/perch/perch/internal/event"
 )
 
 func encode(t testing.TB, v any) []byte {
@@ -28,7 +28,7 @@ func setStr(dst []int8, s string) {
 }
 
 func execRecord(t testing.TB) []byte {
-	var e philonitorExecEvent
+	var e perchExecEvent
 	e.Hdr.Type = uint32(event.TypeExec)
 	e.Hdr.Pid, e.Hdr.Tid, e.Hdr.Ppid, e.Hdr.Uid, e.Hdr.Euid = 42, 42, 1, 1000, 0
 	e.Hdr.TsNs = uint64(time.Second)
@@ -56,7 +56,7 @@ func TestDecode(t *testing.T) {
 		t.Fatalf("bad exec decode: %+v", x)
 	}
 
-	var n philonitorNetEvent
+	var n perchNetEvent
 	n.Hdr.Type = uint32(event.TypeNet)
 	n.Hdr.Pid = 7
 	n.Family, n.Protocol, n.Dir = unix.AF_INET, unix.IPPROTO_UDP, uint8(event.NetUDP)
@@ -73,7 +73,7 @@ func TestDecode(t *testing.T) {
 		t.Fatalf("bad net decode: %+v", ne)
 	}
 
-	var s philonitorSyscallEvent
+	var s perchSyscallEvent
 	s.Hdr.Type = uint32(event.TypeSyscall)
 	s.Nr = 101
 	s.Args[0] = 16
@@ -86,7 +86,7 @@ func TestDecode(t *testing.T) {
 		t.Fatalf("bad syscall decode: %+v", se)
 	}
 
-	var f philonitorFileEvent
+	var f perchFileEvent
 	f.Hdr.Type = uint32(event.TypeFile)
 	f.Nr, f.Flags = 257, unix.O_WRONLY
 	setStr(f.Path[:], "/etc/shadow")

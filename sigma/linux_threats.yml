@@ -1,0 +1,81 @@
+title: Linux Cryptocurrency Miner Command Line
+id: perch-0001-crypto-miner-cli
+status: experimental
+description: Command line carrying mining-pool or donate flags used by XMRig and similar miners.
+level: high
+tags:
+  - attack.t1496
+logsource:
+  product: linux
+  category: process_creation
+detection:
+  selection:
+    CommandLine|contains:
+      - 'stratum+tcp://'
+      - 'stratum+ssl://'
+      - '--donate-level'
+      - '--coin=monero'
+      - '--cpu-priority'
+      - 'randomx'
+      - 'xmrig'
+  condition: selection
+---
+title: Linux User Added To Privileged Group
+id: perch-0002-privileged-group-add
+status: experimental
+description: usermod/gpasswd/adduser granting membership of a privileged group (persistence / privilege escalation).
+level: medium
+tags:
+  - attack.t1098
+  - attack.t1548.003
+logsource:
+  product: linux
+  category: process_creation
+detection:
+  tools:
+    Image|endswith:
+      - '/usermod'
+      - '/gpasswd'
+      - '/adduser'
+  groups:
+    CommandLine|contains:
+      - 'sudo'
+      - 'wheel'
+      - 'docker'
+      - 'adm'
+      - 'root'
+  condition: tools and groups
+---
+title: Linux Outbound SMB Or RDP Connection
+id: perch-0003-outbound-smb-rdp
+status: experimental
+description: Linux host initiating an outbound connection to a Windows file-sharing or remote-desktop port, a sign of lateral movement.
+level: medium
+tags:
+  - attack.t1021
+logsource:
+  product: linux
+  category: network_connection
+detection:
+  selection:
+    Initiated: 'true'
+    DestinationPort:
+      - 445
+      - 3389
+  condition: selection
+---
+title: Linux Log File Deletion
+id: perch-0004-log-file-deletion
+status: experimental
+description: Removal of files under /var/log, an indicator of log tampering / anti-forensics.
+level: medium
+tags:
+  - attack.t1070.002
+logsource:
+  product: linux
+  category: file_delete
+detection:
+  selection:
+    TargetFilename|startswith:
+      - '/var/log/'
+  condition: selection

@@ -1,4 +1,4 @@
-// Package timeline keeps a durable, searchable record of everything philonitor
+// Package timeline keeps a durable, searchable record of everything perch
 // observes: every raw event, every alert and every response action. Records
 // are appended to an NDJSON file on disk (nothing is discarded) and also held
 // in a bounded in-memory index that the local web GUI queries for
@@ -17,8 +17,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/philonitor/philonitor/internal/detect"
-	"github.com/philonitor/philonitor/internal/event"
+	"github.com/perch/perch/internal/detect"
+	"github.com/perch/perch/internal/event"
 )
 
 // Kind classifies a record.

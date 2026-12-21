@@ -30,35 +30,35 @@ func TestGlob(t *testing.T) {
 func TestMatchAllCriteria(t *testing.T) {
 	e := Exclusion{Rules: []string{"EXEC_FROM_TMP"}, Exe: []string{"/opt/app/*"}}
 	// Both rule and exe must match.
-	if !e.matches("EXEC_FROM_TMP", "worker", "/opt/app/bin/worker", "", 0, 0) {
+	if !e.matches("EXEC_FROM_TMP", "worker", "/opt/app/bin/worker", "", 0) {
 		t.Fatal("should match when all criteria satisfied")
 	}
-	if e.matches("EXEC_FROM_TMP", "worker", "/usr/bin/evil", "", 0, 0) {
+	if e.matches("EXEC_FROM_TMP", "worker", "/usr/bin/evil", "", 0) {
 		t.Fatal("must not match when exe differs")
 	}
-	if e.matches("CREDENTIAL_ACCESS", "worker", "/opt/app/bin/worker", "", 0, 0) {
+	if e.matches("CREDENTIAL_ACCESS", "worker", "/opt/app/bin/worker", "", 0) {
 		t.Fatal("must not match when rule differs")
 	}
 }
 
 func TestRuleMatchCaseInsensitive(t *testing.T) {
 	e := Exclusion{Rules: []string{"self_*"}}
-	if !e.matches("SELF_SIGNAL", "", "", "", 0, 0) {
+	if !e.matches("SELF_SIGNAL", "", "", "", 0) {
 		t.Fatal("rule glob should be case-insensitive")
 	}
 }
 
 func TestCmdlineSubstringAndIDsAndWildcardGuard(t *testing.T) {
-	e := Exclusion{Cmdline: []string{"--health-check"}, PID: []uint32{42}, UID: []uint32{1000}}
-	if !e.matches("", "", "", "/opt/app --health-check now", 42, 1000) {
-		t.Fatal("cmdline substring + pid + uid should match")
+	e := Exclusion{Cmdline: []string{"--health-check"}, UID: []uint32{1000}}
+	if !e.matches("", "", "", "/opt/app --health-check now", 1000) {
+		t.Fatal("cmdline substring + uid should match")
 	}
-	if e.matches("", "", "", "no match here", 42, 1000) {
+	if e.matches("", "", "", "no match here", 1000) {
 		t.Fatal("cmdline must be required")
 	}
 	// Empty exclusion matches nothing and is rejected.
 	var empty Exclusion
-	if empty.matches("ANY", "x", "/x", "x", 1, 1) {
+	if empty.matches("ANY", "x", "/x", "x", 1) {
 		t.Fatal("empty exclusion must match nothing")
 	}
 	if empty.Validate() == nil {
@@ -75,13 +75,13 @@ func TestSetMatchAndReason(t *testing.T) {
 	if s.Len() != 2 {
 		t.Fatalf("empty exclusion not dropped: len=%d", s.Len())
 	}
-	if ok, by := s.Match("X", "runner", "/usr/bin/runner", "", 0, 0); !ok || by != "CI runner" {
+	if ok, by := s.Match("X", "runner", "/usr/bin/runner", "", 0); !ok || by != "CI runner" {
 		t.Fatalf("expected CI runner reason, got ok=%v by=%q", ok, by)
 	}
-	if ok, _ := s.Match("X", "other", "/opt/app/x", "", 0, 0); !ok {
+	if ok, _ := s.Match("X", "other", "/opt/app/x", "", 0); !ok {
 		t.Fatal("exe exclusion should match")
 	}
-	if ok, _ := s.Match("X", "other", "/usr/bin/x", "", 0, 0); ok {
+	if ok, _ := s.Match("X", "other", "/usr/bin/x", "", 0); ok {
 		t.Fatal("unrelated should not match")
 	}
 }
@@ -109,7 +109,7 @@ func TestLoadSaveRoundTrip(t *testing.T) {
 
 func TestNilSetSafe(t *testing.T) {
 	var s *Set
-	if ok, _ := s.Match("X", "c", "/e", "cmd", 1, 1); ok {
+	if ok, _ := s.Match("X", "c", "/e", "cmd", 1); ok {
 		t.Fatal("nil set should not match")
 	}
 	if s.Len() != 0 || s.List() != nil {

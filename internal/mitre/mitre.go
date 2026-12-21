@@ -175,7 +175,7 @@ func (c Coverage) Layer(w io.Writer, name string) error {
 		"name":         name,
 		"versions":     map[string]string{"layer": "4.5", "navigator": "5.1.0"},
 		"domain":       "enterprise-attack",
-		"description":  "Techniques detected by philonitor rules (score = number of rules)",
+		"description":  "Techniques detected by perch rules (score = number of rules)",
 		"filters":      map[string][]string{"platforms": {"Linux"}},
 		"gradient":     map[string]any{"colors": []string{"#ffe766", "#8ec843"}, "minValue": 1, "maxValue": 10},
 		"hideDisabled": false,

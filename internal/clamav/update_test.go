@@ -67,7 +67,7 @@ func TestUpdaterDownloadAndConditional(t *testing.T) {
 	defer srv.Close()
 
 	dir := t.TempDir()
-	up := &Updater{Mirror: srv.URL, Dir: dir, DBs: []string{"main.cvd"}, UserAgent: "philonitor-test"}
+	up := &Updater{Mirror: srv.URL, Dir: dir, DBs: []string{"main.cvd"}, UserAgent: "perch-test"}
 
 	// First run: fresh download.
 	res, err := up.Run(context.Background())
@@ -77,7 +77,7 @@ func TestUpdaterDownloadAndConditional(t *testing.T) {
 	if len(res) != 1 || !res[0].Updated || res[0].Err != "" || res[0].Version != 99 {
 		t.Fatalf("first run = %+v", res[0])
 	}
-	if gotUA != "philonitor-test" {
+	if gotUA != "perch-test" {
 		t.Fatalf("User-Agent = %q", gotUA)
 	}
 	// The downloaded DB loads and matches.

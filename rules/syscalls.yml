@@ -1,5 +1,5 @@
 # Syscall detections. A rule must list the syscalls it needs under
-# `syscalls:`; philonitor adds them to the kernel watch list at startup.
+# `syscalls:`; perch adds them to the kernel watch list at startup.
 # Arguments are available as arg0..arg5 (raw integers).
 
 id: USERFAULTFD_UNPRIVILEGED
@@ -61,3 +61,41 @@ detection:
     name|re: '^(runc|crun|containerd.*|dockerd|conmon|podman|systemd.*|ip|lxc.*)$'
   condition: setns and not container_runtime
 message: "{name} called setns(): {cmdline}"
+---
+id: IO_URING_SETUP
+name: io_uring instance created (syscall-monitoring evasion)
+description: >
+  io_uring performs file and network I/O without the usual read/write/connect
+  syscalls, which is increasingly abused to evade syscall-based monitoring.
+  Flagged when set up by something other than a known heavy user.
+severity: medium
+mitre: [T1562.001]
+syscalls: [io_uring_setup]
+event: syscall
+detection:
+  ring:
+    syscall: io_uring_setup
+  known:
+    name|re: '^(dockerd|containerd.*|runc|redis-server|valkey-server|mariadbd|mysqld|postgres|nginx|node|qemu-system.*|systemd.*|rocksdb.*|fio)$'
+  condition: ring and not known
+message: "{name} created an io_uring instance ({cmdline})"
+---
+id: UNSHARE_USER_NAMESPACE
+name: New user namespace created
+description: >
+  unshare(CLONE_NEWUSER) gives an unprivileged process a namespace in which it
+  is root — the first step of many container escapes and local privilege
+  escalations. Container/sandbox runtimes do this legitimately; most other
+  callers do not.
+severity: medium
+mitre: [T1611, T1548]
+syscalls: [unshare]
+event: syscall
+detection:
+  newuser:
+    syscall: unshare
+    arg0|anybits: 0x10000000
+  runtime:
+    name|re: '^(runc|crun|containerd.*|dockerd|podman|conmon|bwrap|unshare|systemd.*|nsenter|firejail|lxc.*|sandboxd|chrome|chromium|Xorg)$'
+  condition: newuser and not runtime
+message: "{name} created a user namespace via unshare ({cmdline})"

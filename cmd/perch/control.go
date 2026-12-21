@@ -13,10 +13,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const defaultControlSocket = "/run/philonitor.sock"
+const defaultControlSocket = "/run/perch.sock"
 
 // control listens on a root-only unix socket for commands. With -protect,
-// signals to the monitor are denied by the LSM, so "philonitor stop" (or
+// signals to the monitor are denied by the LSM, so "perch stop" (or
 // the service manager, pid 1) is the way to stop it. Every request is
 // reported with the caller's credentials.
 type control struct {

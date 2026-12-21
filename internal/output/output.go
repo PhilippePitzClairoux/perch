@@ -11,9 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/philonitor/philonitor/internal/detect"
-	"github.com/philonitor/philonitor/internal/event"
-	"github.com/philonitor/philonitor/internal/syscalls"
+	"github.com/perch/perch/internal/detect"
+	"github.com/perch/perch/internal/event"
+	"github.com/perch/perch/internal/syscalls"
 )
 
 // Printer writes human-readable or JSON lines.
@@ -143,6 +143,30 @@ func (p *Printer) Alert(a detect.Alert) {
 			fmt.Fprintf(p.w, "    %s: %s\n", k, sanitize(fmt.Sprintf("%v", v)))
 		}
 	}
+}
+
+// AlertExcluded prints a one-line, info-level marker for an alert that an
+// exclusion suppressed — a known false positive. It is dim and never triggers
+// a response; use Alert (via -show-excluded) for the full detail. In JSON mode
+// it emits the full alert object, which already carries excluded/excluded_by.
+func (p *Printer) AlertExcluded(a detect.Alert) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.json {
+		b, _ := json.Marshal(struct {
+			Kind string `json:"kind"`
+			detect.Alert
+		}{"alert", a})
+		fmt.Fprintln(p.w, string(b))
+		return
+	}
+	by := a.ExcludedBy
+	if by == "" {
+		by = "exclusion"
+	}
+	line := fmt.Sprintf("%s [%-8s] %s false-positive comm=%q (excluded by: %s)",
+		ts(a.Time), "INFO", a.Rule.ID, a.Comm, by)
+	fmt.Fprintln(p.w, p.c(dim, sanitize(line)))
 }
 
 // Stats prints top syscalls and top processes by syscall rate.

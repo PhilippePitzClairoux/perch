@@ -5,7 +5,7 @@ import (
 	"net/netip"
 	"testing"
 
-	"github.com/philonitor/philonitor/internal/event"
+	"github.com/perch/perch/internal/event"
 )
 
 func sigma(t *testing.T, src string) *Rule {

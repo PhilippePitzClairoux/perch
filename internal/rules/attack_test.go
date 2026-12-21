@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/philonitor/philonitor/internal/detect"
-	"github.com/philonitor/philonitor/internal/event"
-	"github.com/philonitor/philonitor/internal/proc"
+	"github.com/perch/perch/internal/detect"
+	"github.com/perch/perch/internal/event"
+	"github.com/perch/perch/internal/proc"
 )
 
 // shipped loads every rule under rules/ into an engine.
@@ -148,7 +148,7 @@ func TestAttackRules(t *testing.T) {
 func TestFileRuleScope(t *testing.T) {
 	e := shipped(t)
 	const wr = 0o1 | 0o100
-	e.Handle(fileEv(10, "open", "/opt/philonitor/rules/impact.yml", wr))
+	e.Handle(fileEv(10, "open", "/opt/perch/rules/impact.yml", wr))
 	e.Handle(fileEv(11, "open", "/etc/passwd", wr))
 	got := alerts(e)
 	for id := range got {

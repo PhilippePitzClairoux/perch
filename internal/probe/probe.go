@@ -17,59 +17,59 @@ import (
 	"github.com/cilium/ebpf/rlimit"
 	"golang.org/x/sys/unix"
 
-	"github.com/philonitor/philonitor/internal/event"
-	"github.com/philonitor/philonitor/internal/syscalls"
+	"github.com/perch/perch/internal/event"
+	"github.com/perch/perch/internal/syscalls"
 )
 
-// Watch flags, mirroring enum watch_flags in bpf/philonitor.h.
+// Watch flags, mirroring enum watch_flags in bpf/perch.h.
 const (
-	WatchEmit = uint32(philonitorWatchFlagsWATCH_EMIT)
-	WatchStr0 = uint32(philonitorWatchFlagsWATCH_STR0)
-	WatchStr1 = uint32(philonitorWatchFlagsWATCH_STR1)
+	WatchEmit = uint32(perchWatchFlagsWATCH_EMIT)
+	WatchStr0 = uint32(perchWatchFlagsWATCH_STR0)
+	WatchStr1 = uint32(perchWatchFlagsWATCH_STR1)
 	// WatchSelf0/1 emit only calls whose arg0/arg1 pid targets the
 	// monitor itself (or -1): kill(), tgkill(), pidfd_open(), ...
-	WatchSelf0 = uint32(philonitorWatchFlagsWATCH_SELF0)
-	WatchSelf1 = uint32(philonitorWatchFlagsWATCH_SELF1)
+	WatchSelf0 = uint32(perchWatchFlagsWATCH_SELF0)
+	WatchSelf1 = uint32(perchWatchFlagsWATCH_SELF1)
 )
 
 const argNone = 0xff
 
 // maxSensitivePaths is max_entries of the sensitive_paths LPM trie.
-const maxSensitivePaths = 4096
+const maxSensitivePaths = 10000
 
 // fileOps tells the kernel where path-taking syscalls keep their paths.
 // Each listed syscall is checked against the sensitive prefixes.
-var fileOps = map[string]philonitorFileOp{
-	"open":      fop(philonitorFileOpKindFOP_OPEN, 0, argNone, 1, 2),
-	"openat":    fop(philonitorFileOpKindFOP_OPEN, 1, argNone, 2, 3),
-	"openat2":   fop(philonitorFileOpKindFOP_OPEN_HOW, 1, argNone, 2, argNone),
-	"creat":     fop(philonitorFileOpKindFOP_MODIFY, 0, argNone, argNone, 1),
-	"truncate":  fop(philonitorFileOpKindFOP_MODIFY, 0, argNone, argNone, argNone),
-	"unlink":    fop(philonitorFileOpKindFOP_MODIFY, 0, argNone, argNone, argNone),
-	"unlinkat":  fop(philonitorFileOpKindFOP_MODIFY, 1, argNone, 2, argNone),
-	"rename":    fop(philonitorFileOpKindFOP_MODIFY, 0, 1, argNone, argNone),
-	"renameat":  fop(philonitorFileOpKindFOP_MODIFY, 1, 3, argNone, argNone),
-	"renameat2": fop(philonitorFileOpKindFOP_MODIFY, 1, 3, 4, argNone),
-	"chmod":     fop(philonitorFileOpKindFOP_MODIFY, 0, argNone, argNone, 1),
-	"fchmodat":  fop(philonitorFileOpKindFOP_MODIFY, 1, argNone, argNone, 2),
-	"fchmodat2": fop(philonitorFileOpKindFOP_MODIFY, 1, argNone, 3, 2),
-	"chown":     fop(philonitorFileOpKindFOP_MODIFY, 0, argNone, argNone, argNone),
-	"lchown":    fop(philonitorFileOpKindFOP_MODIFY, 0, argNone, argNone, argNone),
-	"fchownat":  fop(philonitorFileOpKindFOP_MODIFY, 1, argNone, 4, argNone),
-	"utime":     fop(philonitorFileOpKindFOP_MODIFY, 0, argNone, argNone, argNone),
-	"utimes":    fop(philonitorFileOpKindFOP_MODIFY, 0, argNone, argNone, argNone),
-	"utimensat": fop(philonitorFileOpKindFOP_MODIFY, 1, argNone, 3, argNone),
-	"futimesat": fop(philonitorFileOpKindFOP_MODIFY, 1, argNone, argNone, argNone),
-	"link":      fop(philonitorFileOpKindFOP_MODIFY, 0, 1, argNone, argNone),
-	"linkat":    fop(philonitorFileOpKindFOP_MODIFY, 1, 3, 4, argNone),
-	"symlink":   fop(philonitorFileOpKindFOP_MODIFY, 1, 0, argNone, argNone),
-	"symlinkat": fop(philonitorFileOpKindFOP_MODIFY, 2, 0, argNone, argNone),
-	"mknod":     fop(philonitorFileOpKindFOP_MODIFY, 0, argNone, argNone, 1),
-	"mknodat":   fop(philonitorFileOpKindFOP_MODIFY, 1, argNone, argNone, 2),
+var fileOps = map[string]perchFileOp{
+	"open":      fop(perchFileOpKindFOP_OPEN, 0, argNone, 1, 2),
+	"openat":    fop(perchFileOpKindFOP_OPEN, 1, argNone, 2, 3),
+	"openat2":   fop(perchFileOpKindFOP_OPEN_HOW, 1, argNone, 2, argNone),
+	"creat":     fop(perchFileOpKindFOP_MODIFY, 0, argNone, argNone, 1),
+	"truncate":  fop(perchFileOpKindFOP_MODIFY, 0, argNone, argNone, argNone),
+	"unlink":    fop(perchFileOpKindFOP_MODIFY, 0, argNone, argNone, argNone),
+	"unlinkat":  fop(perchFileOpKindFOP_MODIFY, 1, argNone, 2, argNone),
+	"rename":    fop(perchFileOpKindFOP_MODIFY, 0, 1, argNone, argNone),
+	"renameat":  fop(perchFileOpKindFOP_MODIFY, 1, 3, argNone, argNone),
+	"renameat2": fop(perchFileOpKindFOP_MODIFY, 1, 3, 4, argNone),
+	"chmod":     fop(perchFileOpKindFOP_MODIFY, 0, argNone, argNone, 1),
+	"fchmodat":  fop(perchFileOpKindFOP_MODIFY, 1, argNone, argNone, 2),
+	"fchmodat2": fop(perchFileOpKindFOP_MODIFY, 1, argNone, 3, 2),
+	"chown":     fop(perchFileOpKindFOP_MODIFY, 0, argNone, argNone, argNone),
+	"lchown":    fop(perchFileOpKindFOP_MODIFY, 0, argNone, argNone, argNone),
+	"fchownat":  fop(perchFileOpKindFOP_MODIFY, 1, argNone, 4, argNone),
+	"utime":     fop(perchFileOpKindFOP_MODIFY, 0, argNone, argNone, argNone),
+	"utimes":    fop(perchFileOpKindFOP_MODIFY, 0, argNone, argNone, argNone),
+	"utimensat": fop(perchFileOpKindFOP_MODIFY, 1, argNone, 3, argNone),
+	"futimesat": fop(perchFileOpKindFOP_MODIFY, 1, argNone, argNone, argNone),
+	"link":      fop(perchFileOpKindFOP_MODIFY, 0, 1, argNone, argNone),
+	"linkat":    fop(perchFileOpKindFOP_MODIFY, 1, 3, 4, argNone),
+	"symlink":   fop(perchFileOpKindFOP_MODIFY, 1, 0, argNone, argNone),
+	"symlinkat": fop(perchFileOpKindFOP_MODIFY, 2, 0, argNone, argNone),
+	"mknod":     fop(perchFileOpKindFOP_MODIFY, 0, argNone, argNone, 1),
+	"mknodat":   fop(perchFileOpKindFOP_MODIFY, 1, argNone, argNone, 2),
 }
 
-func fop(kind philonitorFileOpKind, path, path2, flags, mode uint8) philonitorFileOp {
-	return philonitorFileOp{Kind: uint8(kind), PathArg: path, Path2Arg: path2, FlagsArg: flags, ModeArg: mode}
+func fop(kind perchFileOpKind, path, path2, flags, mode uint8) perchFileOp {
+	return perchFileOp{Kind: uint8(kind), PathArg: path, Path2Arg: path2, FlagsArg: flags, ModeArg: mode}
 }
 
 // procPidInitIno is PROC_PID_INIT_INO, the inode of the initial pid namespace.
@@ -94,7 +94,7 @@ type SensitivePath struct {
 
 // Probe owns the loaded eBPF objects and attached links.
 type Probe struct {
-	objs     philonitorObjects
+	objs     perchObjects
 	links    []link.Link
 	reader   *ringbuf.Reader
 	bootTime time.Time
@@ -106,7 +106,7 @@ func Load(cfg Config) (*Probe, error) {
 		return nil, fmt.Errorf("remove memlock rlimit: %w", err)
 	}
 
-	spec, err := loadPhilonitor()
+	spec, err := loadPerch()
 	if err != nil {
 		return nil, fmt.Errorf("load spec: %w", err)
 	}
@@ -190,16 +190,16 @@ func (p *Probe) configure(cfg Config) error {
 			return fmt.Errorf("invalid sensitive path %q", sp.Prefix)
 		}
 		if !sp.WriteOnly {
-			modes[sp.Prefix] = uint8(philonitorPathModePATH_ANY)
+			modes[sp.Prefix] = uint8(perchPathModePATH_ANY)
 		} else if _, ok := modes[sp.Prefix]; !ok {
-			modes[sp.Prefix] = uint8(philonitorPathModePATH_WRITE)
+			modes[sp.Prefix] = uint8(perchPathModePATH_WRITE)
 		}
 	}
 	if len(modes) > maxSensitivePaths {
 		return fmt.Errorf("%d sensitive path prefixes, at most %d are supported", len(modes), maxSensitivePaths)
 	}
 	for path, mode := range modes {
-		var key philonitorPathKey
+		var key perchPathKey
 		key.Prefixlen = uint32(len(path) * 8)
 		for i := range len(path) {
 			key.Path[i] = int8(path[i])
@@ -227,7 +227,7 @@ func (p *Probe) attach() error {
 		p.links = append(p.links, l)
 	}
 
-	o := &p.objs.philonitorPrograms
+	o := &p.objs.perchPrograms
 	// BTF-enabled raw tracepoints: no tracefs/debugfs needed.
 	l, err := link.AttachTracing(link.TracingOptions{Program: o.HandleExec})
 	if err := add(l, err, "sched_process_exec"); err != nil {
@@ -347,7 +347,7 @@ func (p *Probe) decode(raw []byte) (event.Event, error) {
 	}
 	switch typ := event.Type(binary.LittleEndian.Uint32(raw)); typ {
 	case event.TypeExec:
-		var e philonitorExecEvent
+		var e perchExecEvent
 		if err := load(raw, &e); err != nil {
 			return nil, err
 		}
@@ -360,21 +360,21 @@ func (p *Probe) decode(raw []byte) (event.Event, error) {
 		}, nil
 
 	case event.TypeExit:
-		var e philonitorExitEvent
+		var e perchExitEvent
 		if err := load(raw, &e); err != nil {
 			return nil, err
 		}
 		return &event.Exit{Header: p.hdr(&e.Hdr), ExitCode: e.ExitCode, Signal: e.Signal}, nil
 
 	case event.TypeFork:
-		var e philonitorForkEvent
+		var e perchForkEvent
 		if err := load(raw, &e); err != nil {
 			return nil, err
 		}
 		return &event.Fork{Header: p.hdr(&e.Hdr)}, nil
 
 	case event.TypeSyscall:
-		var e philonitorSyscallEvent
+		var e perchSyscallEvent
 		if err := load(raw, &e); err != nil {
 			return nil, err
 		}
@@ -387,7 +387,7 @@ func (p *Probe) decode(raw []byte) (event.Event, error) {
 		}, nil
 
 	case event.TypeNet:
-		var e philonitorNetEvent
+		var e perchNetEvent
 		if err := load(raw, &e); err != nil {
 			return nil, err
 		}
@@ -406,7 +406,7 @@ func (p *Probe) decode(raw []byte) (event.Event, error) {
 		}, nil
 
 	case event.TypeFile:
-		var e philonitorFileEvent
+		var e perchFileEvent
 		if err := load(raw, &e); err != nil {
 			return nil, err
 		}
@@ -427,9 +427,9 @@ func (p *Probe) decode(raw []byte) (event.Event, error) {
 	}
 }
 
-func (p *Probe) hdr(h *philonitorEventHdr) event.Header { return header(p.bootTime, h) }
+func (p *Probe) hdr(h *perchEventHdr) event.Header { return header(p.bootTime, h) }
 
-func header(boot time.Time, h *philonitorEventHdr) event.Header {
+func header(boot time.Time, h *perchEventHdr) event.Header {
 	return event.Header{
 		Type:     event.Type(h.Type),
 		Time:     boot.Add(time.Duration(h.TsNs)),

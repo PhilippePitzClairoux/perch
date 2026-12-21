@@ -3,18 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>philonitor timeline</title>
+<title>perch timeline</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header>
-  <div class="brand">philonitor</div>
+  <div class="brand">perch</div>
   <nav class="tabs">
     <button class="tab active" data-view="timeline">Timeline</button>
     <button class="tab" data-view="processes">Processes</button>
     <button class="tab" data-view="connections">Connections</button>
     <button class="tab" data-view="hosts">Hosts</button>
     <button class="tab" data-view="trends">Trends</button>
+    <button class="tab" data-view="deps">Dependencies</button>
     <button class="tab" data-view="exclusions">Exclusions</button>
   </nav>
   <div class="spacer"></div>
@@ -53,6 +54,7 @@
     <select id="limit">
       <option>100</option><option selected>200</option><option>500</option><option>1000</option>
     </select>
+    <label class="chk"><input type="checkbox" id="hideExcl"> hide excluded</label>
     <button id="clear">Clear</button>
   </div>
   <div id="meta" class="meta"></div>
@@ -128,7 +130,7 @@
 <!-- =========================== HOSTS =========================== -->
 <section class="view hidden" id="view-hosts">
   <div class="filters">
-    <input id="hq" type="search" placeholder="Filter remote hosts (ip, port, proto, comm, pid)…" autocomplete="off">
+    <input id="hq" type="search" placeholder="Filter remote hosts (host, ip, port, proto, comm, pid)…" autocomplete="off">
     <label class="chk"><input type="checkbox" id="hforeign"> foreign (public) only</label>
     <select id="hsort">
       <option value="last" selected>sort: recent</option>
@@ -178,23 +180,52 @@
   </div>
 </section>
 
+<!-- ======================== DEPENDENCIES ======================== -->
+<section class="view hidden" id="view-deps">
+  <div class="filters">
+    <input id="dq" type="search" placeholder="Filter dependencies (name, version, image, runtime)…" autocomplete="off">
+    <select id="dkind">
+      <option value="all" selected>show: all</option>
+      <option value="packages">packages only</option>
+      <option value="images">images only</option>
+    </select>
+    <button id="drefresh">Rescan</button>
+  </div>
+  <div id="dmeta" class="meta"></div>
+  <div id="dsources" class="sources"></div>
+  <div id="dpkgwrap" class="tablewrap">
+    <h3 class="excl-h">System packages <span id="dpkgCount" class="muted"></span></h3>
+    <table id="dpkgtbl">
+      <thead><tr><th>manager</th><th>name</th><th>version</th><th>arch</th></tr></thead>
+      <tbody id="dpkgrows"></tbody>
+    </table>
+  </div>
+  <div id="dimgwrap" class="tablewrap">
+    <h3 class="excl-h">Container images <span id="dimgCount" class="muted"></span></h3>
+    <table id="dimgtbl">
+      <thead><tr><th>runtime</th><th>image</th><th>tag</th><th>id</th><th>size</th><th>containers</th></tr></thead>
+      <tbody id="dimgrows"></tbody>
+    </table>
+  </div>
+</section>
+
 <!-- ========================= EXCLUSIONS ========================= -->
 <section class="view hidden" id="view-exclusions">
   <div class="excl-cols">
     <div class="excl-main">
-      <h3 class="excl-h">Add an exclusion</h3>
-      <p class="hint">An alert is suppressed when <b>every</b> field you set matches (any value within a field). Lists are comma-separated. A running monitor applies changes within ~10s.</p>
+      <h3 class="excl-h" id="xFormTitle">Add an exclusion</h3>
+      <p class="hint">An alert is suppressed when <b>every</b> field you set matches (any value within a field). Lists are comma-separated. Click an existing exclusion below to edit it. A running monitor applies changes within ~10s.</p>
       <form id="exclForm" class="excl-form" autocomplete="off">
         <label>Reason<input id="xReason" type="text" placeholder="why this is benign"></label>
         <label>Rule IDs<input id="xRules" type="text" placeholder="EXEC_FROM_TMP, UNUSUAL_*"></label>
         <label>Comm<input id="xComm" type="text" placeholder="healthcheck"></label>
         <label>Exe path<input id="xExe" type="text" placeholder="/opt/ci/*"></label>
         <label>Cmdline<input id="xCmd" type="text" placeholder="--probe"></label>
-        <label>PID<input id="xPid" type="text" placeholder="1234"></label>
         <label>UID<input id="xUid" type="text" placeholder="0, 1000"></label>
         <label>ID (optional)<input id="xId" type="text" placeholder="short label"></label>
         <div class="excl-actions">
           <button type="submit" id="xAdd">Add exclusion</button>
+          <button type="button" id="xCancel" class="hidden">Cancel</button>
           <span id="xMsg" class="excl-msg"></span>
         </div>
       </form>
@@ -203,7 +234,7 @@
       <div class="tablewrap">
         <table id="xtbl">
           <thead><tr>
-            <th>id</th><th>rules</th><th>comm</th><th>exe</th><th>cmdline</th><th>pid</th><th>uid</th><th>reason</th><th></th>
+            <th>id</th><th>rules</th><th>comm</th><th>exe</th><th>cmdline</th><th>uid</th><th>reason</th><th></th>
           </tr></thead>
           <tbody id="xrows"></tbody>
         </table>
@@ -212,8 +243,9 @@
 
     <aside class="excl-side">
       <h3 class="excl-h">Suggested <span id="sCount" class="muted"></span></h3>
-      <p class="hint">Rules that keep firing for one program — likely noise. Review before adding. Tamper and malware signals are never suggested.</p>
+      <p class="hint">Rules that keep firing for one program — likely noise. Review before adding. Tamper and malware signals are never suggested. <em>Clear</em> dismisses a suggestion so it stops appearing.</p>
       <label class="chk">min repeats <input id="sMin" type="number" min="1" value="10" style="width:4em"></label>
+      <div id="sActions" class="sugg-actions"></div>
       <div id="suggestions" class="suggestions"></div>
 
       <h3 class="excl-h">Consolidate <span id="bCount" class="muted"></span></h3>

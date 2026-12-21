@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/philonitor/philonitor/internal/detect"
-	"github.com/philonitor/philonitor/internal/event"
-	"github.com/philonitor/philonitor/internal/proc"
+	"github.com/perch/perch/internal/detect"
+	"github.com/perch/perch/internal/event"
+	"github.com/perch/perch/internal/proc"
 )
 
 // BenchmarkEngine pushes a benign mix of events through the built-in rules

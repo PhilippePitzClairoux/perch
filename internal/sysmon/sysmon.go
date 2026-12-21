@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/philonitor/philonitor/internal/users"
+	"github.com/perch/perch/internal/users"
 )
 
 // clkTck is the kernel's clock ticks per second. 100 on essentially every

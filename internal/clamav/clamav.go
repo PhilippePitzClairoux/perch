@@ -1,7 +1,7 @@
-// Package clamav lets philonitor use ClamAV's signature corpus without any C
+// Package clamav lets perch use ClamAV's signature corpus without any C
 // dependency. It loads ClamAV *hash* signature databases — the whole-file MD5
 // (.hdb) and SHA1/SHA256 (.hsb) sets, including those packed inside .cvd/.cld
-// containers — and matches a file by the digests philonitor already computes.
+// containers — and matches a file by the digests perch already computes.
 // The .fp/.sfp false-positive (allow) lists are honoured, so an allowlisted
 // hash never fires.
 //

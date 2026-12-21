@@ -46,7 +46,11 @@ input:focus, select:focus { outline: 1px solid var(--accent); border-color: var(
 .filters .chk { display: flex; align-items: center; gap: 5px; color: var(--muted); white-space: nowrap; }
 .body { flex: 1; display: flex; min-height: 0; }
 .tablewrap { flex: 1; overflow: auto; }
+.tablewrap.hidden { display: none; }
 table { width: 100%; border-collapse: collapse; }
+.sources { display: flex; gap: 8px; flex-wrap: wrap; padding: 8px 16px; }
+.sources .chip { cursor: default; }
+.chip.chip-err { border-color: var(--high); color: var(--high); }
 thead th {
   position: sticky; top: 0; background: var(--panel); text-align: left; color: var(--muted);
   font-weight: 600; padding: 7px 10px; border-bottom: 1px solid var(--border); z-index: 1;
@@ -94,6 +98,19 @@ button.disclose { background: transparent; border: none; color: var(--muted); pa
 button.disclose:hover { color: var(--accent); border: none; }
 .anc-parents { margin: 4px 0 12px; }
 .anc-parents.hidden { display: none; }
+pre.raw.hidden { display: none; }
+
+#rows.hide-excl tr.excluded-row { display: none; }
+
+#xCancel.hidden { display: none; }
+tr.excl-row { cursor: pointer; }
+tr.excl-row:hover td { background: var(--panel2); }
+#detailBody button.mini { margin: 2px 0 10px; }
+
+.ctxmenu { position: fixed; z-index: 1000; background: var(--panel2); border: 1px solid var(--border);
+  border-radius: 6px; box-shadow: 0 6px 18px rgba(0,0,0,.4); padding: 4px; min-width: 200px; }
+.ctxitem { padding: 6px 10px; border-radius: 4px; cursor: pointer; font-size: 13px; white-space: nowrap; }
+.ctxitem:hover { background: var(--accent); color: #fff; }
 table.ancestry { margin: 2px 0 12px; font-size: 12px; }
 table.ancestry th { text-align: left; color: var(--muted); font-weight: 600; padding: 2px 10px 2px 0; border-bottom: 1px solid var(--border); }
 table.ancestry td { padding: 3px 10px 3px 0; border-bottom: 1px solid var(--border); vertical-align: top; }
@@ -145,12 +162,17 @@ button.mini:hover { border-color: var(--crit); color: var(--crit); }
 .sugg-rule { grid-area: rule; font-weight: 700; color: var(--high); }
 .sugg-prog { grid-area: prog; color: var(--fg); word-break: break-all; }
 .sugg-count { grid-area: count; color: var(--muted); }
-.sugg .mini { grid-area: btn; align-self: center; }
+.sugg-btns { grid-area: btn; align-self: center; display: flex; flex-direction: column; gap: 6px; }
 .sugg .mini:hover { border-color: var(--accent); color: var(--accent); }
+.sugg-actions { display: flex; gap: 8px; margin: 4px 0 8px; }
+button.ghost { color: var(--muted); }
+button.ghost:hover { border-color: var(--muted); color: var(--fg); }
 
 /* ------------------------------------------------------------ hosts tab */
 td.peer { color: var(--response); white-space: nowrap; }
 .foreign-row td:first-child { box-shadow: inset 3px 0 0 var(--high); }
+.host-name { color: var(--fg); word-break: break-all; }
+.host-ip { color: var(--muted); font-size: 12px; }
 .badge.scope-foreign { background: #3a2a14; color: var(--high); border: 1px solid #5a3f1c; }
 .badge.scope-local { background: var(--panel2); color: var(--muted); border: 1px solid var(--border); }
 

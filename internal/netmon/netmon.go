@@ -9,8 +9,15 @@
 package netmon
 
 import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -23,6 +30,12 @@ type Registry struct {
 	max      int // cap on tracked hosts
 	maxPorts int
 	maxProcs int
+
+	resolve  bool
+	names    map[netip.Addr]string                            // reverse-DNS cache ("" = looked up, no name)
+	resolver func(context.Context, netip.Addr) (string, bool) // injectable (tests)
+
+	path string // JSON snapshot path ("" disables persistence)
 }
 
 type host struct {
@@ -35,9 +48,13 @@ type host struct {
 
 // Config tunes the registry. Zero values pick sensible defaults.
 type Config struct {
-	MaxHosts int // default 8192
-	MaxPorts int // distinct ports kept per host (default 64)
-	MaxProcs int // distinct pids kept per host (default 64)
+	MaxHosts int  // default 8192
+	MaxPorts int  // distinct ports kept per host (default 64)
+	MaxProcs int  // distinct pids kept per host (default 64)
+	Resolve  bool // resolve each host's name via reverse DNS (best-effort)
+	// File is a JSON snapshot path. When set, New loads it so the host
+	// history survives restarts, and Save / StartPersister write it back.
+	File string
 }
 
 // New creates a registry.
@@ -51,10 +68,17 @@ func New(cfg Config) *Registry {
 	if cfg.MaxProcs <= 0 {
 		cfg.MaxProcs = 64
 	}
-	return &Registry{
+	r := &Registry{
 		hosts: map[netip.Addr]*host{}, max: cfg.MaxHosts,
 		maxPorts: cfg.MaxPorts, maxProcs: cfg.MaxProcs,
+		resolve: cfg.Resolve, names: map[netip.Addr]string{},
+		resolver: defaultResolver,
+		path:     cfg.File,
 	}
+	if r.path != "" {
+		r.load()
+	}
+	return r
 }
 
 // Observe records an outbound connection to dst:port over proto by pid/comm.
@@ -104,7 +128,246 @@ func (r *Registry) evictOldestLocked() {
 	}
 	if !first {
 		delete(r.hosts, oldestKey)
+		delete(r.names, oldestKey)
 	}
+}
+
+// ResolvePending looks up a reverse-DNS name for every tracked host that does
+// not have one yet (best-effort, bounded concurrency), caching the result —
+// including an empty string, so a host that has no PTR record is not retried.
+// It returns how many names it newly resolved. Runs the lookups itself, so call
+// it from a background goroutine (see StartResolver), never the event loop.
+func (r *Registry) ResolvePending(ctx context.Context) int {
+	if r == nil || !r.resolve || r.resolver == nil {
+		return 0
+	}
+	r.mu.Lock()
+	var pending []netip.Addr
+	for ip := range r.hosts {
+		if _, done := r.names[ip]; !done {
+			pending = append(pending, ip)
+		}
+	}
+	r.mu.Unlock()
+	if len(pending) == 0 {
+		return 0
+	}
+	const maxConc = 8
+	sem := make(chan struct{}, maxConc)
+	var wg sync.WaitGroup
+	var rmu sync.Mutex
+	resolved := make(map[netip.Addr]string, len(pending))
+	for _, ip := range pending {
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(ip netip.Addr) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			name, _ := r.resolver(ctx, ip)
+			rmu.Lock()
+			resolved[ip] = name
+			rmu.Unlock()
+		}(ip)
+	}
+	wg.Wait()
+	n := 0
+	r.mu.Lock()
+	for ip, name := range resolved {
+		r.names[ip] = name
+		if name != "" {
+			n++
+		}
+	}
+	r.mu.Unlock()
+	return n
+}
+
+// StartResolver runs ResolvePending on a background goroutine: shortly after
+// start, then periodically, until ctx is cancelled. A no-op unless resolution
+// is enabled.
+func (r *Registry) StartResolver(ctx context.Context) {
+	if r == nil || !r.resolve {
+		return
+	}
+	go func() {
+		initial := time.NewTimer(2 * time.Second)
+		defer initial.Stop()
+		tick := time.NewTicker(20 * time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-initial.C:
+				r.ResolvePending(ctx)
+			case <-tick.C:
+				r.ResolvePending(ctx)
+			}
+		}
+	}()
+}
+
+// defaultResolver is the real reverse-DNS lookup, with a short timeout.
+func defaultResolver(ctx context.Context, ip netip.Addr) (string, bool) {
+	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	names, err := net.DefaultResolver.LookupAddr(cctx, ip.String())
+	if err != nil || len(names) == 0 {
+		return "", false
+	}
+	return strings.TrimSuffix(names[0], "."), true
+}
+
+// --- persistence: a JSON snapshot that survives restarts ---
+
+// persisted is the on-disk shape of the registry.
+type persisted struct {
+	Saved time.Time       `json:"saved"`
+	Hosts []persistedHost `json:"hosts"`
+}
+
+type persistedHost struct {
+	IP     string    `json:"ip"`
+	Name   string    `json:"name,omitempty"`
+	First  time.Time `json:"first"`
+	Last   time.Time `json:"last"`
+	Count  uint64    `json:"count"`
+	Ports  []int     `json:"ports,omitempty"`
+	Protos []string  `json:"protos,omitempty"`
+	Procs  []ProcRef `json:"procs,omitempty"`
+}
+
+// Save writes the current registry to the snapshot file atomically. A no-op
+// when persistence is disabled. Nil-safe.
+func (r *Registry) Save() error {
+	if r == nil || r.path == "" {
+		return nil
+	}
+	r.mu.Lock()
+	snap := persisted{Saved: time.Now(), Hosts: make([]persistedHost, 0, len(r.hosts))}
+	for ip, h := range r.hosts {
+		ph := persistedHost{
+			IP: ip.String(), Name: r.names[ip], First: h.first, Last: h.last, Count: h.count,
+		}
+		for p := range h.ports {
+			ph.Ports = append(ph.Ports, int(p))
+		}
+		sort.Ints(ph.Ports)
+		for p := range h.protos {
+			ph.Protos = append(ph.Protos, p)
+		}
+		sort.Strings(ph.Protos)
+		for pid, comm := range h.procs {
+			ph.Procs = append(ph.Procs, ProcRef{PID: pid, Comm: comm})
+		}
+		sort.Slice(ph.Procs, func(i, j int) bool { return ph.Procs[i].PID < ph.Procs[j].PID })
+		snap.Hosts = append(snap.Hosts, ph)
+	}
+	r.mu.Unlock()
+	sort.Slice(snap.Hosts, func(i, j int) bool { return snap.Hosts[i].Last.After(snap.Hosts[j].Last) })
+
+	b, err := json.Marshal(snap)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(r.path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".hosts-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, r.path)
+}
+
+// load reads a snapshot written by Save, most-recently-contacted hosts first up
+// to the host cap. Missing or corrupt files leave the registry empty.
+func (r *Registry) load() {
+	b, err := os.ReadFile(r.path)
+	if err != nil {
+		return
+	}
+	var snap persisted
+	if err := json.Unmarshal(b, &snap); err != nil {
+		return
+	}
+	sort.Slice(snap.Hosts, func(i, j int) bool { return snap.Hosts[i].Last.After(snap.Hosts[j].Last) })
+	for _, ph := range snap.Hosts {
+		if len(r.hosts) >= r.max {
+			break
+		}
+		ip, err := netip.ParseAddr(ph.IP)
+		if err != nil || !ip.IsValid() {
+			continue
+		}
+		h := &host{
+			first: ph.First, last: ph.Last, count: ph.Count,
+			ports: map[uint16]struct{}{}, protos: map[string]struct{}{}, procs: map[uint32]string{},
+		}
+		for _, p := range ph.Ports {
+			if p >= 0 && p <= 65535 && len(h.ports) < r.maxPorts {
+				h.ports[uint16(p)] = struct{}{}
+			}
+		}
+		for _, p := range ph.Protos {
+			h.protos[p] = struct{}{}
+		}
+		for _, pr := range ph.Procs {
+			if len(h.procs) < r.maxProcs {
+				h.procs[pr.PID] = pr.Comm
+			}
+		}
+		r.hosts[ip] = h
+		if ph.Name != "" {
+			r.names[ip] = ph.Name
+		}
+	}
+}
+
+// StartPersister saves the registry every `every` (minimum 5s) on a background
+// goroutine, and once more when ctx is cancelled, so the latest state is kept on
+// a clean shutdown. A no-op when persistence is disabled.
+func (r *Registry) StartPersister(ctx context.Context, every time.Duration) {
+	if r == nil || r.path == "" {
+		return
+	}
+	if every < 5*time.Second {
+		every = 5 * time.Second
+	}
+	go func() {
+		tick := time.NewTicker(every)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				if err := r.Save(); err != nil {
+					slog.Warn("netmon: final host-registry save failed", "err", err)
+				}
+				return
+			case <-tick.C:
+				if err := r.Save(); err != nil {
+					slog.Warn("netmon: host-registry save failed", "err", err)
+				}
+			}
+		}
+	}()
 }
 
 // ProcRef names a local process that reached a host.
@@ -115,15 +378,16 @@ type ProcRef struct {
 
 // HostView is one host's aggregated record, for the API and GUI.
 type HostView struct {
-	IP      string    `json:"ip"`
-	Foreign bool      `json:"foreign"` // routable public address (not private/CGNAT/link-local)
-	Private bool      `json:"private"`
-	Count   uint64    `json:"count"`
-	Ports   []int     `json:"ports"`
-	Protos  []string  `json:"protos"`
-	Procs   []ProcRef `json:"procs"`
-	First   time.Time `json:"first"`
-	Last    time.Time `json:"last"`
+	IP       string    `json:"ip"`
+	Hostname string    `json:"hostname,omitempty"` // reverse-DNS name, if resolved
+	Foreign  bool      `json:"foreign"`            // routable public address (not private/CGNAT/link-local)
+	Private  bool      `json:"private"`
+	Count    uint64    `json:"count"`
+	Ports    []int     `json:"ports"`
+	Protos   []string  `json:"protos"`
+	Procs    []ProcRef `json:"procs"`
+	First    time.Time `json:"first"`
+	Last     time.Time `json:"last"`
 }
 
 // Len reports the number of tracked hosts. Nil-safe.
@@ -146,7 +410,7 @@ func (r *Registry) Snapshot() []HostView {
 	out := make([]HostView, 0, len(r.hosts))
 	for ip, h := range r.hosts {
 		v := HostView{
-			IP: ip.String(), Count: h.count, First: h.first, Last: h.last,
+			IP: ip.String(), Hostname: r.names[ip], Count: h.count, First: h.first, Last: h.last,
 			Private: isPrivate(ip), Foreign: !isPrivate(ip),
 		}
 		for p := range h.ports {

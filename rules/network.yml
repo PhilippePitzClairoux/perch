@@ -1,4 +1,4 @@
-# Network detections. Run `philonitor -list-fields net` to see the fields.
+# Network detections. Run `perch -list-fields net` to see the fields.
 # dir is one of: connect, accept, listen, udp_send.
 
 id: LATERAL_SSH_SWEEP
@@ -47,3 +47,51 @@ detection:
     name|re: '^(python[0-9.]*|perl|ruby|php[0-9.]*)$'
   condition: listen_any and interpreter
 message: "{name} listening on *:{src_port}: {cmdline}"
+---
+id: OUTBOUND_FROM_TEMP_BINARY
+name: Executable in a temp directory making outbound connections
+description: >
+  A process whose program image lives in /tmp, /dev/shm or /var/tmp dialing
+  out to a public address — typical of a dropped implant beaconing to C2.
+severity: high
+mitre: [T1071, T1105]
+event: net
+detection:
+  from_temp:
+    dir: connect
+    exe|startswith: [/tmp/, /dev/shm/, /var/tmp/]
+  public:
+    dst_private: true
+  condition: from_temp and not public
+message: "temp-dir binary {exe} connecting to {dst}:{dst_port}"
+dedup_key: "{pid}|{dst}"
+---
+id: CRYPTO_MINING_POOL_CONNECT
+name: Connection to a common cryptocurrency mining pool port
+severity: medium
+mitre: [T1496]
+event: net
+detection:
+  pool:
+    dir: connect
+    dst_port: [3333, 4444, 5555, 7777, 8333, 14433, 14444, 45560, 45700]
+  public:
+    dst_private: true
+  condition: pool and not public
+message: "{name} connected to a mining-pool port {dst}:{dst_port}: {cmdline}"
+dedup_key: "{pid}|{dst_port}"
+---
+id: TOR_NETWORK_CONNECT
+name: Connection to a Tor relay or control port
+severity: medium
+mitre: [T1090.003]
+event: net
+detection:
+  tor:
+    dir: connect
+    dst_port: [9001, 9030, 9050, 9150]
+  public:
+    dst_private: true
+  condition: tor and not public
+message: "{name} connected to a Tor port {dst}:{dst_port}: {cmdline}"
+dedup_key: "{pid}|{dst_port}"

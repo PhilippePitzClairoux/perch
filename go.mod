@@ -1,4 +1,4 @@
-module github.com/philonitor/philonitor
+module github.com/perch/perch
 
 go 1.25.0
 

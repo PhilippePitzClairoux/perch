@@ -213,7 +213,7 @@ func (m *Manager) fetchURL(ctx context.Context, u string) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "philonitor")
+	req.Header.Set("User-Agent", "perch")
 	if st, err := os.Stat(path); err == nil {
 		req.Header.Set("If-Modified-Since", st.ModTime().UTC().Format(http.TimeFormat))
 	}
@@ -242,7 +242,7 @@ const (
 
 // safeRedirect bounds redirect chains and refuses redirects whose target is a
 // loopback, private, link-local or unspecified IP literal, a basic guard
-// against a feed server steering philonitor at an internal/metadata endpoint
+// against a feed server steering perch at an internal/metadata endpoint
 // (SSRF). It also rejects non-http(s) schemes.
 func safeRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 5 {
@@ -339,7 +339,7 @@ func (m *Manager) syncOTX(ctx context.Context) (int, error) {
 			return n, err
 		}
 		req.Header.Set("X-OTX-API-KEY", m.cfg.OTXKey)
-		req.Header.Set("User-Agent", "philonitor")
+		req.Header.Set("User-Agent", "perch")
 		resp, err := m.cfg.HTTP.Do(req)
 		if err != nil {
 			return n, err

@@ -12,7 +12,7 @@ package rules
 //	service auditd, type EXECVE / PATH / SYSCALL -> exec / file / syscall events
 //
 // Sigma matching is case-insensitive unless |cased is given; values may use
-// the * and ? wildcards. Rules philonitor cannot evaluate (unknown fields,
+// the * and ? wildcards. Rules perch cannot evaluate (unknown fields,
 // aggregations, other log sources) are skipped with a reason instead of
 // failing the load, so a whole Sigma repository can be pointed at.
 
@@ -30,8 +30,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/philonitor/philonitor/internal/detect"
-	"github.com/philonitor/philonitor/internal/syscalls"
+	"github.com/perch/perch/internal/detect"
+	"github.com/perch/perch/internal/syscalls"
 )
 
 // SigmaOptions control which Sigma rules are imported.

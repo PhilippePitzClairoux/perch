@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/philonitor/philonitor/internal/intel"
+	"github.com/perch/perch/internal/intel"
 )
 
 func TestHashAndIntel(t *testing.T) {

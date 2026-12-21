@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/philonitor/philonitor/internal/event"
-	"github.com/philonitor/philonitor/internal/proc"
+	"github.com/perch/perch/internal/event"
+	"github.com/perch/perch/internal/proc"
 )
 
 // Severity of an alert.

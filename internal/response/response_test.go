@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/philonitor/philonitor/internal/detect"
-	"github.com/philonitor/philonitor/internal/scan"
+	"github.com/perch/perch/internal/detect"
+	"github.com/perch/perch/internal/scan"
 )
 
 func TestQuarantineRoundTrip(t *testing.T) {

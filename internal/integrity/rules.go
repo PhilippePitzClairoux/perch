@@ -5,8 +5,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/philonitor/philonitor/internal/detect"
-	"github.com/philonitor/philonitor/internal/event"
+	"github.com/perch/perch/internal/detect"
+	"github.com/perch/perch/internal/event"
 )
 
 // WatchSyscalls lists the syscalls the self-protection rules need. "self0"
@@ -72,7 +72,7 @@ func signalFinding(self uint32, e *event.Syscall) *detect.Finding {
 		if target(e, 0) != self {
 			return nil
 		}
-		return &detect.Finding{Message: fmt.Sprintf("%s(%d) opened a pidfd for philonitor", e.Comm, e.PID),
+		return &detect.Finding{Message: fmt.Sprintf("%s(%d) opened a pidfd for perch", e.Comm, e.PID),
 			Severity: detect.SevMedium, Key: fmt.Sprintf("%d|pidfd", e.PID)}
 	case "kill", "tkill":
 	case "tgkill":
@@ -85,7 +85,7 @@ func signalFinding(self uint32, e *event.Syscall) *detect.Finding {
 	if !bad || (target(e, 0) != self && !all) {
 		return nil
 	}
-	who := "philonitor"
+	who := "perch"
 	if all {
 		who = "every process (kill -1)"
 	}
@@ -99,7 +99,7 @@ func traceFinding(self uint32, e *event.Syscall) *detect.Finding {
 		if target(e, 0) != self {
 			return nil
 		}
-		return &detect.Finding{Message: fmt.Sprintf("%s(%d) called %s on philonitor", e.Comm, e.PID, e.Name),
+		return &detect.Finding{Message: fmt.Sprintf("%s(%d) called %s on perch", e.Comm, e.PID, e.Name),
 			Key: fmt.Sprintf("%d|%s", e.PID, e.Name)}
 	case "ptrace":
 		// PTRACE_ATTACH=16, PTRACE_SEIZE=0x4206, PEEK*/POKE* 1..6
@@ -107,7 +107,7 @@ func traceFinding(self uint32, e *event.Syscall) *detect.Finding {
 		if target(e, 1) != self || !(req == 16 || req == 0x4206 || req >= 1 && req <= 6) {
 			return nil
 		}
-		return &detect.Finding{Message: fmt.Sprintf("%s(%d) ptrace request %d on philonitor", e.Comm, e.PID, req),
+		return &detect.Finding{Message: fmt.Sprintf("%s(%d) ptrace request %d on perch", e.Comm, e.PID, req),
 			Key: fmt.Sprintf("%d|ptrace", e.PID)}
 	}
 	return nil
@@ -137,7 +137,7 @@ func (r *fileRule) OnFile(c *detect.Ctx, e *event.File) *detect.Finding {
 	for _, path := range []string{e.Path, e.Path2} {
 		for _, p := range r.protected {
 			if path != "" && strings.HasPrefix(path, p) {
-				return &detect.Finding{Message: fmt.Sprintf("%s(%d) %s %s (philonitor file)", e.Comm, e.PID, e.Op, path),
+				return &detect.Finding{Message: fmt.Sprintf("%s(%d) %s %s (perch file)", e.Comm, e.PID, e.Op, path),
 					Key: fmt.Sprintf("%d|%s", e.PID, path)}
 			}
 		}
@@ -155,9 +155,9 @@ func (*enforceRule) OnEnforce(c *detect.Ctx, e *event.Enforce) *detect.Finding {
 	case event.DenyExec, event.DenyMmap, event.DenyOpen:
 		msg = fmt.Sprintf("blocked %s of %s by %s(%d)", e.Action, e.Name, e.Comm, e.PID)
 	case event.DenySignal:
-		msg = fmt.Sprintf("blocked signal %d from %s(%d) to philonitor", e.Arg, e.Comm, e.PID)
+		msg = fmt.Sprintf("blocked signal %d from %s(%d) to perch", e.Arg, e.Comm, e.PID)
 	case event.DenyPtrace:
-		msg = fmt.Sprintf("blocked ptrace of philonitor by %s(%d)", e.Comm, e.PID)
+		msg = fmt.Sprintf("blocked ptrace of perch by %s(%d)", e.Comm, e.PID)
 	case event.DenyWrite:
 		msg = fmt.Sprintf("blocked modification of protected file %s by %s(%d)", e.Name, e.Comm, e.PID)
 	default:

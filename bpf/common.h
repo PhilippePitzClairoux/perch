@@ -1,17 +1,17 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * Helpers shared by the eBPF objects (philonitor.bpf.c, enforce.bpf.c):
+ * Helpers shared by the eBPF objects (perch.bpf.c, enforce.bpf.c):
  * configuration globals, pid namespace translation and event headers.
  * Each object gets its own copy of the globals; userspace sets both.
  */
-#ifndef __PHILONITOR_COMMON_H
-#define __PHILONITOR_COMMON_H
+#ifndef __PERCH_COMMON_H
+#define __PERCH_COMMON_H
 
 #include "vmlinux.h"
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
 #include <bpf/bpf_core_read.h>
-#include "philonitor.h"
+#include "perch.h"
 
 /* Set from userspace before load: our own tgid, so we do not monitor ourselves. */
 const volatile __u32 self_tgid = 0;
@@ -129,4 +129,4 @@ static __always_inline void bump_drop(void)
 		(*v)++; /* per-CPU: no atomic needed */
 }
 
-#endif /* __PHILONITOR_COMMON_H */
+#endif /* __PERCH_COMMON_H */

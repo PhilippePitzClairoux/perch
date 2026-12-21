@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/philonitor/philonitor/internal/users"
+	"github.com/perch/perch/internal/users"
 )
 
 // Conn is a snapshot of one network connection or listening socket.

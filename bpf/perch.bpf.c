@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * philonitor - eBPF sensors for process, syscall and network telemetry.
+ * perch - eBPF sensors for process, syscall and network telemetry.
  *
  * The kernel side is deliberately dumb: it collects and lightly filters
  * events, then ships them to userspace through a ring buffer. All detection

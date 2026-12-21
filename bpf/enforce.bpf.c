@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * philonitor enforcement: BPF LSM programs that *deny* operations instead of
+ * perch enforcement: BPF LSM programs that *deny* operations instead of
  * only reporting them. Loaded separately from the sensors (and only on
  * request) because it needs a kernel booted with BPF in its LSM list.
  *

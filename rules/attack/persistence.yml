@@ -1,6 +1,6 @@
 # MITRE ATT&CK - Persistence (TA0003)
 # File rules list the prefixes they need under `paths:`; globs such as
-# /home/*/ are expanded when philonitor starts.
+# /home/*/ are expanded when perch starts.
 
 id: SYSTEMD_TIMER_CREATED
 name: systemd timer unit written

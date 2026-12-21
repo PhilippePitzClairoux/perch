@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/philonitor/philonitor/internal/detect"
-	"github.com/philonitor/philonitor/internal/event"
-	"github.com/philonitor/philonitor/internal/proc"
+	"github.com/perch/perch/internal/detect"
+	"github.com/perch/perch/internal/event"
+	"github.com/perch/perch/internal/proc"
 )
 
 type sink struct{ got map[string]*detect.Finding }
@@ -51,7 +51,7 @@ func TestFileTamperAndCanary(t *testing.T) {
 	if s.got[MetaBlind.ID] != nil || m.misses != 0 {
 		t.Fatal("seen canary still counted as miss")
 	}
-	if m.FilterCanary(&event.Exec{Args: []string{"/bin/true", "philonitor-canary-forged-1"}}) {
+	if m.FilterCanary(&event.Exec{Args: []string{"/bin/true", "perch-canary-forged-1"}}) {
 		t.Fatal("forged canary accepted")
 	}
 }
@@ -61,14 +61,14 @@ func itoa(n uint64) string { return fmtUint(n) }
 func TestSelfProtectionRules(t *testing.T) {
 	self := uint64(os.Getpid())
 	e := detect.NewEngine(proc.NewTable(), detect.Options{Dedup: time.Minute, NoBuiltin: true,
-		Extra: Rules([]string{"/usr/local/bin/philonitor", "/etc/philonitor/"})})
+		Extra: Rules([]string{"/usr/local/bin/perch", "/etc/perch/"})})
 	h := func(t event.Type, comm string) event.Header {
 		return event.Header{Type: t, PID: 4242, PPID: 1, Comm: comm, Time: time.Now()}
 	}
 	e.Handle(&event.Syscall{Header: h(event.TypeSyscall, "pkill"), Name: "kill", Args: [6]uint64{self, 9}})
 	e.Handle(&event.Syscall{Header: h(event.TypeSyscall, "gdb"), Name: "ptrace", Args: [6]uint64{16, self}})
 	e.Handle(&event.Syscall{Header: h(event.TypeSyscall, "bpftool"), Name: "bpf", Args: [6]uint64{34}})
-	e.Handle(&event.File{Header: h(event.TypeFile, "sed"), Op: "rename", Path: "/tmp/x", Path2: "/etc/philonitor/rules.yml"})
+	e.Handle(&event.File{Header: h(event.TypeFile, "sed"), Op: "rename", Path: "/tmp/x", Path2: "/etc/perch/rules.yml"})
 	e.Handle(&event.Enforce{Header: h(event.TypeEnforce, "evil"), Action: event.DenyExec, Name: "/tmp/evil"})
 	// Harmless: signal 0, other targets.
 	e.Handle(&event.Syscall{Header: h(event.TypeSyscall, "ps"), Name: "kill", Args: [6]uint64{self, 0}})

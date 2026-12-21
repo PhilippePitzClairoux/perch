@@ -6,7 +6,7 @@ import (
 	"errors"
 	"os"
 
-	"github.com/philonitor/philonitor/internal/intel"
+	"github.com/perch/perch/internal/intel"
 )
 
 // YaraSupported reports whether this binary was built with libyara.
@@ -17,7 +17,7 @@ func LoadYara(paths []string, extra []intel.YaraRule) (*Yara, error) {
 	if len(paths) == 0 {
 		return nil, nil
 	}
-	return nil, errors.New("YARA support not compiled in: rebuild with -tags yara (needs libyara-dev)")
+	return nil, errors.New("YARA support not compiled in: this is a pure-Go build (make build-pure); use the default build (make build / -tags yara, needs libyara-dev) for YARA")
 }
 
 // Yara is a compiled rule set (stub).

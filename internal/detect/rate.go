@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/philonitor/philonitor/internal/event"
+	"github.com/perch/perch/internal/event"
 )
 
 // RateMonitor turns cumulative per-process syscall counters (read from the

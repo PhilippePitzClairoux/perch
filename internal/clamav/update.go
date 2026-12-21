@@ -22,7 +22,7 @@ var DefaultDBs = []string{"main.cvd", "daily.cvd"}
 // DefaultUserAgent identifies the downloader. The ClamAV CDN rejects requests
 // with an unrecognised User-Agent (HTTP 403), so this mimics freshclam's
 // family; override it with Updater.UserAgent if a mirror needs something else.
-const DefaultUserAgent = "ClamAV/1.4.1 (philonitor)"
+const DefaultUserAgent = "ClamAV/1.4.1 (perch)"
 
 // Updater downloads ClamAV CVD databases into a local directory, skipping any
 // that the mirror reports unchanged since the local copy.

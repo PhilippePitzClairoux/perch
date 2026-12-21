@@ -1,19 +1,20 @@
-// Command philonitor is an eBPF-based host monitor and lightweight EDR: it
+// Command perch is an eBPF-based host monitor and lightweight EDR: it
 // collects process, file, syscall and network telemetry in the kernel, runs
 // detections (built-in, YAML, Sigma, threat intel, YARA) in userspace, and
 // can respond by killing, quarantining and blocking.
 //
 // Subcommands:
 //
-//	philonitor [run] [flags]      monitor (default)
-//	philonitor scan [flags] PATH  scan files or running processes
-//	philonitor quarantine ...     list/restore/delete quarantined files
-//	philonitor block ...          manage the executable blocklist
-//	philonitor exclude ...        manage exclusions (allowlist false positives)
-//	philonitor intel ...          update / query threat intelligence
-//	philonitor clamav ...         download / inspect ClamAV signature databases
-//	philonitor mitre [flags]      ATT&CK coverage report / Navigator layer
-//	philonitor stop               stop a running (self-protected) monitor
+//	perch [run] [flags]      monitor (default)
+//	perch scan [flags] PATH  scan files or running processes
+//	perch quarantine ...     list/restore/delete quarantined files
+//	perch block ...          manage the executable blocklist
+//	perch exclude ...        manage exclusions (allowlist false positives)
+//	perch intel ...          update / query threat intelligence
+//	perch clamav ...         download / inspect ClamAV signature databases
+//	perch deps ...           inventory system packages and container images
+//	perch mitre [flags]      ATT&CK coverage report / Navigator layer
+//	perch stop               stop a running (self-protected) monitor
 package main
 
 import (
@@ -45,6 +46,8 @@ func main() {
 		err = runIntel(args)
 	case "clamav":
 		err = runClamav(args)
+	case "deps", "dependencies":
+		err = runDeps(args)
 	case "mitre", "coverage":
 		err = runMitre(args)
 	case "stop":
@@ -62,20 +65,21 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprint(os.Stderr, `usage: philonitor <command> [flags]
+	fmt.Fprint(os.Stderr, `usage: perch <command> [flags]
 
 commands:
   run          monitor the host (default when no command is given)
   scan         scan files, directories or running processes (hash/intel, YARA, package integrity)
   quarantine   list | restore ID [-to PATH] | delete ID | add PATH
   block        list | add (-path P | -sha256 H) [-reason R] | remove PATH|SHA256
-  exclude      list | add [matchers] | remove ID|INDEX | test [matchers] | suggest | bundle  (allowlist false positives)
+  exclude      list | add [matchers] | remove ID|INDEX|-pid N | test [matchers] | suggest | bundle  (allowlist false positives)
   intel        update | stats | lookup VALUE
   clamav       update | stats  (download and inspect ClamAV signature databases)
+  deps         inventory system packages and container images (docker/podman/k8s)
   mitre        ATT&CK coverage report (-gaps) or Navigator layer (-layer FILE)
   stop         ask a running monitor to exit (needed with -protect, which blocks signals)
 
-Run "philonitor <command> -h" for the flags of a command.
+Run "perch <command> -h" for the flags of a command.
 `)
 }
 
@@ -98,6 +102,6 @@ func splitList(s string) []string {
 }
 
 func fatal(err error) {
-	fmt.Fprintln(os.Stderr, "philonitor:", err)
+	fmt.Fprintln(os.Stderr, "perch:", err)
 	os.Exit(1)
 }

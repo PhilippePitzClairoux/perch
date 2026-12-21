@@ -1,1 +1,4 @@
 bin/
+
+# Third-party SigmaHQ clone used only as a local rule source, not vendored
+sigma/sigma/

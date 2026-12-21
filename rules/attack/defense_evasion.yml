@@ -96,7 +96,7 @@ detection:
   killer:
     name|re: '^(pkill|killall|kill)$'
   target:
-    cmdline|re: '\b(auditd|audit|falco|osqueryd|wazuh(-agent)?|ossec|clamav|clamd|freshclam|falcon-sensor|crowdstrike|sentinelone|cbagent|cbdaemon|elastic-agent|auditbeat|filebeat|fluentd|fluent-bit|td-agent|rsyslog|syslog-ng|systemd-journald|apparmor|aide|tripwire|tetragon|tracee|sysdig|philonitor|qualys|mdatp|wdavdaemon|cylance|sophos|eset|trendmicro|xagt|velociraptor|telegraf|datadog-agent|newrelic|splunkd|nxlog)\b'
+    cmdline|re: '\b(auditd|audit|falco|osqueryd|wazuh(-agent)?|ossec|clamav|clamd|freshclam|falcon-sensor|crowdstrike|sentinelone|cbagent|cbdaemon|elastic-agent|auditbeat|filebeat|fluentd|fluent-bit|td-agent|rsyslog|syslog-ng|systemd-journald|apparmor|aide|tripwire|tetragon|tracee|sysdig|perch|qualys|mdatp|wdavdaemon|cylance|sophos|eset|trendmicro|xagt|velociraptor|telegraf|datadog-agent|newrelic|splunkd|nxlog)\b'
   condition: (svc or killer) and target
 message: "{cmdline}"
 ---

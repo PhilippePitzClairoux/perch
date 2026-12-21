@@ -13,10 +13,10 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/philonitor/philonitor/internal/clamav"
-	"github.com/philonitor/philonitor/internal/detect"
-	"github.com/philonitor/philonitor/internal/intel"
-	"github.com/philonitor/philonitor/internal/pathclass"
+	"github.com/perch/perch/internal/clamav"
+	"github.com/perch/perch/internal/detect"
+	"github.com/perch/perch/internal/intel"
+	"github.com/perch/perch/internal/pathclass"
 )
 
 // Match is a YARA rule match.
@@ -229,8 +229,12 @@ func (s *Scanner) SubmitExec(pid uint32, comm, filename string) {
 	s.submit(f, Result{Path: path, PID: pid, Comm: comm, Reason: "exec", Deleted: del || memfd})
 
 	// A script run through its shebang: the image is the interpreter, the
-	// payload is the script itself.
-	if filename != "" && filename != path {
+	// payload is the script itself. Skip kernel "magic" paths such as
+	// /proc/self/exe (Chromium/Electron re-exec themselves this way): they are
+	// not shebang scripts, and resolving "/proc/self/..." here would resolve
+	// against perch itself, not the target process — causing perch to scan its
+	// own binary and attribute the match to an unrelated process.
+	if filename != "" && filename != path && !strings.HasPrefix(filename, "/proc/") {
 		script := filename
 		if !filepath.IsAbs(script) {
 			cwd, err := os.Readlink("/proc/" + strconv.FormatUint(uint64(pid), 10) + "/cwd")
@@ -471,19 +475,28 @@ func Findings(r Result) []Alert {
 		out = append(out, Alert{MetaClamAV, &detect.Finding{Key: key, Details: d,
 			Message: fmt.Sprintf("%s matches ClamAV signature %s", r.Path, r.Clam)}})
 	}
-	if len(r.Yara) > 0 {
-		var names []string
-		sev := detect.Severity(0)
-		for _, m := range r.Yara {
-			names = append(names, m.Rule)
-			if s, err := detect.ParseSeverity(m.Meta["severity"]); err == nil && s > sev {
-				sev = s
-			}
+	for _, m := range r.Yara {
+		// One alert per matched rule, so the specific YARA rule is the alert's
+		// identity (shown as the rule in the CLI and the GUI) rather than a
+		// generic YARA_MATCH. The ID keeps the YARA_MATCH prefix so a glob such
+		// as "YARA_MATCH*" still excludes all YARA findings.
+		meta := MetaYara
+		meta.ID = MetaYara.ID + ":" + m.Rule
+		meta.Name = "Matches YARA rule " + m.Rule
+		if s, err := detect.ParseSeverity(m.Meta["severity"]); err == nil {
+			meta.Severity = s
 		}
 		d := details()
-		d["rules"] = r.Yara
-		out = append(out, Alert{MetaYara, &detect.Finding{Severity: sev, Key: key, Details: d,
-			Message: fmt.Sprintf("%s matches YARA %s", r.Path, strings.Join(names, ", "))}})
+		d["rule"] = m.Rule
+		d["rules"] = []Match{m}
+		if ns := m.Namespace; ns != "" && ns != "file" {
+			d["source"] = ns
+		}
+		msg := fmt.Sprintf("%s matches YARA rule %s", r.Path, m.Rule)
+		if desc := m.Meta["description"]; desc != "" {
+			msg += " (" + desc + ")"
+		}
+		out = append(out, Alert{meta, &detect.Finding{Key: key, Details: d, Message: msg}})
 	}
 	switch r.Pkg.State {
 	case PkgModified:

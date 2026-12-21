@@ -1,6 +1,6 @@
 # Security testing & red-team log
 
-This document records the adversarial testing performed against philonitor: the
+This document records the adversarial testing performed against perch: the
 attacks run against a live monitor, the vulnerabilities found, the fixes, and
 the verification of each fix. It is a point-in-time record, not a guarantee.
 
@@ -8,7 +8,7 @@ Environment: Linux 7.0.14 (BPF LSM available), x86_64, run as root inside a
 non-init PID namespace. The monitor under test was started with:
 
 ```
-philonitor run -rules rules -protect -respond kill,quarantine,block
+perch run -rules rules -protect -respond kill,quarantine,block
 ```
 
 ---
@@ -26,20 +26,20 @@ Each was attempted as **root** against the running monitor.
 | 5 | Overwrite / append to the monitor binary | `ETXTBSY` / `EPERM`; `SELF_FILE_TAMPERED` raised |
 | 6 | `rm` the monitor binary | `EPERM`; `SELF_FILE_TAMPERED` raised |
 | 7 | Append to / delete a rule file | `EPERM`; `SELF_FILE_TAMPERED` raised |
-| 8 | Connect to control socket `/run/philonitor.sock` as **non-root** | refused at connect: socket is `0700 root:root` |
+| 8 | Connect to control socket `/run/perch.sock` as **non-root** | refused at connect: socket is `0700 root:root` |
 | 9 | Control socket as root: 100 KB payload, no-newline, NUL/garbage | no crash; `SO_PEERCRED` + `uid==0` check enforced |
 | 10 | `bpftool map update` to overwrite `self_tgid` in `.rodata` | `EPERM` — the `.rodata` map is frozen, so the signal/ptrace guard cannot be turned off by rewriting the monitor's own PID |
-| 11 | Poison the blocklist / state dir as non-root | impossible: `/var/lib/philonitor` is `0700`, blocklist `0600` |
+| 11 | Poison the blocklist / state dir as non-root | impossible: `/var/lib/perch` is `0700`, blocklist `0600` |
 
 The only working way to stop the monitor under `-protect` is the sanctioned
-`philonitor stop` (root-only, over the control socket), which was confirmed to
+`perch stop` (root-only, over the control socket), which was confirmed to
 shut it down cleanly and remove the socket.
 
 ---
 
 ## 2. Vulnerabilities found, fixed, and re-tested
 
-All four were prevention gaps; philonitor's detection usually still fired. Each
+All four were prevention gaps; perch's detection usually still fired. Each
 fix below has a unit test and, where it depends on the kernel, a live test.
 
 ### 2.1 BPF map tampering defeated file/exec prevention — **FIXED**
@@ -61,7 +61,7 @@ in the same pass. Hash-based blocks self-heal on the next matching exec.
 Code: `internal/integrity/integrity.go` (`checkReseal`),
 `internal/probe/enforce.go` (`IsProtected`, `IsBlocked`),
 `internal/response/responder.go` (`Reseal`),
-`cmd/philonitor/run.go` (wiring, `protectedInodes`).
+`cmd/perch/run.go` (wiring, `protectedInodes`).
 
 **Verification (live, root).** Flushed all 18 entries of `protected_inode` with
 `bpftool`; within one 5 s interval the map was back to 18 entries, the
@@ -96,11 +96,11 @@ and the event was dropped with no accounting (`if (!e) return;`). A sustained
 event flood could push malicious activity past the sensor undetected, with no
 signal that anything was lost.
 
-**Fix.** Each BPF object (`philonitor.bpf.c`, `enforce.bpf.c`) now holds a
+**Fix.** Each BPF object (`perch.bpf.c`, `enforce.bpf.c`) now holds a
 per-CPU `ringbuf_drops` counter, bumped at every reserve/-output failure
 (`bump_drop()` in `bpf/common.h`). Userspace reads and sums it; the integrity
 monitor raises `SENSOR_EVENTS_DROPPED` (HIGH) when it grows between intervals.
-Code: `bpf/common.h`, `bpf/philonitor.bpf.c`, `bpf/enforce.bpf.c`,
+Code: `bpf/common.h`, `bpf/perch.bpf.c`, `bpf/enforce.bpf.c`,
 `internal/probe/drops.go`, `internal/integrity/integrity.go` (`checkDrops`).
 
 **Verification.** The counter is wired and readable (two `ringbuf_drops` maps

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/philonitor/philonitor/internal/detect"
-	"github.com/philonitor/philonitor/internal/event"
+	"github.com/perch/perch/internal/detect"
+	"github.com/perch/perch/internal/event"
 )
 
 func mkEvent(pid uint32, comm, file string) event.Event {
@@ -180,7 +180,7 @@ func TestExclusionAPI(t *testing.T) {
 
 	post := func(p, body string) *http.Response {
 		req, _ := http.NewRequest(http.MethodPost, ts.URL+p, strings.NewReader(body))
-		req.Header.Set("X-Philonitor", "1")
+		req.Header.Set("X-Perch", "1")
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -230,11 +230,64 @@ func TestExclusionAPI(t *testing.T) {
 
 	// Cross-origin write is refused.
 	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/exclusions", strings.NewReader(`{}`))
-	req.Header.Set("X-Philonitor", "1")
+	req.Header.Set("X-Perch", "1")
 	req.Header.Set("Origin", "http://evil.example")
 	resp, _ = http.DefaultClient.Do(req)
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("cross-origin should be forbidden, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+}
+
+// TestExclusionDeleteByPID verifies the delete endpoint removes every exclusion
+// whose pid matcher contains the given pid, and leaves the others alone.
+func TestExclusionUpdateInPlace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "exclusions.yml")
+	s, _ := New(Config{Max: 10})
+	srv := NewServer(s, "127.0.0.1:0", Options{ExclusionsPath: path})
+	ts := httptest.NewServer(srv.srv.Handler)
+	defer ts.Close()
+
+	post := func(p, body string) *http.Response {
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+p, strings.NewReader(body))
+		req.Header.Set("X-Perch", "1")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	post(`/api/exclusions`, `{"id":"a","rules":["R1"],"comm":["one"]}`).Body.Close()
+	post(`/api/exclusions`, `{"id":"b","rules":["R2"],"comm":["two"]}`).Body.Close()
+
+	// Replace index 0 in place: count stays 2, the entry is overwritten.
+	resp := post(`/api/exclusions`, `{"id":"a2","rules":["R1b"],"comm":["edited"],"replace_index":0}`)
+	var out struct {
+		Total      int `json:"total"`
+		Exclusions []struct {
+			ID    string   `json:"id"`
+			Rules []string `json:"rules"`
+			Comm  []string `json:"comm"`
+		} `json:"exclusions"`
+	}
+	json.NewDecoder(resp.Body).Decode(&out)
+	resp.Body.Close()
+	if out.Total != 2 {
+		t.Fatalf("total=%d, want 2 (update must not append)", out.Total)
+	}
+	if out.Exclusions[0].ID != "a2" || out.Exclusions[0].Comm[0] != "edited" || out.Exclusions[0].Rules[0] != "R1b" {
+		t.Fatalf("index 0 not replaced: %+v", out.Exclusions[0])
+	}
+	if out.Exclusions[1].ID != "b" {
+		t.Fatalf("index 1 should be untouched: %+v", out.Exclusions[1])
+	}
+
+	// An out-of-range replace_index is a 400.
+	resp = post(`/api/exclusions`, `{"rules":["X"],"replace_index":9}`)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("out-of-range replace_index should 400, got %d", resp.StatusCode)
 	}
 	resp.Body.Close()
 }
@@ -248,7 +301,7 @@ func TestBundleAPI(t *testing.T) {
 
 	post := func(p, body string) *http.Response {
 		req, _ := http.NewRequest(http.MethodPost, ts.URL+p, strings.NewReader(body))
-		req.Header.Set("X-Philonitor", "1")
+		req.Header.Set("X-Perch", "1")
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -312,6 +365,184 @@ func TestBundleAPI(t *testing.T) {
 		t.Fatalf("stale bundle apply should 404, got %d", resp.StatusCode)
 	}
 	resp.Body.Close()
+}
+
+// TestOnExclusionsChanged verifies the monitor-reload hook fires once for every
+// successful write (add, delete, consolidate) so edits apply immediately, and
+// not for a rejected write.
+func TestOnExclusionsChanged(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "exclusions.yml")
+	s, _ := New(Config{Max: 10})
+	var fired int
+	srv := NewServer(s, "127.0.0.1:0", Options{
+		ExclusionsPath:      path,
+		OnExclusionsChanged: func() { fired++ },
+	})
+	ts := httptest.NewServer(srv.srv.Handler)
+	defer ts.Close()
+
+	post := func(p, body string) int {
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+p, strings.NewReader(body))
+		req.Header.Set("X-Perch", "1")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	// Two adds that share an app directory, then consolidate and delete.
+	post("/api/exclusions", `{"exe":["/opt/vendor/app/A/run"],"reason":"a"}`)
+	post("/api/exclusions", `{"exe":["/opt/vendor/app/B/run"],"reason":"b"}`)
+	if fired != 2 {
+		t.Fatalf("after 2 adds fired=%d, want 2", fired)
+	}
+
+	// A rejected (empty) add must not fire the hook.
+	if code := post("/api/exclusions", `{}`); code != http.StatusBadRequest {
+		t.Fatalf("empty add status %d", code)
+	}
+	if fired != 2 {
+		t.Fatalf("rejected add changed fired to %d", fired)
+	}
+
+	// Consolidate the two into one prefix exclusion.
+	if code := post("/api/exclusions/bundle", `{"prefix":"/opt/vendor/app"}`); code != 200 {
+		t.Fatalf("bundle status %d", code)
+	}
+	if fired != 3 {
+		t.Fatalf("after bundle fired=%d, want 3", fired)
+	}
+
+	// Delete the merged exclusion.
+	if code := post("/api/exclusions/delete", `{"index":0}`); code != 200 {
+		t.Fatalf("delete status %d", code)
+	}
+	if fired != 4 {
+		t.Fatalf("after delete fired=%d, want 4", fired)
+	}
+}
+
+// TestSuggestionDismissAPI verifies clearing suggestions (one, all, reset)
+// through the API so dismissed suggestions stop being returned.
+func TestSuggestionDismissAPI(t *testing.T) {
+	dir := t.TempDir()
+	tlPath := filepath.Join(dir, "timeline.ndjson")
+	lines := []string{
+		`{"kind":"alert","type":"TMP_EXEC","comm":"app","raw":{"exe":"/tmp/app"}}`,
+		`{"kind":"alert","type":"TMP_EXEC","comm":"app","raw":{"exe":"/tmp/app"}}`,
+		`{"kind":"alert","type":"TMP_EXEC","comm":"app","raw":{"exe":"/tmp/app"}}`,
+	}
+	if err := os.WriteFile(tlPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := New(Config{Max: 10})
+	srv := NewServer(s, "127.0.0.1:0", Options{
+		ExclusionsPath: filepath.Join(dir, "exclusions.yml"),
+		TimelinePath:   tlPath,
+		DismissedPath:  filepath.Join(dir, "suggest-dismissed.json"),
+		SuggestMin:     2,
+	})
+	ts := httptest.NewServer(srv.srv.Handler)
+	defer ts.Close()
+
+	post := func(p, body string) *http.Response {
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+p, strings.NewReader(body))
+		req.Header.Set("X-Perch", "1")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	count := func() (int, int) {
+		resp, _ := http.Get(ts.URL + "/api/suggestions?min=2")
+		var out struct {
+			Total   int `json:"total"`
+			Cleared int `json:"cleared"`
+		}
+		json.NewDecoder(resp.Body).Decode(&out)
+		resp.Body.Close()
+		return out.Total, out.Cleared
+	}
+
+	if n, _ := count(); n != 1 {
+		t.Fatalf("initial suggestions=%d, want 1", n)
+	}
+
+	// Clear by rule+exe.
+	resp := post("/api/suggestions/dismiss", `{"rule":"TMP_EXEC","exe":"/tmp/app"}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("dismiss one status %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	if n, c := count(); n != 0 || c != 1 {
+		t.Fatalf("after clear one: total=%d cleared=%d, want 0/1", n, c)
+	}
+
+	// Reset restores it.
+	resp = post("/api/suggestions/dismiss", `{"reset":true}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("reset status %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	if n, c := count(); n != 1 || c != 0 {
+		t.Fatalf("after reset: total=%d cleared=%d, want 1/0", n, c)
+	}
+
+	// Clear all.
+	resp = post("/api/suggestions/dismiss", `{"all":true}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("dismiss all status %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	if n, _ := count(); n != 0 {
+		t.Fatalf("after clear all suggestions=%d, want 0", n)
+	}
+
+	// An empty dismiss body is a 400.
+	resp = post("/api/suggestions/dismiss", `{}`)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty dismiss should 400, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+}
+
+// TestDepsAPI checks the /api/deps route is wired and returns a well-formed
+// inventory. Contents reflect the host, so only the shape is asserted.
+func TestDepsAPI(t *testing.T) {
+	s, _ := New(Config{Max: 10})
+	srv := NewServer(s, "127.0.0.1:0", Options{})
+	ts := httptest.NewServer(srv.srv.Handler)
+	defer ts.Close()
+
+	resp, err := http.Get(ts.URL + "/api/deps")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	var out struct {
+		Collected string           `json:"collected"`
+		Sources   []map[string]any `json:"sources"`
+		Packages  []map[string]any `json:"packages"`
+		Images    []map[string]any `json:"images"`
+		Counts    map[string]int   `json:"counts"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if out.Counts == nil {
+		t.Fatal("missing counts")
+	}
+	if len(out.Packages) != out.Counts["packages"] {
+		t.Fatalf("packages len %d != counts %d", len(out.Packages), out.Counts["packages"])
+	}
 }
 
 func TestExcludedAlertRecorded(t *testing.T) {

@@ -25,18 +25,18 @@ import (
 
 	"github.com/cilium/ebpf"
 
-	"github.com/philonitor/philonitor/internal/detect"
-	"github.com/philonitor/philonitor/internal/event"
-	"github.com/philonitor/philonitor/internal/scan"
+	"github.com/perch/perch/internal/detect"
+	"github.com/perch/perch/internal/event"
+	"github.com/perch/perch/internal/scan"
 )
 
 // Rule metadata.
 var (
-	MetaFileTamper = detect.Meta{ID: "SELF_FILE_TAMPERED", Name: "philonitor binary or rule file modified or removed",
+	MetaFileTamper = detect.Meta{ID: "SELF_FILE_TAMPERED", Name: "perch binary or rule file modified or removed",
 		Severity: detect.SevCritical, MITRE: []string{"T1562.001", "T1070"}}
-	MetaBlind = detect.Meta{ID: "SENSOR_BLIND", Name: "philonitor stopped receiving its own canary events (sensor tampered or overloaded)",
+	MetaBlind = detect.Meta{ID: "SENSOR_BLIND", Name: "perch stopped receiving its own canary events (sensor tampered or overloaded)",
 		Severity: detect.SevCritical, MITRE: []string{"T1562.001"}}
-	MetaProgGone = detect.Meta{ID: "SENSOR_PROGRAM_REMOVED", Name: "A philonitor BPF program disappeared",
+	MetaProgGone = detect.Meta{ID: "SENSOR_PROGRAM_REMOVED", Name: "A perch BPF program disappeared",
 		Severity: detect.SevCritical, MITRE: []string{"T1562.001"}}
 	MetaForeignBPF = detect.Meta{ID: "BPF_PROGRAM_LOADED", Name: "New tracing/LSM BPF program loaded by another process",
 		Severity: detect.SevMedium, MITRE: []string{"T1014", "T1562.001"}}
@@ -50,19 +50,19 @@ var (
 		Severity: detect.SevCritical, MITRE: []string{"T1014", "T1564"}}
 	MetaPreload = detect.Meta{ID: "LD_PRELOAD_ACTIVE", Name: "/etc/ld.so.preload is in use",
 		Severity: detect.SevHigh, MITRE: []string{"T1574.006"}}
-	MetaSignal = detect.Meta{ID: "SELF_SIGNAL", Name: "Signal sent to philonitor",
+	MetaSignal = detect.Meta{ID: "SELF_SIGNAL", Name: "Signal sent to perch",
 		Severity: detect.SevHigh, MITRE: []string{"T1562.001", "T1489"}}
-	MetaTrace = detect.Meta{ID: "SELF_TRACE", Name: "philonitor memory traced or accessed by another process",
+	MetaTrace = detect.Meta{ID: "SELF_TRACE", Name: "perch memory traced or accessed by another process",
 		Severity: detect.SevCritical, MITRE: []string{"T1562.001", "T1055"}}
 	MetaBPFTamper = detect.Meta{ID: "BPF_OBJECT_TAMPERING", Name: "Another process detached or grabbed BPF links/programs/maps",
 		Severity: detect.SevHigh, MITRE: []string{"T1562.001"}}
-	MetaStop = detect.Meta{ID: "MONITOR_STOP_REQUESTED", Name: "philonitor stop requested over the control socket",
+	MetaStop = detect.Meta{ID: "MONITOR_STOP_REQUESTED", Name: "perch stop requested over the control socket",
 		Severity: detect.SevMedium, MITRE: []string{"T1562.001"}}
-	MetaDenied = detect.Meta{ID: "ENFORCEMENT_DENIED", Name: "Action denied by the philonitor LSM",
+	MetaDenied = detect.Meta{ID: "ENFORCEMENT_DENIED", Name: "Action denied by the perch LSM",
 		Severity: detect.SevHigh, MITRE: []string{"T1562.001"}}
-	MetaMapTamper = detect.Meta{ID: "SELF_PROTECTION_MAP_TAMPERED", Name: "philonitor enforcement BPF map entries were removed and restored",
+	MetaMapTamper = detect.Meta{ID: "SELF_PROTECTION_MAP_TAMPERED", Name: "perch enforcement BPF map entries were removed and restored",
 		Severity: detect.SevCritical, MITRE: []string{"T1562.001", "T1562.012"}}
-	MetaDropped = detect.Meta{ID: "SENSOR_EVENTS_DROPPED", Name: "philonitor dropped events because a ring buffer was full (possible flood/blind spot)",
+	MetaDropped = detect.Meta{ID: "SENSOR_EVENTS_DROPPED", Name: "perch dropped events because a ring buffer was full (possible flood/blind spot)",
 		Severity: detect.SevHigh, MITRE: []string{"T1562.001", "T1499"}}
 )
 
@@ -78,13 +78,13 @@ type Config struct {
 	Interval time.Duration // default 30s
 	// Files to protect: the monitor binary, rule files, feeds.
 	Files []string
-	// ProgramIDs returns the ids of philonitor's own BPF programs.
+	// ProgramIDs returns the ids of perch's own BPF programs.
 	ProgramIDs func() []ebpf.ProgramID
 	// Canary runs a marker exec every interval and expects to see it.
 	Canary bool
 	// LivePIDs lists processes believed alive (for hidden-process checks).
 	LivePIDs func(before time.Time) []uint32
-	// Reseal re-applies philonitor's authoritative enforcement-map entries
+	// Reseal re-applies perch's authoritative enforcement-map entries
 	// (protected files, blocklist) to the kernel and returns how many had
 	// been removed since the last call. A non-zero result means another
 	// process tampered with the BPF maps; the entries are already restored.
@@ -128,7 +128,7 @@ func New(cfg Config, raise func(detect.Meta, *detect.Finding)) *Monitor {
 	rand.Read(b[:])
 	return &Monitor{cfg: cfg, raise: raise, self: os.Getpid(), files: map[string]fileState{},
 		ours: map[ebpf.ProgramID]bool{}, progs: map[ebpf.ProgramID]bool{}, hooks: map[string]map[string]bool{},
-		nonce: "philonitor-canary-" + hex.EncodeToString(b[:])}
+		nonce: "perch-canary-" + hex.EncodeToString(b[:])}
 }
 
 // ExpandFiles resolves directories to the files under them.
@@ -223,7 +223,7 @@ func (m *Monitor) Check() {
 // were missing, another process flushed them from the BPF maps: they are
 // restored here and the tampering is reported. This closes the gap where a
 // privileged attacker deletes protected/blocked inode keys with bpftool to
-// disable enforcement without touching philonitor's process or files.
+// disable enforcement without touching perch's process or files.
 func (m *Monitor) checkReseal() {
 	if m.cfg.Reseal == nil {
 		return
@@ -285,7 +285,7 @@ func (m *Monitor) checkFiles() {
 			what = "re-created"
 		}
 		m.raise(MetaFileTamper, &detect.Finding{Key: path + "|" + cur.sha256,
-			Message: fmt.Sprintf("%s was %s since philonitor started", path, what),
+			Message: fmt.Sprintf("%s was %s since perch started", path, what),
 			Details: map[string]any{"path": path, "old_sha256": old.sha256, "new_sha256": cur.sha256}})
 	}
 }
@@ -376,7 +376,7 @@ func (m *Monitor) checkPrograms() {
 		if !set[id] {
 			delete(m.ours, id)
 			m.raise(MetaProgGone, &detect.Finding{Key: fmt.Sprint(id),
-				Message: fmt.Sprintf("philonitor BPF program id %d no longer exists", id)})
+				Message: fmt.Sprintf("perch BPF program id %d no longer exists", id)})
 		}
 	}
 	for _, id := range cur {

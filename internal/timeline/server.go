@@ -7,17 +7,21 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
-	"github.com/philonitor/philonitor/internal/exclude"
-	"github.com/philonitor/philonitor/internal/netmon"
-	"github.com/philonitor/philonitor/internal/suggest"
-	"github.com/philonitor/philonitor/internal/sysmon"
+	"github.com/perch/perch/internal/deps"
+	"github.com/perch/perch/internal/exclude"
+	"github.com/perch/perch/internal/netmon"
+	"github.com/perch/perch/internal/suggest"
+	"github.com/perch/perch/internal/sysmon"
 )
 
 //go:embed web/*
@@ -27,8 +31,23 @@ var webFS embed.FS
 type Options struct {
 	ExclusionsPath string           // enables the exclusion-management API when non-empty
 	TimelinePath   string           // timeline NDJSON path, mined for exclusion suggestions
+	DismissedPath  string           // cleared-suggestions store (default <exclusions-dir>/suggest-dismissed.json)
 	SuggestMin     int              // minimum repeat count for a suggestion (default 10)
 	Net            *netmon.Registry // foreign-host registry for /api/hosts (optional)
+	DepsPath       string           // dependency-inventory cache path; persisted across restarts when set
+
+	// OnExclusionsChanged, if set, is called after any successful write to the
+	// exclusions file (add, delete, or consolidate) so the running monitor can
+	// reload immediately instead of waiting for its periodic mtime poll.
+	OnExclusionsChanged func()
+}
+
+// exclusionsChanged notifies the monitor that the exclusions file was written,
+// so it reloads right away. Safe when the hook is nil.
+func (s *Server) exclusionsChanged() {
+	if s.opt.OnExclusionsChanged != nil {
+		s.opt.OnExclusionsChanged()
+	}
 }
 
 // Server exposes the timeline over a local HTTP API and GUI.
@@ -37,7 +56,14 @@ type Server struct {
 	srv   *http.Server
 	addr  string
 	opt   Options
+
+	depsMu    sync.Mutex
+	depsCache deps.Inventory
+	depsAt    time.Time
 }
+
+// depsTTL bounds how often /api/deps re-inventories the host.
+const depsTTL = 30 * time.Second
 
 // NewServer builds a server bound to addr (e.g. 127.0.0.1:7117). It does not
 // start listening until Start is called.
@@ -50,6 +76,11 @@ func NewServer(store *Store, addr string, opt Options) *Server {
 		Handler:           secure(mux),
 		ReadHeaderTimeout: 10 * time.Second,
 	}}
+	// Show the last inventory immediately after a restart; it refreshes on the
+	// next request once older than depsTTL.
+	if inv, ok := deps.Load(opt.DepsPath); ok {
+		s.depsCache, s.depsAt = inv, inv.Collected
+	}
 	mux.HandleFunc("/api/events", s.handleEvents)
 	mux.HandleFunc("/api/stats", s.handleStats)
 	mux.HandleFunc("/api/processes", s.handleProcesses)
@@ -59,6 +90,8 @@ func NewServer(store *Store, addr string, opt Options) *Server {
 	mux.HandleFunc("/api/exclusions/bundles", s.handleBundles)
 	mux.HandleFunc("/api/exclusions/bundle", s.handleBundleApply)
 	mux.HandleFunc("/api/suggestions", s.handleSuggestions)
+	mux.HandleFunc("/api/suggestions/dismiss", s.handleSuggestionDismiss)
+	mux.HandleFunc("/api/deps", s.handleDeps)
 	mux.HandleFunc("/api/hosts", s.handleHosts)
 	mux.HandleFunc("/api/series", s.handleSeries)
 	sub, _ := fs.Sub(webFS, "web")
@@ -67,7 +100,7 @@ func NewServer(store *Store, addr string, opt Options) *Server {
 }
 
 // secure adds hardening headers, limits reads to GET/HEAD, and admits a
-// mutation (POST) only when it carries the custom X-Philonitor header and, if
+// mutation (POST) only when it carries the custom X-Perch header and, if
 // an Origin is present, that Origin is same-origin. A cross-site page cannot
 // set a custom header on a "simple" request without a CORS preflight this
 // server never grants, so this blocks CSRF and DNS-rebinding writes while the
@@ -80,8 +113,8 @@ func secure(h http.Handler) http.Handler {
 		switch r.Method {
 		case http.MethodGet, http.MethodHead:
 		case http.MethodPost:
-			if r.Header.Get("X-Philonitor") == "" {
-				http.Error(w, "missing X-Philonitor header", http.StatusForbidden)
+			if r.Header.Get("X-Perch") == "" {
+				http.Error(w, "missing X-Perch header", http.StatusForbidden)
 				return
 			}
 			if o := r.Header.Get("Origin"); o != "" && !sameOrigin(o, r.Host) {
@@ -159,7 +192,7 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, s.store.Stats())
 }
 
-// procRow is a process plus the count of alerts philonitor has recorded for it.
+// procRow is a process plus the count of alerts perch has recorded for it.
 type procRow struct {
 	sysmon.Process
 	Alerts int `json:"alerts,omitempty"`
@@ -190,6 +223,31 @@ func (s *Server) handleHosts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"total": len(hosts), "hosts": hosts})
 }
 
+// handleDeps returns the host dependency inventory (installed system packages
+// and container images), re-collected at most once per depsTTL so repeated GETs
+// stay cheap. It is read-only.
+func (s *Server) handleDeps(w http.ResponseWriter, r *http.Request) {
+	s.depsMu.Lock()
+	defer s.depsMu.Unlock()
+	if s.depsAt.IsZero() || time.Since(s.depsAt) > depsTTL {
+		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+		s.depsCache = deps.Collect(ctx, deps.Options{})
+		cancel()
+		s.depsAt = time.Now()
+		if err := deps.Save(s.opt.DepsPath, s.depsCache); err != nil {
+			slog.Warn("timeline: saving dependency cache", "err", err)
+		}
+	}
+	inv := s.depsCache
+	writeJSON(w, map[string]any{
+		"collected": inv.Collected,
+		"sources":   inv.Sources,
+		"packages":  inv.Packages,
+		"images":    inv.Images,
+		"counts":    map[string]int{"packages": len(inv.Packages), "images": len(inv.Images)},
+	})
+}
+
 // handleSeries returns time-bucketed activity for the trends charts.
 func (s *Server) handleSeries(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
@@ -203,9 +261,10 @@ func (s *Server) handleSeries(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, s.store.Series(window, buckets))
 }
 
-// handleExclusions lists (GET) or adds (POST) exclusions, reading and writing
-// the same YAML file the CLI and the running monitor use; the monitor reloads
-// it within ~10s.
+// handleExclusions lists (GET) or adds/updates (POST) exclusions, reading and writing
+// the same YAML file the CLI and the running monitor use. After a write the
+// monitor reloads it immediately via the OnExclusionsChanged hook (falling back
+// to its periodic mtime poll for edits made by other processes).
 func (s *Server) handleExclusions(w http.ResponseWriter, r *http.Request) {
 	if s.opt.ExclusionsPath == "" {
 		http.Error(w, "exclusion management disabled (run with -exclusions/-timeline)", http.StatusServiceUnavailable)
@@ -221,7 +280,12 @@ func (s *Server) handleExclusions(w http.ResponseWriter, r *http.Request) {
 		items := set.List()
 		writeJSON(w, map[string]any{"total": len(items), "exclusions": items, "path": s.opt.ExclusionsPath})
 	case http.MethodPost:
-		var in exclude.Exclusion
+		// replace_index, when set, updates the exclusion at that list position
+		// in place instead of appending — the GUI's "update" path.
+		var in struct {
+			exclude.Exclusion
+			ReplaceIndex *int `json:"replace_index"`
+		}
 		if err := decodeJSON(w, r, &in); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -236,18 +300,29 @@ func (s *Server) handleExclusions(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		items := append(set.List(), in)
+		items := set.List()
+		if in.ReplaceIndex != nil {
+			i := *in.ReplaceIndex
+			if i < 0 || i >= len(items) {
+				http.Error(w, "replace_index out of range", http.StatusBadRequest)
+				return
+			}
+			items[i] = in.Exclusion
+		} else {
+			items = append(items, in.Exclusion)
+		}
 		if err := exclude.Save(s.opt.ExclusionsPath, items); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		s.exclusionsChanged()
 		writeJSON(w, map[string]any{"total": len(items), "exclusions": items})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }
 
-// handleExclusionDelete removes one exclusion by id or list index (POST).
+// handleExclusionDelete removes exclusions by id or list index (POST).
 func (s *Server) handleExclusionDelete(w http.ResponseWriter, r *http.Request) {
 	if s.opt.ExclusionsPath == "" {
 		http.Error(w, "exclusion management disabled", http.StatusServiceUnavailable)
@@ -274,7 +349,9 @@ func (s *Server) handleExclusionDelete(w http.ResponseWriter, r *http.Request) {
 	kept := make([]exclude.Exclusion, 0, len(items))
 	removed := 0
 	for i, e := range items {
-		if (req.Index != nil && i == *req.Index) || (req.ID != "" && e.ID == req.ID) {
+		match := (req.Index != nil && i == *req.Index) ||
+			(req.ID != "" && e.ID == req.ID)
+		if match {
 			removed++
 			continue
 		}
@@ -288,6 +365,7 @@ func (s *Server) handleExclusionDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	s.exclusionsChanged()
 	writeJSON(w, map[string]any{"total": len(kept), "exclusions": kept, "removed": removed})
 }
 
@@ -371,11 +449,25 @@ func (s *Server) handleBundleApply(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	s.exclusionsChanged()
 	writeJSON(w, map[string]any{"total": len(kept), "exclusions": kept, "replaced": len(drop), "prefix": match.Prefix})
 }
 
+// dismissedPath is where cleared suggestions are stored. It defaults to a file
+// next to the exclusions file so the CLI and GUI agree without extra config.
+func (s *Server) dismissedPath() string {
+	if s.opt.DismissedPath != "" {
+		return s.opt.DismissedPath
+	}
+	if s.opt.ExclusionsPath == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(s.opt.ExclusionsPath), "suggest-dismissed.json")
+}
+
 // handleSuggestions mines the timeline for recurring benign alerts and returns
-// proposed exclusions not already covered by the current set (GET).
+// proposed exclusions not already covered by the current set and not cleared by
+// the operator (GET).
 func (s *Server) handleSuggestions(w http.ResponseWriter, r *http.Request) {
 	if s.opt.ExclusionsPath == "" || s.opt.TimelinePath == "" || s.opt.TimelinePath == "-" {
 		writeJSON(w, map[string]any{"total": 0, "suggestions": []any{}})
@@ -388,12 +480,85 @@ func (s *Server) handleSuggestions(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	cur, _ := exclude.Load(s.opt.ExclusionsPath)
-	cands, err := suggest.FromTimeline(s.opt.TimelinePath, min, cur)
+	dis, _ := suggest.LoadDismissed(s.dismissedPath())
+	cands, err := suggest.FromTimeline(s.opt.TimelinePath, min, cur, dis)
 	if err != nil {
 		writeJSON(w, map[string]any{"total": 0, "suggestions": []any{}})
 		return
 	}
-	writeJSON(w, map[string]any{"total": len(cands), "suggestions": cands, "min": min})
+	writeJSON(w, map[string]any{"total": len(cands), "suggestions": cands, "min": min, "cleared": dis.Len()})
+}
+
+// handleSuggestionDismiss clears suggestions so they stop appearing (POST).
+// Body variants:
+//
+//	{"rule":...,"exe":...,"comm":...}  clear one suggestion
+//	{"all":true}                       clear every suggestion currently listed
+//	{"reset":true}                     forget all previously cleared suggestions
+func (s *Server) handleSuggestionDismiss(w http.ResponseWriter, r *http.Request) {
+	if s.dismissedPath() == "" {
+		http.Error(w, "suggestion management disabled", http.StatusServiceUnavailable)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Rule  string `json:"rule"`
+		Exe   string `json:"exe"`
+		Comm  string `json:"comm"`
+		All   bool   `json:"all"`
+		Reset bool   `json:"reset"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	path := s.dismissedPath()
+
+	if req.Reset {
+		if err := suggest.SaveDismissed(path, nil); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, map[string]any{"reset": true})
+		return
+	}
+
+	dis, err := suggest.LoadDismissed(path)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	added := 0
+	switch {
+	case req.All:
+		// Clear everything currently listed (honours the default min).
+		cur, _ := exclude.Load(s.opt.ExclusionsPath)
+		cands, err := suggest.FromTimeline(s.opt.TimelinePath, s.opt.SuggestMin, cur, dis)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		for _, c := range cands {
+			if dis.Add(c) {
+				added++
+			}
+		}
+	case req.Rule != "":
+		if dis.Add(suggest.Candidate{Rule: req.Rule, Exe: req.Exe, Comm: req.Comm}) {
+			added++
+		}
+	default:
+		http.Error(w, "specify rule, all, or reset", http.StatusBadRequest)
+		return
+	}
+	if err := suggest.SaveDismissed(path, dis); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]any{"cleared": added, "total_cleared": dis.Len()})
 }
 
 // decodeJSON reads a small JSON body into v, rejecting oversize or junk input.
