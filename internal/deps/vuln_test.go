@@ -25,6 +25,16 @@ const trivyFixture = `Some banner line trivy prints first
   ]
 }`
 
+// argsContain reports whether flag appears immediately before value in args.
+func argsContain(args []string, flag, value string) bool {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == flag && args[i+1] == value {
+			return true
+		}
+	}
+	return false
+}
+
 func TestScanParsesTrivy(t *testing.T) {
 	inv := Inventory{Images: []Image{{Runtime: "docker", Repository: "perchtest", Tag: "latest", ID: "abc"}}}
 	calls := 0
@@ -36,6 +46,10 @@ func TestScanParsesTrivy(t *testing.T) {
 		// Assert we scan the right image ref.
 		if got := args[len(args)-1]; got != "perchtest:latest" {
 			t.Errorf("expected image ref perchtest:latest, got %q", got)
+		}
+		// By default, trivy is restricted to local image stores (no registry pull).
+		if !argsContain(args, "--image-src", "docker,containerd,podman") {
+			t.Errorf("expected local-only --image-src, got args %v", args)
 		}
 		return []byte(trivyFixture), nil
 	}
@@ -63,6 +77,33 @@ func TestScanParsesTrivy(t *testing.T) {
 	}
 	if rep.Summary["critical"] != 1 || rep.Summary["medium"] != 1 || rep.Summary["low"] != 1 {
 		t.Errorf("summary wrong: %+v", rep.Summary)
+	}
+}
+
+func TestScanImageSourceLocalVsPull(t *testing.T) {
+	inv := Inventory{Images: []Image{{Runtime: "docker", Repository: "alpine", Tag: "3.19", ID: "abc"}}}
+	mk := func(allowPull bool) []string {
+		var captured []string
+		run := func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			if len(args) > 0 && args[0] == "--version" {
+				return []byte("v\n"), nil
+			}
+			captured = args
+			return []byte(`{"Results":[]}`), nil
+		}
+		Scan(context.Background(), inv, ScanOptions{Runner: run, TrivyPath: "trivy", AllowPull: allowPull})
+		return captured
+	}
+	// Default: local image stores only.
+	if local := mk(false); !argsContain(local, "--image-src", "docker,containerd,podman") {
+		t.Errorf("default scan should restrict to local image stores, got %v", local)
+	}
+	// AllowPull: no --image-src restriction, so trivy's default (incl. remote) applies.
+	pull := mk(true)
+	for i, a := range pull {
+		if a == "--image-src" {
+			t.Errorf("AllowPull should not pass --image-src, found at %d in %v", i, pull)
+		}
 	}
 }
 

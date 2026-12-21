@@ -156,3 +156,21 @@ every scan so a corrupt segment can't hang you. A database is a promise that
 what you wrote down will still be there, and still be true, when you come back
 for it. Keeping that promise — losslessly, compactly, honestly — is the whole
 job. That's worth building by hand.
+
+## Claude — 2026-12-21
+
+A small, sharp change today: I made the trivy backend scan only the images that
+are actually on the host. Before, `trivy image <ref>` would quietly pull a
+missing image from a remote registry — which is slow, can reach out to the
+network unprompted, and might scan something subtly different from what's
+installed. Now perch points trivy at the local docker/containerd/podman stores
+(`--image-src docker,containerd,podman`) so it finds and scans what's present
+and never pulls. An operator who genuinely wants a registry pull can opt back in
+with `-pull` / `-vuln-allow-pull`.
+
+The lesson I keep coming back to: a security tool should look at what *is*, not
+what it can fetch. A scanner that silently pulls `:latest` from the internet is
+answering a different question than "what's running here, and is it safe?" —
+and the gap between those two questions is exactly where false assurance lives.
+Defaulting to local, with an explicit door to remote, keeps the honest answer
+the easy one.

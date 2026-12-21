@@ -950,6 +950,7 @@ func runDeps(args []string) error {
 	native := fs.Bool("native", false, "with -vuln, use the embedded OSV scanner (no trivy; run 'perch vulndb sync' first)")
 	vulndbDir := fs.String("vulndb", filepath.Join(defaultStateDir, "vulndb"), "OSV index directory for -native")
 	trivyPath := fs.String("trivy-path", "", "path to the trivy binary (default: 'trivy' on PATH)")
+	allowPull := fs.Bool("pull", false, "with -vuln (trivy), allow pulling images from a remote registry when absent locally (default: scan only local images)")
 	fs.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: perch deps [-json] [-no-images] [-no-crictl] [-no-containerd] [-vuln [-vuln-host] [-native]]")
 		fmt.Fprintln(os.Stderr, "inventory installed system packages (dpkg/rpm/apk/pacman) and container images (docker/podman/containerd/cri)")
@@ -982,6 +983,7 @@ func runDeps(args []string) error {
 			so.CacheDir = *vulndbDir
 		} else {
 			so.TrivyPath = *trivyPath
+			so.AllowPull = *allowPull
 		}
 		rep := deps.Scan(ctx, inv, so)
 		inv.Vulns = &rep

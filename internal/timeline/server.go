@@ -50,6 +50,10 @@ type Options struct {
 	VulnInterval time.Duration
 	// TrivyPath overrides the trivy binary location (default: "trivy" on PATH).
 	TrivyPath string
+	// VulnAllowPull lets the trivy backend pull an image from a remote registry
+	// when it is not in a local store. Off by default: trivy scans only images
+	// already present on the host.
+	VulnAllowPull bool
 	// VulnNative selects the embedded OSV scanner (no trivy): perch extracts
 	// each local image's packages over the container socket and matches them
 	// against an offline OSV index it keeps in <DepsPath dir>/vulndb, syncing it
@@ -332,6 +336,7 @@ func (s *Server) refreshVulns(ctx context.Context) {
 		so.CacheDir = cacheDir
 	} else {
 		so.TrivyPath = s.opt.TrivyPath
+		so.AllowPull = s.opt.VulnAllowPull
 	}
 	rep := deps.Scan(cctx, inv, so)
 	inv.Vulns = &rep

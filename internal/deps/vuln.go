@@ -69,6 +69,11 @@ type ScanOptions struct {
 	ScanHost bool
 	// PerTarget bounds a single target scan; 0 uses a default.
 	PerTarget time.Duration
+	// AllowPull lets trivy pull an image from a remote registry when it is not
+	// present in a local image store. The default (false) restricts trivy to
+	// the local docker/containerd/podman stores, so it only ever scans images
+	// already on the host and never reaches out to a registry.
+	AllowPull bool
 
 	// Native selects the embedded OSV scanner instead of trivy: perch extracts
 	// each local image's packages over the container socket and matches them
@@ -131,6 +136,14 @@ func Scan(ctx context.Context, inv Inventory, opt ScanOptions) VulnReport {
 	}
 
 	// ---- container images ----
+	// By default trivy is pointed at the host's local image stores only, so it
+	// finds and scans images already present and never pulls from a registry.
+	// --image-src is omitted (trivy's default, which includes "remote") only
+	// when the operator opts into pulling.
+	imageArgs := []string{"image", "--scanners", "vuln", "--format", "json", "--quiet"}
+	if !opt.AllowPull {
+		imageArgs = append(imageArgs, "--image-src", "docker,containerd,podman")
+	}
 	seen := map[string]bool{}
 	scanned := 0
 	for _, im := range inv.Images {
@@ -144,8 +157,8 @@ func Scan(ctx context.Context, inv Inventory, opt ScanOptions) VulnReport {
 			break
 		}
 		scanned++
-		tr := scanOne(ctx, run, bin, perTarget, ref, "image",
-			"image", "--scanners", "vuln", "--format", "json", "--quiet", ref)
+		args := append(append([]string(nil), imageArgs...), ref)
+		tr := scanOne(ctx, run, bin, perTarget, ref, "image", args...)
 		rep.Targets = append(rep.Targets, tr)
 	}
 

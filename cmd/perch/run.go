@@ -104,6 +104,7 @@ func runMonitor(args []string) error {
 		vulnNative   = fs.Bool("vuln-native", false, "use the embedded OSV scanner (no trivy): extract image packages over the container socket and match an offline OSV index kept in <state-dir>/vulndb, synced automatically")
 		vulnInterval = fs.Duration("vuln-interval", 6*time.Hour, "how often the background vulnerability scan runs")
 		trivyPath    = fs.String("trivy-path", "", "path to the trivy binary (default: 'trivy' on PATH; ignored with -vuln-native)")
+		vulnPull     = fs.Bool("vuln-allow-pull", false, "let the trivy backend pull images from a remote registry when absent locally (default: scan only local images)")
 
 		resolveHosts = fs.Bool("resolve-hosts", true, "resolve contacted remote IPs to hostnames via reverse DNS for the Hosts/Trends views (best-effort)")
 
@@ -529,6 +530,7 @@ func runMonitor(args []string) error {
 				VulnNative:          *vulnNative,
 				VulnInterval:        *vulnInterval,
 				TrivyPath:           *trivyPath,
+				VulnAllowPull:       *vulnPull,
 				BrowserTrack:        *trackBrowser,
 				BrowserPath:         filepath.Join(*stateDir, "db", "docs", "browser.json.gz"),
 			})
