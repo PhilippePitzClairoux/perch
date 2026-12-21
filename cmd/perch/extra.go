@@ -55,17 +55,24 @@ func runVersion(args []string) error {
 
 // ------------------------------------------------------------------- report
 
+func dirExists(p string) bool  { fi, err := os.Stat(p); return err == nil && fi.IsDir() }
+func fileExists(p string) bool { fi, err := os.Stat(p); return err == nil && !fi.IsDir() }
+
 func runReport(args []string) error {
 	fs := flag.NewFlagSet("report", flag.ExitOnError)
 	stateDir := fs.String("state-dir", defaultStateDir, "state directory")
-	file := fs.String("timeline", "", "timeline NDJSON to summarise (default <state-dir>/timeline.ndjson)")
+	file := fs.String("timeline", "", "timeline to summarise: a database directory or a single NDJSON file (default <state-dir>/db/timeline)")
 	top := fs.Int("top", 10, "how many top rules/processes to show")
 	jsonOut := fs.Bool("json", false, "print as JSON")
 	fs.Parse(args)
 
 	path := *file
 	if path == "" {
-		path = filepath.Join(*stateDir, "timeline.ndjson")
+		// Prefer the embedded database; fall back to a legacy single file.
+		path = filepath.Join(*stateDir, "db", "timeline")
+		if legacy := filepath.Join(*stateDir, "timeline.ndjson"); !dirExists(path) && fileExists(legacy) {
+			path = legacy
+		}
 	}
 	rep, err := timeline.Summarize(path, *top)
 	if err != nil {

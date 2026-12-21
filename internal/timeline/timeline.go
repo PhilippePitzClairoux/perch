@@ -1,8 +1,11 @@
 // Package timeline keeps a durable, searchable record of everything perch
-// observes: every raw event, every alert and every response action. Records
-// are appended to an NDJSON file on disk (nothing is discarded) and also held
-// in a bounded in-memory index that the local web GUI queries for
-// investigation. Each record keeps the full original event/alert JSON.
+// observes: every raw event, every alert and every response action. Records are
+// persisted to the embedded segmented database in internal/store — a rotating
+// set of gzip-compressed segments with retention and optional .tar.gz archiving
+// (nothing recent is discarded) — and also held in a bounded in-memory index
+// that the local web GUI queries for investigation, while the full on-disk
+// history stays searchable via SearchDisk. Each record keeps the full original
+// event/alert JSON. A legacy single-file NDJSON mode (Config.File) is retained.
 package timeline
 
 import (
@@ -19,6 +22,7 @@ import (
 
 	"github.com/perch/perch/internal/detect"
 	"github.com/perch/perch/internal/event"
+	"github.com/perch/perch/internal/store"
 )
 
 // Kind classifies a record.
@@ -53,16 +57,36 @@ var sevRank = map[string]int{"info": 0, "low": 1, "medium": 2, "high": 3, "criti
 
 // Config configures the store.
 type Config struct {
-	// File is the NDJSON path. Empty disables disk persistence.
+	// Dir selects the embedded segmented database (internal/store): records are
+	// written to a rotating set of gzip-compressed segments under this
+	// directory, with retention and optional .tar.gz archiving. This is the
+	// preferred persistence mode. When set, File/MaxFileBytes/Compress are
+	// ignored. Empty with File also empty disables disk persistence.
+	Dir string
+	// SegmentBytes seals and rotates a database segment past this size
+	// (store mode; default 16 MiB).
+	SegmentBytes int64
+	// KeepBytes caps the total compressed size of retained segments
+	// (store mode; default 512 MiB). Older segments are pruned/archived.
+	KeepBytes int64
+	// MaxAge drops (or archives) segments whose newest record is older than
+	// this (store mode; 0 = off).
+	MaxAge time.Duration
+	// Archive folds pruned segments into monthly .tar.gz archives instead of
+	// deleting them (store mode).
+	Archive bool
+
+	// File is the legacy single-NDJSON path (used only when Dir is empty).
+	// Empty disables disk persistence.
 	File string
 	// Max is the number of records kept in memory for the GUI (default 50000).
 	Max int
 	// MaxFileBytes rotates the NDJSON file once it grows past this (default
-	// 512 MiB; one rotation kept as .1). Zero uses the default.
+	// 512 MiB; one rotation kept as .1). Zero uses the default. Legacy mode.
 	MaxFileBytes int64
 	// Compress gzips the on-disk file. It is also enabled automatically when
 	// File ends in ".gz". Restarts append a new gzip member (multistream), and
-	// MaxFileBytes is then measured against the compressed size.
+	// MaxFileBytes is then measured against the compressed size. Legacy mode.
 	Compress bool
 }
 
@@ -84,6 +108,8 @@ type Store struct {
 	path     string
 	written  int64
 	maxFile  int64
+
+	log *store.Log // non-nil in store (Dir) mode; replaces the file fields
 }
 
 // countWriter counts the bytes written through it (compressed size on disk).
@@ -113,6 +139,26 @@ func New(cfg Config) (*Store, error) {
 		path: cfg.File, maxFile: cfg.MaxFileBytes,
 		compress: cfg.Compress || strings.HasSuffix(cfg.File, ".gz"),
 	}
+	if cfg.Dir != "" {
+		// Preferred mode: the embedded segmented, rotating, gzip-compressed
+		// database. The file fields stay unused.
+		db, err := store.Open(cfg.Dir)
+		if err != nil {
+			return nil, err
+		}
+		lg, err := db.Log("events", store.LogConfig{
+			SegmentBytes:  cfg.SegmentBytes,
+			MaxTotalBytes: cfg.KeepBytes,
+			MaxAge:        cfg.MaxAge,
+			Archive:       cfg.Archive,
+		})
+		if err != nil {
+			return nil, err
+		}
+		s.log = lg
+		s.loadFromLog()
+		return s, nil
+	}
 	if cfg.File != "" {
 		if err := os.MkdirAll(filepath.Dir(cfg.File), 0o700); err != nil {
 			return nil, err
@@ -140,9 +186,15 @@ func New(cfg Config) (*Store, error) {
 	return s, nil
 }
 
-// Close flushes and closes the disk file.
+// Close flushes and closes the disk file (legacy) or the segmented log (store).
 func (s *Store) Close() error {
-	if s == nil || s.f == nil {
+	if s == nil {
+		return nil
+	}
+	if s.log != nil {
+		return s.log.Close()
+	}
+	if s.f == nil {
 		return nil
 	}
 	s.mu.Lock()
@@ -151,6 +203,30 @@ func (s *Store) Close() error {
 		s.gz.Close() // writes the gzip trailer
 	}
 	return s.f.Close()
+}
+
+// loadFromLog seeds the in-memory ring from the segmented database on startup,
+// reading the newest `max` records so a restart keeps recent context, and sets
+// the sequence counter past the highest seq on disk.
+func (s *Store) loadFromLog() {
+	newest := make([]Record, 0, s.max)
+	s.log.Scan(true, func(line []byte) bool {
+		var r Record
+		if json.Unmarshal(line, &r) != nil {
+			return true
+		}
+		newest = append(newest, r)
+		return len(newest) < s.max
+	})
+	// newest is newest-first; push oldest-first to preserve ring order.
+	for i := len(newest) - 1; i >= 0; i-- {
+		r := newest[i]
+		r.index()
+		s.push(r)
+		if r.Seq > s.seq {
+			s.seq = r.Seq
+		}
+	}
 }
 
 // load reads the tail of an existing NDJSON file into the ring.
@@ -238,11 +314,75 @@ func (s *Store) append(r Record) {
 	}
 	r.index()
 	s.push(r)
+	rt := r.Time
 	line, err := json.Marshal(r)
 	s.mu.Unlock()
-	if err == nil && s.f != nil {
+	if err != nil {
+		return
+	}
+	if s.log != nil {
+		s.log.Append(rt, line)
+		return
+	}
+	if s.f != nil {
 		s.writeLine(line)
 	}
+}
+
+// SearchDisk searches the full on-disk history (every segment, newest first),
+// not just the in-memory window, honouring the filter's Offset and Limit. It
+// returns an empty result in legacy/file mode. This is the database-backed
+// query that can reach beyond what memory holds.
+func (s *Store) SearchDisk(f Filter) Result {
+	if s == nil || s.log == nil {
+		return Result{}
+	}
+	limit := f.Limit
+	if limit <= 0 || limit > 5000 {
+		limit = 200
+	}
+	res := Result{}
+	skipped := 0
+	s.log.Scan(true, func(line []byte) bool {
+		var r Record
+		if json.Unmarshal(line, &r) != nil {
+			return true
+		}
+		res.Total++
+		r.index()
+		if !f.match(&r) {
+			return true
+		}
+		res.Matched++
+		if skipped < f.Offset {
+			skipped++
+			return true
+		}
+		if len(res.Records) < limit {
+			r.search = ""
+			res.Records = append(res.Records, r)
+		}
+		// Keep counting Total/Matched past the page so the GUI can show totals,
+		// but cap the walk generously to avoid unbounded work on huge archives.
+		return res.Total < 500000
+	})
+	return res
+}
+
+// DiskStats reports the on-disk database's size and span (store mode only).
+func (s *Store) DiskStats() store.LogStats {
+	if s == nil || s.log == nil {
+		return store.LogStats{}
+	}
+	return s.log.Stats()
+}
+
+// Rotate seals the active database segment now (store mode only). Nil-safe.
+func (s *Store) Rotate() error {
+	if s == nil || s.log == nil {
+		return nil
+	}
+	return s.log.Rotate()
 }
 
 func (s *Store) writeLine(line []byte) {

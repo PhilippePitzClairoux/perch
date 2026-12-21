@@ -10,6 +10,7 @@ import (
 	"bufio"
 	"compress/gzip"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"sort"
@@ -17,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/perch/perch/internal/store"
 
 	"github.com/perch/perch/internal/exclude"
 )
@@ -106,41 +109,22 @@ type alertLine struct {
 // excluded, any that the current exclusion set (cur, may be nil) covers, and
 // any suggestion the operator has cleared (dis, may be nil).
 func FromTimeline(path string, min int, cur *exclude.Set, dis *Dismissed) ([]Candidate, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	var src io.Reader = f
-	br := bufio.NewReader(f)
-	src = br
-	if magic, _ := br.Peek(2); len(magic) == 2 && magic[0] == 0x1f && magic[1] == 0x8b {
-		gz, err := gzip.NewReader(br)
-		if err != nil {
-			return nil, err
-		}
-		defer gz.Close()
-		src = gz
-	}
 	groups := map[string]*agg{}
-	sc := bufio.NewScanner(src)
-	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
-	for sc.Scan() {
-		line := sc.Bytes()
+	tally := func(line []byte) {
 		if len(line) == 0 {
-			continue
+			return
 		}
 		var a alertLine
 		if json.Unmarshal(line, &a) != nil || a.Kind != "alert" || a.Excluded {
-			continue
+			return
 		}
 		if !suggestable(a.Type) {
-			continue
+			return
 		}
 		exe := a.Raw.Exe
 		// Skip if an existing exclusion would already cover this alert.
 		if ok, _ := cur.Match(a.Type, a.Comm, exe, "", 0); ok {
-			continue
+			return
 		}
 		k, kexe, kcomm := groupKey(a.Type, exe, a.Comm)
 		g := groups[k]
@@ -156,8 +140,41 @@ func FromTimeline(path string, min int, cur *exclude.Set, dis *Dismissed) ([]Can
 			g.first = a.Time
 		}
 	}
-	if err := sc.Err(); err != nil {
-		return nil, err
+
+	// A directory is the embedded segmented store; a file is legacy NDJSON.
+	if fi, err := os.Stat(path); err == nil && fi.IsDir() {
+		logDir, ok := store.ResolveLogDir(path)
+		if !ok {
+			return nil, fmt.Errorf("%s is not a perch timeline store", path)
+		}
+		if err := store.ScanLogDir(logDir, false, func(line []byte) bool { tally(line); return true }); err != nil {
+			return nil, err
+		}
+	} else {
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		var src io.Reader = f
+		br := bufio.NewReader(f)
+		src = br
+		if magic, _ := br.Peek(2); len(magic) == 2 && magic[0] == 0x1f && magic[1] == 0x8b {
+			gz, err := gzip.NewReader(br)
+			if err != nil {
+				return nil, err
+			}
+			defer gz.Close()
+			src = gz
+		}
+		sc := bufio.NewScanner(src)
+		sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+		for sc.Scan() {
+			tally(sc.Bytes())
+		}
+		if err := sc.Err(); err != nil {
+			return nil, err
+		}
 	}
 
 	// Group the per-(rule,exe) aggregates by detection type, and within each

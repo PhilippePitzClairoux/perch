@@ -2,3 +2,6 @@ bin/
 
 # Third-party SigmaHQ clone used only as a local rule source, not vendored
 sigma/sigma/
+
+# stray root build artifact (use bin/perch)
+/perch

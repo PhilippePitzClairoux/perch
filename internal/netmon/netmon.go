@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/perch/perch/internal/store"
 )
 
 // Registry aggregates outbound connections by remote host. Safe for concurrent
@@ -269,6 +271,12 @@ func (r *Registry) Save() error {
 	r.mu.Unlock()
 	sort.Slice(snap.Hosts, func(i, j int) bool { return snap.Hosts[i].Last.After(snap.Hosts[j].Last) })
 
+	// Gzip the snapshot when the path opts in with a ".gz" suffix (the default
+	// under the embedded store), keeping one rotated backup; otherwise write
+	// plain JSON. Either way the write is atomic and 0600.
+	if strings.HasSuffix(r.path, ".gz") {
+		return store.WriteJSONGz(r.path, snap, 1)
+	}
 	b, err := json.Marshal(snap)
 	if err != nil {
 		return err
@@ -298,15 +306,22 @@ func (r *Registry) Save() error {
 }
 
 // load reads a snapshot written by Save, most-recently-contacted hosts first up
-// to the host cap. Missing or corrupt files leave the registry empty.
+// to the host cap. Missing or corrupt files leave the registry empty. It reads
+// the gzip form transparently and falls back to a legacy uncompressed file.
 func (r *Registry) load() {
-	b, err := os.ReadFile(r.path)
-	if err != nil {
-		return
-	}
 	var snap persisted
-	if err := json.Unmarshal(b, &snap); err != nil {
-		return
+	if strings.HasSuffix(r.path, ".gz") {
+		if ok, err := store.ReadJSONGz(r.path, &snap); !ok || err != nil {
+			return
+		}
+	} else {
+		b, err := os.ReadFile(r.path)
+		if err != nil {
+			return
+		}
+		if err := json.Unmarshal(b, &snap); err != nil {
+			return
+		}
 	}
 	sort.Slice(snap.Hosts, func(i, j int) bool { return snap.Hosts[i].Last.After(snap.Hosts[j].Last) })
 	for _, ph := range snap.Hosts {

@@ -264,8 +264,14 @@ func TestSaveLoad(t *testing.T) {
 	if err := Save(p, rep); err != nil {
 		t.Fatal(err)
 	}
-	if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != 0o600 {
-		t.Errorf("stat %v mode=%v (want 0600)", err, fi.Mode().Perm())
+	// Save compresses to <path>.gz with 0600 perms.
+	gzPath := p + ".gz"
+	fi, err := os.Stat(gzPath)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("stat %v mode=%v (want 0600 at %s)", err, fi.Mode().Perm(), gzPath)
+	}
+	if b, _ := os.ReadFile(gzPath); len(b) < 2 || b[0] != 0x1f || b[1] != 0x8b {
+		t.Errorf("%s is not gzip", gzPath)
 	}
 	got, ok := Load(p)
 	if !ok || len(got.Visits) != 1 || got.Visits[0].URL != "https://x.com/" {

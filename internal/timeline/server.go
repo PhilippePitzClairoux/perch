@@ -381,7 +381,15 @@ func filterFromQuery(q url.Values, defLimit int) Filter {
 }
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, s.store.Query(filterFromQuery(r.URL.Query(), 200)))
+	q := r.URL.Query()
+	f := filterFromQuery(q, 200)
+	// deep=1 searches the full on-disk database (every rotated segment), not
+	// just the in-memory window — the database-backed query.
+	if q.Get("deep") == "1" || q.Get("deep") == "true" {
+		writeJSON(w, s.store.SearchDisk(f))
+		return
+	}
+	writeJSON(w, s.store.Query(f))
 }
 
 func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
@@ -396,7 +404,12 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	if f.Limit <= 0 || f.Limit > 100000 {
 		f.Limit = 100000
 	}
-	res := s.store.Query(f)
+	var res Result
+	if q.Get("deep") == "1" || q.Get("deep") == "true" {
+		res = s.store.SearchDisk(f)
+	} else {
+		res = s.store.Query(f)
+	}
 	stamp := time.Now().Format("20060102-150405")
 	if q.Get("format") == "ndjson" {
 		w.Header().Set("Content-Type", "application/x-ndjson")
@@ -451,17 +464,32 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 	fmt.Fprintf(w, "# HELP perch_uptime_seconds Seconds since the server started.\n")
 	fmt.Fprintf(w, "# TYPE perch_uptime_seconds counter\nperch_uptime_seconds %d\n", int(time.Since(s.startedAt).Seconds()))
+	if ds := s.store.DiskStats(); ds.Records > 0 || ds.Segments > 0 {
+		fmt.Fprintf(w, "# HELP perch_db_records_total Records persisted on disk across all segments.\n")
+		fmt.Fprintf(w, "# TYPE perch_db_records_total gauge\nperch_db_records_total %d\n", ds.Records)
+		fmt.Fprintf(w, "# HELP perch_db_segments Sealed timeline segments on disk.\n")
+		fmt.Fprintf(w, "# TYPE perch_db_segments gauge\nperch_db_segments %d\n", ds.Segments)
+		fmt.Fprintf(w, "# HELP perch_db_sealed_bytes Compressed bytes across sealed segments.\n")
+		fmt.Fprintf(w, "# TYPE perch_db_sealed_bytes gauge\nperch_db_sealed_bytes %d\n", ds.SealedBytes)
+	}
 }
 
 // handleHealth reports liveness plus a compact snapshot for monitoring probes.
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	st := s.store.Stats()
+	ds := s.store.DiskStats()
 	writeJSON(w, map[string]any{
 		"status":         "ok",
 		"version":        version.Get().Version,
 		"uptime_seconds": int(time.Since(s.startedAt).Seconds()),
 		"records":        st.Total,
 		"capacity":       st.Capacity,
+		"db": map[string]any{
+			"records":      ds.Records,
+			"segments":     ds.Segments,
+			"sealed_bytes": ds.SealedBytes,
+			"active_bytes": ds.ActiveBytes,
+		},
 	})
 }
 

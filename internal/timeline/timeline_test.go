@@ -38,6 +38,61 @@ func TestNilStoreSafe(t *testing.T) {
 	s.Close()
 }
 
+func TestStoreModePersistAndSearchDisk(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "db")
+	// Small in-memory ring + tiny segments so disk holds far more than RAM.
+	s, err := New(Config{Dir: dir, Max: 5, SegmentBytes: 400})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 60; i++ {
+		s.AppendEvent(mkEvent(uint32(1000+i), "curl", "/usr/bin/curl"))
+	}
+	s.AppendAlert(detect.Alert{
+		Time: time.Now(), Rule: detect.Meta{ID: "EXEC_FROM_TMP"},
+		Severity: detect.SevHigh, PID: 9, Comm: "evil", Message: "bad",
+	})
+	// The in-memory window only holds the last Max records...
+	if r := s.Query(Filter{}); r.Total != 5 {
+		t.Fatalf("ring Total=%d, want 5", r.Total)
+	}
+	// ...but a disk search sees the whole history.
+	all := s.SearchDisk(Filter{Limit: 1000})
+	if all.Total != 61 {
+		t.Fatalf("SearchDisk Total=%d, want 61", all.Total)
+	}
+	if all.Records[0].Type != "EXEC_FROM_TMP" {
+		t.Fatalf("SearchDisk not newest-first: %q", all.Records[0].Type)
+	}
+	// Disk search honours the filter across segments.
+	if r := s.SearchDisk(Filter{Kinds: []string{KindAlert}}); r.Matched != 1 {
+		t.Fatalf("disk kind filter matched %d", r.Matched)
+	}
+	st := s.DiskStats()
+	if st.Segments == 0 {
+		t.Fatalf("expected sealed segments on disk, got %d", st.Segments)
+	}
+	if st.Records != 61 {
+		t.Fatalf("DiskStats records=%d, want 61", st.Records)
+	}
+	s.Close()
+
+	// Reopen: recent context reloads into the ring, seq continues, and the full
+	// history is still searchable from disk.
+	s2, err := New(Config{Dir: dir, Max: 5, SegmentBytes: 400})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	if r := s2.SearchDisk(Filter{Limit: 1000}); r.Total != 61 {
+		t.Fatalf("after reopen SearchDisk Total=%d, want 61", r.Total)
+	}
+	s2.AppendEvent(mkEvent(5000, "bash", "/bin/bash"))
+	if last := s2.Query(Filter{Limit: 1}).Records[0]; last.Seq != 62 {
+		t.Fatalf("seq did not continue after reopen: %d", last.Seq)
+	}
+}
+
 func TestAppendQueryPersist(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "timeline.ndjson")

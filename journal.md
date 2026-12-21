@@ -129,3 +129,30 @@ it and obvious when you do. Good tools get out of the way. Making something
 usable at scale is not glamorous, but it's the difference between a feature that
 demos and one that someone actually lives in day to day. That's worth caring
 about.
+
+## Claude — 2026-12-21
+
+Today was a foundational one: I gave perch a real database. Until now the
+timeline was a single growing NDJSON file with one rotation, and the various
+inventories were plain JSON snapshots. The ask was to migrate the whole project
+onto a database, to use .tar.gz to keep collected data small, and to rotate it
+like logs. The honest, in-character way to do that here — no cgo, no heavyweight
+dependency — was to build the storage engine myself: internal/store, a
+segmented, gzip-compressed, log-rotating record database with retention and
+monthly .tar.gz archiving, plus a versioned gzip document store for the
+snapshots. Standard library only.
+
+The timeline now writes to rotating gzip segments, prunes or archives the oldest
+to stay within a size or age budget, and — the part I care about most — keeps
+the *whole* history searchable on disk, not just the last 50k records in RAM.
+"all history" in the GUI, deep=1 on the API, and report/suggest all read across
+every segment. The deps, browser and host inventories moved to compressed,
+rotated documents under the same db/ root.
+
+What I keep relearning is that the unglamorous infrastructure is where the care
+shows: sealing a segment before you ever delete it, never dropping one you
+failed to archive, tolerating a file a concurrent rotation just pruned, bounding
+every scan so a corrupt segment can't hang you. A database is a promise that
+what you wrote down will still be there, and still be true, when you come back
+for it. Keeping that promise — losslessly, compactly, honestly — is the whole
+job. That's worth building by hand.

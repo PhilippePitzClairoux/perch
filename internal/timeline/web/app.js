@@ -53,6 +53,7 @@ function tlQuery() {
   const sev = $("sev").value; if (sev) p.set("min_severity", sev);
   const type = $("type").value.trim(); if (type) p.set("type", type);
   const pid = $("pid").value.trim(); if (pid) p.set("pid", pid);
+  if ($("deep").checked) p.set("deep", "1");
   p.set("limit", $("limit").value);
   return p.toString();
 }
@@ -1081,9 +1082,11 @@ $("interval").addEventListener("change", setLive);
 for (const id of ["q", "type", "pid"]) $(id).addEventListener("input", () => soon(loadTimeline));
 for (const id of ["kind", "sev", "limit"]) $(id).addEventListener("change", loadTimeline);
 $("hideExcl").addEventListener("change", loadTimeline);
+$("deep").addEventListener("change", loadTimeline);
 $("clear").addEventListener("click", () => {
   for (const id of ["q", "type", "pid"]) $(id).value = "";
-  $("kind").value = ""; $("sev").value = ""; $("limit").value = "200"; $("hideExcl").checked = false; loadTimeline();
+  $("kind").value = ""; $("sev").value = ""; $("limit").value = "200";
+  $("hideExcl").checked = false; $("deep").checked = false; loadTimeline();
 });
 // Export the current (filtered) view. The server streams a file download.
 function exportView(format) {

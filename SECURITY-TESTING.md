@@ -238,3 +238,34 @@ history is sensitive personal data, it was built and reviewed with that in mind:
 any local client that can reach the loopback port (see §5). The feature widens
 *what* that data includes (browsing history) but not *who* can reach it; it is
 gated behind an explicit flag precisely so an operator chooses to collect it.
+
+## 7. Embedded database migration — safety review (2026-12-21)
+
+The timeline and the dependency / browser / host snapshots now persist through
+`internal/store`, a pure-Go segmented database (rotating gzip segments + a
+versioned gzip document store). No cgo and no new dependency were introduced;
+it is standard-library only, preserving perch's self-contained posture.
+
+- **Read-only, bounded parsing.** `report` and `exclude suggest` read the
+  database with `store.ScanLogDir`, which never opens the log for writing, so
+  they stay safe to run against a timeline a live monitor is appending to.
+  Segment scans tolerate a file pruned by a concurrent rotation (skip on
+  `ENOENT`) and an unreadable/corrupt segment (skip, don't abort), and every
+  reader caps its line buffer; a damaged segment cannot hang or OOM a scan.
+- **Atomic, 0600 on disk.** Segments, the manifest, archives and every document
+  are written to a temp file, synced, and renamed into place at mode `0600` —
+  the data is sensitive and root-owned. Rotation never deletes a segment it has
+  not first sealed, and archive mode never deletes one it failed to archive.
+- **Concurrency.** Appends and rotation hold a write lock; a disk search
+  (`SearchDisk` / `deep=1`) snapshots the sealed-segment list and buffers only
+  the small active segment under a brief read lock, then decompresses sealed
+  segments lock-free, so a deep search cannot stall event persistence for its
+  whole duration.
+- **No new exposure.** `deep=1` and the new `db` fields in `/healthz` and
+  `/metrics` surface the same root-readable telemetry over the same loopback,
+  CSRF- and Host-pinned server as before (see §5); they add reach into on-disk
+  history, not a new reader.
+- **Compression as data reduction.** Sealed segments and snapshots are gzip
+  (~8× on this repetitive JSON); pruned segments can be folded into monthly
+  `.tar.gz` archives rather than deleted, bounding disk use the way log rotation
+  does while keeping history recoverable.

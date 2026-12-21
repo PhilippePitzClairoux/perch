@@ -298,7 +298,9 @@ func TestSaveLoadInventory(t *testing.T) {
 	if err := Save(path, in); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
+	// Save compresses to <path>.gz, 0600.
+	fi, err := os.Stat(path + ".gz")
+	if err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("stat/perm: %v %v", fi, err)
 	}
 	got, ok := Load(path)

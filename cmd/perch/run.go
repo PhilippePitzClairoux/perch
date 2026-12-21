@@ -89,10 +89,15 @@ func runMonitor(args []string) error {
 
 		tl         = fs.Bool("timeline", false, "record every event, alert and response to a durable timeline and serve a local web GUI")
 		tlAddr     = fs.String("timeline-addr", "127.0.0.1:7117", "address for the timeline web GUI ('' = persist only, no GUI); bind to loopback only")
-		tlFile     = fs.String("timeline-file", "", "timeline NDJSON path (default <state-dir>/timeline.ndjson; '-' disables disk persistence)")
-		tlCompress = fs.Bool("timeline-compress", false, "gzip the on-disk timeline (also implied when -timeline-file ends in .gz)")
-		tlMax      = fs.Int("timeline-max", 50000, "events kept in memory for the GUI (all are still written to disk)")
-		tlMaxSize  = fs.Int64("timeline-max-size", 512<<20, "rotate the timeline file past this many bytes (one .1 kept)")
+		tlDir      = fs.String("timeline-dir", "", "embedded database directory for the timeline (default <state-dir>/db/timeline); segments are gzip-compressed and rotated")
+		tlFile     = fs.String("timeline-file", "", "legacy single-file NDJSON path instead of the database ('-' disables disk persistence); overrides -timeline-dir")
+		tlCompress = fs.Bool("timeline-compress", false, "gzip the on-disk timeline (legacy file mode; also implied when -timeline-file ends in .gz)")
+		tlMax      = fs.Int("timeline-max", 50000, "events kept in memory for the GUI (all are still written to the database)")
+		tlMaxSize  = fs.Int64("timeline-max-size", 512<<20, "legacy file mode: rotate the timeline file past this many bytes (one .1 kept)")
+		tlSegSize  = fs.Int64("timeline-segment-size", 16<<20, "database mode: seal and rotate a segment past this many (uncompressed) bytes")
+		tlKeepGB   = fs.Int64("timeline-keep-bytes", 512<<20, "database mode: cap the total compressed size of retained segments; older segments are pruned")
+		tlMaxAge   = fs.Duration("timeline-max-age", 0, "database mode: drop (or archive) segments whose newest record is older than this (0 = no age limit)")
+		tlArchive  = fs.Bool("timeline-archive", false, "database mode: fold pruned segments into monthly .tar.gz archives instead of deleting them")
 
 		vulnScan     = fs.Bool("vuln-scan", false, "periodically scan container images (and -vuln-scan-host packages) for known vulnerabilities; results persist and appear in the GUI")
 		vulnScanHost = fs.Bool("vuln-scan-host", false, "also vulnerability-scan the host's own package database (with -vuln-scan)")
@@ -348,9 +353,9 @@ func runMonitor(args []string) error {
 	// Declared here so the scanner/alert closures below capture it; created
 	// further down once stateDir and ctx are settled.
 	var tlStore *timeline.Store
-	hostReg := netmon.New(netmon.Config{Resolve: *resolveHosts, File: filepath.Join(*stateDir, "hosts.json")}) // foreign-host registry (fed below), persisted across restarts
-	hostReg.StartResolver(ctx)                                                                                 // best-effort reverse DNS, off the event loop
-	hostReg.StartPersister(ctx, time.Minute)                                                                   // periodic + shutdown snapshot
+	hostReg := netmon.New(netmon.Config{Resolve: *resolveHosts, File: filepath.Join(*stateDir, "db", "docs", "hosts.json.gz")}) // foreign-host registry (fed below), persisted across restarts
+	hostReg.StartResolver(ctx)                                                                                                  // best-effort reverse DNS, off the event loop
+	hostReg.StartPersister(ctx, time.Minute)                                                                                    // periodic + shutdown snapshot
 
 	// ---- intel + YARA
 	if intelMgr.Enabled() {
@@ -473,18 +478,41 @@ func runMonitor(args []string) error {
 
 	// ---- timeline (durable record of every event/alert + local web GUI)
 	if *tl {
-		file := *tlFile
-		switch file {
-		case "":
-			file = filepath.Join(*stateDir, "timeline.ndjson")
-		case "-":
-			file = "" // memory only
+		// Default to the embedded segmented database under <state>/db/timeline.
+		// -timeline-file selects the legacy single-file mode (or '-' for memory
+		// only) and takes precedence when set.
+		var cfg timeline.Config
+		var recordInfo string
+		switch {
+		case *tlFile == "-":
+			cfg = timeline.Config{Max: *tlMax} // memory only
+			recordInfo = "(memory only)"
+		case *tlFile != "":
+			cfg = timeline.Config{File: *tlFile, Max: *tlMax, MaxFileBytes: *tlMaxSize, Compress: *tlCompress}
+			recordInfo = *tlFile
+		default:
+			dir := *tlDir
+			if dir == "" {
+				dir = filepath.Join(*stateDir, "db", "timeline")
+			}
+			cfg = timeline.Config{
+				Dir: dir, Max: *tlMax,
+				SegmentBytes: *tlSegSize, KeepBytes: *tlKeepGB,
+				MaxAge: *tlMaxAge, Archive: *tlArchive,
+			}
+			recordInfo = dir + " (database)"
 		}
-		tlStore, err = timeline.New(timeline.Config{File: file, Max: *tlMax, MaxFileBytes: *tlMaxSize, Compress: *tlCompress})
+		tlStore, err = timeline.New(cfg)
 		if err != nil {
 			return fmt.Errorf("timeline: %w", err)
 		}
 		defer tlStore.Close()
+		// Path the suggestion miner reads offline: the legacy file, or the
+		// database directory (store-aware), or empty for memory-only.
+		file := cfg.File
+		if file == "" && cfg.Dir != "" {
+			file = cfg.Dir
+		}
 		if *tlAddr != "" {
 			if host, _, e := net.SplitHostPort(*tlAddr); e == nil {
 				if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
@@ -494,7 +522,7 @@ func runMonitor(args []string) error {
 			srv := timeline.NewServer(tlStore, *tlAddr, timeline.Options{
 				ExclusionsPath: exclPath, TimelinePath: file, DismissedPath: dismissedPath,
 				SuggestMin: *suggestAfter, Net: hostReg,
-				DepsPath:            filepath.Join(*stateDir, "deps.json"),
+				DepsPath:            filepath.Join(*stateDir, "db", "docs", "deps.json.gz"),
 				OnExclusionsChanged: loadExclusions,
 				VulnScan:            *vulnScan,
 				VulnScanHost:        *vulnScanHost,
@@ -502,7 +530,7 @@ func runMonitor(args []string) error {
 				VulnInterval:        *vulnInterval,
 				TrivyPath:           *trivyPath,
 				BrowserTrack:        *trackBrowser,
-				BrowserPath:         filepath.Join(*stateDir, "browser.json"),
+				BrowserPath:         filepath.Join(*stateDir, "db", "docs", "browser.json.gz"),
 			})
 			if addr, e := srv.Start(ctx); e != nil {
 				slog.Warn("timeline web GUI", "err", e)
@@ -510,9 +538,7 @@ func runMonitor(args []string) error {
 				slog.Info("timeline web GUI", "url", "http://"+addr)
 			}
 		}
-		if file != "" {
-			slog.Info("timeline recording", "file", file, "memory", *tlMax)
-		}
+		slog.Info("timeline recording", "to", recordInfo, "memory", *tlMax)
 	}
 
 	// ---- automatic exclusion suggestions from the live alert stream
