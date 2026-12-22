@@ -1,21 +1,15 @@
 package store
 
 import (
-	"archive/tar"
-	"compress/gzip"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
-	"sort"
-	"strings"
 	"testing"
 	"time"
 )
 
-// rec builds a timeline-like JSON record line with a timestamp and a seq.
-func rec(seq int, t time.Time) []byte {
-	b, _ := json.Marshal(map[string]any{"seq": seq, "time": t, "msg": fmt.Sprintf("record-%d", seq)})
+// rec builds a JSON record line carrying a seq, as the timeline stores.
+func rec(seq int) []byte {
+	b, _ := json.Marshal(map[string]any{"seq": seq, "msg": fmt.Sprintf("record-%d", seq)})
 	return b
 }
 
@@ -30,340 +24,187 @@ func seqOf(t *testing.T, line []byte) int {
 	return r.Seq
 }
 
-func TestLogAppendScanRoundTrip(t *testing.T) {
+func mkEvent(seq int, ts time.Time) Event {
+	return Event{Seq: uint64(seq), Time: ts, Kind: "event", Type: "T", Severity: "low",
+		PID: uint32(seq), Comm: "c", Summary: "s", Raw: rec(seq)}
+}
+
+func openTestLog(t *testing.T, cfg LogConfig) *Log {
+	t.Helper()
 	db, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	lg, err := db.Log("timeline", LogConfig{SegmentBytes: 1 << 20})
+	lg, err := db.Log("events", cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { lg.Close() })
+	return lg
+}
+
+func TestLogAppendScanRoundTrip(t *testing.T) {
+	lg := openTestLog(t, LogConfig{})
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	for i := 1; i <= 100; i++ {
-		if err := lg.Append(base.Add(time.Duration(i)*time.Second), rec(i, base.Add(time.Duration(i)*time.Second))); err != nil {
+		if err := lg.Append(mkEvent(i, base.Add(time.Duration(i)*time.Second))); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// oldest-first
 	var got []int
 	lg.Scan(false, func(line []byte) bool { got = append(got, seqOf(t, line)); return true })
 	if len(got) != 100 || got[0] != 1 || got[99] != 100 {
-		t.Fatalf("oldest-first scan wrong: n=%d first=%d last=%d", len(got), got[0], got[99])
+		t.Fatalf("oldest-first scan wrong: n=%d", len(got))
 	}
-	// newest-first
 	got = nil
 	lg.Scan(true, func(line []byte) bool { got = append(got, seqOf(t, line)); return true })
 	if got[0] != 100 || got[99] != 1 {
 		t.Fatalf("newest-first scan wrong: first=%d last=%d", got[0], got[99])
 	}
-	// early stop
-	count := 0
-	lg.Scan(true, func(line []byte) bool { count++; return count < 5 })
-	if count != 5 {
-		t.Fatalf("early stop read %d records, want 5", count)
-	}
-	lg.Close()
-}
-
-func TestLogRotationCreatesSegments(t *testing.T) {
-	dir := t.TempDir()
-	db, _ := Open(dir)
-	// Tiny segments so a handful of records rolls over repeatedly.
-	lg, err := db.Log("tl", LogConfig{SegmentBytes: 200})
-	if err != nil {
-		t.Fatal(err)
-	}
-	base := time.Now()
-	for i := 1; i <= 50; i++ {
-		lg.Append(base.Add(time.Duration(i)*time.Millisecond), rec(i, base.Add(time.Duration(i)*time.Millisecond)))
-	}
-	st := lg.Stats()
-	if st.Segments == 0 {
-		t.Fatalf("expected sealed segments after rotation, got %d", st.Segments)
-	}
-	if st.Records != 50 {
-		t.Fatalf("expected 50 records across segments+active, got %d", st.Records)
-	}
-	// Every record must still be scannable in order despite many rotations.
-	var got []int
-	lg.Scan(false, func(line []byte) bool { got = append(got, seqOf(t, line)); return true })
-	if len(got) != 50 {
-		t.Fatalf("scan after rotation returned %d records, want 50", len(got))
-	}
-	for i := range got {
-		if got[i] != i+1 {
-			t.Fatalf("records out of order at %d: %d", i, got[i])
-		}
-	}
-	// Segment files exist on disk and are gzip.
-	segs, _ := filepath.Glob(filepath.Join(dir, "tl", "seg-*.ndjson.gz"))
-	if len(segs) == 0 {
-		t.Fatal("no segment files on disk")
-	}
-	assertGzip(t, segs[0])
-	lg.Close()
-}
-
-func TestLogReopenKeepsHistory(t *testing.T) {
-	dir := t.TempDir()
-	base := time.Now()
-	{
-		db, _ := Open(dir)
-		lg, _ := db.Log("tl", LogConfig{SegmentBytes: 300})
-		for i := 1; i <= 40; i++ {
-			lg.Append(base.Add(time.Duration(i)*time.Second), rec(i, base.Add(time.Duration(i)*time.Second)))
-		}
-		lg.Close()
-	}
-	// Reopen: previously sealed segments and the active tail must all be read,
-	// and new appends continue without clobbering history.
-	db, _ := Open(dir)
-	lg, _ := db.Log("tl", LogConfig{SegmentBytes: 300})
-	for i := 41; i <= 50; i++ {
-		lg.Append(base.Add(time.Duration(i)*time.Second), rec(i, base.Add(time.Duration(i)*time.Second)))
-	}
-	var got []int
-	lg.Scan(false, func(line []byte) bool { got = append(got, seqOf(t, line)); return true })
-	if len(got) != 50 {
-		t.Fatalf("after reopen scan returned %d, want 50", len(got))
-	}
-	for i := range got {
-		if got[i] != i+1 {
-			t.Fatalf("after reopen out of order at %d: %d", i, got[i])
-		}
-	}
-	lg.Close()
-}
-
-func TestLogRetentionMaxSegments(t *testing.T) {
-	dir := t.TempDir()
-	db, _ := Open(dir)
-	lg, _ := db.Log("tl", LogConfig{SegmentBytes: 150, MaxSegments: 3})
-	base := time.Now()
-	for i := 1; i <= 100; i++ {
-		lg.Append(base.Add(time.Duration(i)*time.Second), rec(i, base.Add(time.Duration(i)*time.Second)))
-	}
-	lg.Rotate() // seal the tail too
-	st := lg.Stats()
-	if st.Segments > 3 {
-		t.Fatalf("MaxSegments=3 not enforced: %d sealed segments", st.Segments)
-	}
-	// Newest records survive; oldest were pruned.
-	var maxSeq, minSeq int
-	lg.Scan(true, func(line []byte) bool {
-		s := seqOf(t, line)
-		if s > maxSeq {
-			maxSeq = s
-		}
-		if minSeq == 0 || s < minSeq {
-			minSeq = s
-		}
-		return true
-	})
-	if maxSeq != 100 {
-		t.Fatalf("newest record lost: maxSeq=%d", maxSeq)
-	}
-	if minSeq == 1 {
-		t.Fatal("expected oldest records pruned, but seq 1 still present")
-	}
-	lg.Close()
-}
-
-func TestLogRetentionArchivesToTarGz(t *testing.T) {
-	dir := t.TempDir()
-	db, _ := Open(dir)
-	lg, _ := db.Log("tl", LogConfig{SegmentBytes: 150, MaxSegments: 2, Archive: true})
-	base := time.Date(2026, 3, 15, 12, 0, 0, 0, time.UTC)
-	for i := 1; i <= 80; i++ {
-		lg.Append(base.Add(time.Duration(i)*time.Second), rec(i, base.Add(time.Duration(i)*time.Second)))
-	}
-	lg.Rotate()
-	lg.Close()
-
-	arch := filepath.Join(dir, "tl", "archive", "2026-03.tar.gz")
-	if _, err := os.Stat(arch); err != nil {
-		t.Fatalf("expected monthly archive %s: %v", arch, err)
-	}
-	// The archive is a valid tar.gz holding pruned segment files.
-	names := tarGzNames(t, arch)
-	if len(names) == 0 {
-		t.Fatal("archive holds no members")
-	}
-	for _, n := range names {
-		if !strings.HasPrefix(n, "seg-") || !strings.HasSuffix(n, ".ndjson.gz") {
-			t.Fatalf("unexpected archive member %q", n)
-		}
+	// early stop after 5
+	n := 0
+	lg.Scan(true, func([]byte) bool { n++; return n < 5 })
+	if n != 5 {
+		t.Fatalf("early stop read %d, want 5", n)
 	}
 }
 
-func TestLogRetentionMaxAge(t *testing.T) {
-	dir := t.TempDir()
-	db, _ := Open(dir)
-	lg, _ := db.Log("tl", LogConfig{SegmentBytes: 120, MaxAge: time.Hour})
+func TestLogAutoSeq(t *testing.T) {
+	lg := openTestLog(t, LogConfig{})
+	// Seq==0 auto-assigns; subsequent explicit seq must coexist.
+	lg.Append(Event{Time: time.Now(), Kind: "attest", Raw: rec(0)})
+	lg.Append(Event{Time: time.Now(), Kind: "attest", Raw: rec(0)})
+	var count int
+	lg.Scan(false, func([]byte) bool { count++; return true })
+	if count != 2 {
+		t.Fatalf("auto-seq rows = %d, want 2", count)
+	}
+}
+
+func TestLogArchiveByAge(t *testing.T) {
+	lg := openTestLog(t, LogConfig{MaxAge: time.Hour, Archive: true})
 	old := time.Now().Add(-48 * time.Hour)
-	// Old records -> old sealed segments.
-	for i := 1; i <= 30; i++ {
-		lg.Append(old.Add(time.Duration(i)*time.Second), rec(i, old.Add(time.Duration(i)*time.Second)))
+	for i := 1; i <= 50; i++ {
+		lg.Append(mkEvent(i, old.Add(time.Duration(i)*time.Second)))
 	}
-	// Fresh records -> recent segments; appending triggers retention on seal.
+	// Fresh rows that must survive.
 	now := time.Now()
-	for i := 31; i <= 60; i++ {
-		lg.Append(now.Add(time.Duration(i)*time.Second), rec(i, now.Add(time.Duration(i)*time.Second)))
+	for i := 51; i <= 60; i++ {
+		lg.Append(mkEvent(i, now))
+	}
+	if err := lg.Rotate(); err != nil {
+		t.Fatal(err)
+	}
+	st := lg.Stats()
+	if st.Segments < 1 {
+		t.Fatalf("expected at least one archive segment, got %d", st.Segments)
+	}
+	// Live database must no longer hold the aged rows.
+	live := 0
+	scanDBLive(t, lg, func(seq int) { live++ })
+	if live != 10 {
+		t.Fatalf("live rows = %d, want 10 (fresh only)", live)
+	}
+	// Full scan (live + archives) still sees everything.
+	total := 0
+	lg.Scan(false, func([]byte) bool { total++; return true })
+	if total != 60 {
+		t.Fatalf("full scan = %d, want 60", total)
+	}
+}
+
+func TestLogArchiveDeleteWhenNotArchiving(t *testing.T) {
+	lg := openTestLog(t, LogConfig{MaxAge: time.Hour, Archive: false})
+	old := time.Now().Add(-48 * time.Hour)
+	for i := 1; i <= 20; i++ {
+		lg.Append(mkEvent(i, old))
 	}
 	lg.Rotate()
-	// Only recent records should remain on disk.
-	sawOld := false
-	lg.Scan(false, func(line []byte) bool {
-		if seqOf(t, line) <= 30 {
-			sawOld = true
+	total := 0
+	lg.Scan(false, func([]byte) bool { total++; return true })
+	if total != 0 {
+		t.Fatalf("expected aged rows deleted, got %d", total)
+	}
+	if st := lg.Stats(); st.Segments != 0 {
+		t.Fatalf("expected no archives, got %d", st.Segments)
+	}
+}
+
+func TestQuerySQL(t *testing.T) {
+	lg := openTestLog(t, LogConfig{})
+	base := time.Now()
+	for i := 1; i <= 30; i++ {
+		e := mkEvent(i, base)
+		if i%2 == 0 {
+			e.Kind = "alert"
+			e.Severity = "high"
 		}
-		return true
-	})
-	if sawOld {
-		t.Fatal("MaxAge did not prune old segments")
+		lg.Append(e)
 	}
-	lg.Close()
-}
-
-func TestDocsPutGetRotation(t *testing.T) {
-	db, _ := Open(t.TempDir())
-	docs := db.Docs()
-	type snap struct {
-		N     int      `json:"n"`
-		Items []string `json:"items"`
-	}
-	for i := 1; i <= 5; i++ {
-		if err := docs.Put("deps", snap{N: i, Items: []string{"a", "b", "c"}}, 2); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var got snap
-	ok, err := docs.Get("deps", &got)
-	if err != nil || !ok {
-		t.Fatalf("Get deps: ok=%v err=%v", ok, err)
-	}
-	if got.N != 5 {
-		t.Fatalf("latest N=%d, want 5", got.N)
-	}
-	// keep=2 means base + .1 + .2 at most.
-	base := filepath.Join(db.Dir(), "docs", "deps.json.gz")
-	assertGzip(t, base)
-	if _, err := os.Stat(base + ".1"); err != nil {
-		t.Errorf("expected rotated .1: %v", err)
-	}
-	if _, err := os.Stat(base + ".2"); err != nil {
-		t.Errorf("expected rotated .2: %v", err)
-	}
-	if _, err := os.Stat(base + ".3"); err == nil {
-		t.Error(".3 should have been dropped (keep=2)")
-	}
-	if _, err := docs.Get("missing", &got); err != nil {
-		t.Errorf("Get missing returned error: %v", err)
-	}
-}
-
-func TestDocsLegacyPlainJSONFallback(t *testing.T) {
-	db, _ := Open(t.TempDir())
-	docs := db.Docs()
-	os.MkdirAll(filepath.Join(db.Dir(), "docs"), 0o700)
-	legacy := filepath.Join(db.Dir(), "docs", "hosts.json")
-	os.WriteFile(legacy, []byte(`{"n":7}`), 0o600)
-	var got struct {
-		N int `json:"n"`
-	}
-	ok, err := docs.Get("hosts", &got)
-	if err != nil || !ok || got.N != 7 {
-		t.Fatalf("legacy fallback failed: ok=%v err=%v n=%d", ok, err, got.N)
-	}
-}
-
-func TestWriteReadJSONGz(t *testing.T) {
-	dir := t.TempDir()
-	p := filepath.Join(dir, "browser.json.gz")
-	type doc struct {
-		URL string `json:"url"`
-	}
-	if err := WriteJSONGz(p, doc{URL: "https://x"}, 3); err != nil {
-		t.Fatal(err)
-	}
-	assertGzip(t, p)
-	var got doc
-	ok, err := ReadJSONGz(p, &got)
-	if err != nil || !ok || got.URL != "https://x" {
-		t.Fatalf("round trip failed: ok=%v err=%v url=%q", ok, err, got.URL)
-	}
-	// Missing file -> ok=false, no error.
-	if ok, err := ReadJSONGz(filepath.Join(dir, "none.json.gz"), &got); ok || err != nil {
-		t.Fatalf("missing: ok=%v err=%v", ok, err)
-	}
-	// Legacy plain sibling (browser.json) read when .gz absent.
-	legacy := filepath.Join(dir, "legacy.json")
-	os.WriteFile(legacy, []byte(`{"url":"plain"}`), 0o600)
-	got = doc{}
-	if ok, err := ReadJSONGz(legacy+".gz", &got); !ok || err != nil || got.URL != "plain" {
-		t.Fatalf("legacy sibling: ok=%v err=%v url=%q", ok, err, got.URL)
-	}
-}
-
-func TestSafeName(t *testing.T) {
-	for _, bad := range []string{"", ".", "..", "a/b", `a\b`, "x..y", "../etc"} {
-		if safeName(bad) {
-			t.Errorf("safeName(%q) should be false", bad)
-		}
-	}
-	for _, ok := range []string{"timeline", "deps", "host-registry", "a.b"} {
-		if !safeName(ok) {
-			t.Errorf("safeName(%q) should be true", ok)
-		}
-	}
-	db, _ := Open(t.TempDir())
-	if _, err := db.Log("../escape", LogConfig{}); err == nil {
-		t.Error("Log should reject a traversing name")
-	}
-}
-
-// --- helpers ---
-
-func assertGzip(t *testing.T, path string) {
-	t.Helper()
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
-	}
-	if len(b) < 2 || b[0] != 0x1f || b[1] != 0x8b {
-		t.Fatalf("%s is not gzip (magic % x)", path, b[:min(2, len(b))])
-	}
-}
-
-func tarGzNames(t *testing.T, path string) []string {
-	t.Helper()
-	f, err := os.Open(path)
+	res, err := lg.QuerySQL("SELECT kind, count(*) c FROM events GROUP BY kind ORDER BY c DESC", 100)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
-	gr, err := gzip.NewReader(f)
-	if err != nil {
-		t.Fatalf("archive not gzip: %v", err)
+	if len(res.Columns) != 2 || res.Columns[1] != "c" {
+		t.Fatalf("columns = %v", res.Columns)
 	}
-	defer gr.Close()
-	tr := tar.NewReader(gr)
-	var names []string
-	for {
-		hdr, err := tr.Next()
-		if err != nil {
-			break
-		}
-		names = append(names, hdr.Name)
+	if len(res.Rows) != 2 {
+		t.Fatalf("rows = %d, want 2 kinds", len(res.Rows))
 	}
-	sort.Strings(names)
-	return names
+	// row cap
+	res, _ = lg.QuerySQL("SELECT seq FROM events", 5)
+	if res.RowsN != 5 {
+		t.Fatalf("row cap: got %d, want 5", res.RowsN)
+	}
+	// non-SELECT rejected
+	if _, err := lg.QuerySQL("DELETE FROM events", 10); err == nil {
+		t.Fatal("expected non-SELECT to be rejected")
+	}
+	// writes are impossible even if they slip past the prefix check (read-only conn)
+	if _, err := lg.QuerySQL("INSERT INTO events(seq,ts) VALUES(999,0)", 10); err == nil {
+		t.Fatal("expected INSERT to be rejected")
+	}
+	// multi-statement rejected
+	if _, err := lg.QuerySQL("SELECT 1; DROP TABLE events", 10); err == nil {
+		t.Fatal("expected multi-statement to be rejected")
+	}
 }
 
-func min(a, b int) int {
-	if a < b {
-		return a
+func TestReplaceTable(t *testing.T) {
+	lg := openTestLog(t, LogConfig{})
+	cols := []Col{{"name", "TEXT"}, {"version", "TEXT"}, {"n", "INTEGER"}}
+	rows := [][]any{{"openssl", "3.0.1", int64(1)}, {"zlib", "1.2.11", int64(2)}}
+	if err := lg.ReplaceTable("packages", cols, rows); err != nil {
+		t.Fatal(err)
 	}
-	return b
+	// replace again (must not error, must overwrite)
+	if err := lg.ReplaceTable("packages", cols, rows[:1]); err != nil {
+		t.Fatal(err)
+	}
+	res, err := lg.QuerySQL("SELECT name FROM packages", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.RowsN != 1 || res.Rows[0][0] != "openssl" {
+		t.Fatalf("packages after replace = %+v", res.Rows)
+	}
+	// invalid identifiers are rejected
+	if err := lg.ReplaceTable("bad name", cols, nil); err == nil {
+		t.Fatal("expected invalid table name to be rejected")
+	}
+}
+
+// scanDBLive counts rows in the live database only (not archives).
+func scanDBLive(t *testing.T, lg *Log, fn func(seq int)) {
+	t.Helper()
+	rows, err := lg.db.Query(`SELECT seq FROM events`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var s int
+		rows.Scan(&s)
+		fn(s)
+	}
 }

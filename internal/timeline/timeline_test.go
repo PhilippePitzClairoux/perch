@@ -69,8 +69,10 @@ func TestStoreModePersistAndSearchDisk(t *testing.T) {
 		t.Fatalf("disk kind filter matched %d", r.Matched)
 	}
 	st := s.DiskStats()
-	if st.Segments == 0 {
-		t.Fatalf("expected sealed segments on disk, got %d", st.Segments)
+	// The SQLite store keeps live rows in one database file; archive segments
+	// appear only under retention pressure (covered in internal/store tests).
+	if st.ActiveBytes == 0 {
+		t.Fatalf("expected a non-empty live database, got ActiveBytes=0")
 	}
 	if st.Records != 61 {
 		t.Fatalf("DiskStats records=%d, want 61", st.Records)

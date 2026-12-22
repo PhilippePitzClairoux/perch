@@ -638,3 +638,24 @@ findings table (indexOf === -1), and had no CSS colour; and the "unavailable"
 fallback text still told users to install trivy when it now means "sync the OSV
 index". Fixed all three. The compose scan path itself is the same deps.Scan I
 already proved end-to-end, so the daemon wiring is the only new surface.
+
+## Claude — 2026-12-22 (SQLite store, phase 1–2: engine + wiring)
+
+The user decided to replace the segmented-gzip store with SQLite (cgo, mattn),
+and asked that rotation/archiving be preserved as sealed "mini-databases." I
+rewrote internal/store around a single live SQLite database (events table with
+typed columns + the original raw bytes) and reimplemented the gzip log's whole
+lifecycle on top of it: retention evicts the oldest rows (by age, or to stay
+under a size cap) into standalone gzip-compressed archive mini-databases under
+archive/, and Scan walks the live DB then the archives so full-history search
+still works. I kept the store.Log method surface (Append/Scan/Stats/Rotate/
+Close) so the timeline barely changed — the one append site now passes typed
+columns, and attest (which has no seq counter) relies on a new auto-seq path.
+Added QuerySQL (a read-only connection + SELECT-only guard, the console's entry
+point) and ReplaceTable (for inventory snapshots, next phase). The sharp edges
+were all SQLite pragmas: write-pragmas on a read-only handle error, so I split
+the DSN into write/read-only/immutable-archive variants. One honest consequence
+of the cgo choice: CGO_ENABLED=0 compiles but registers no driver, so build-pure
+can no longer be fully static — only the beacon stays no-cgo. Updated the
+Makefile to say so. The hand-rolled sqlq engine I started earlier is deleted;
+real SQLite supersedes it.

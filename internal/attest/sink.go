@@ -64,7 +64,7 @@ func (s *StoreSink) Emit(_ context.Context, e Entry) error {
 	if err != nil {
 		return err
 	}
-	return s.log.Append(time.Unix(0, e.UnixNano), line)
+	return s.log.Append(store.Event{Time: time.Unix(0, e.UnixNano), Kind: "attest", Raw: line})
 }
 
 func (s *StoreSink) Close() error { return s.log.Close() }

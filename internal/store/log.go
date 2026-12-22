@@ -1,27 +1,9 @@
-// Package store is perch's embedded, pure-Go storage engine: a segmented,
-// gzip-compressed, log-rotating record database for high-volume streams (the
-// timeline) and a compressed, versioned document store for snapshots (the
-// dependency, browser and host inventories). It has no cgo and no external
-// dependency — it is built from the standard library alone, in keeping with
-// perch's self-contained ethos.
-//
-// A Log is an append-only stream kept as a directory of segments. New records
-// land in a plain active segment; when that segment grows past a size (or ages
-// past a limit) it is sealed — gzip-compressed to `seg-<n>.ndjson.gz` — and a
-// fresh active segment begins. Retention then prunes the oldest sealed segments
-// to stay within a segment count, a total compressed size, or an age, exactly
-// like rotating log files; pruned segments are deleted, or, when archiving is
-// on, folded into a monthly `archive/<YYYY-MM>.tar.gz` first. A manifest tracks
-// each segment's record count, time span and compressed size, so stats and
-// retention never need to read the data back.
 package store
 
 import (
-	"archive/tar"
-	"bufio"
-	"bytes"
 	"compress/gzip"
-	"encoding/json"
+	"context"
+	"database/sql"
 	"fmt"
 	"io"
 	"os"
@@ -30,662 +12,724 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	_ "github.com/mattn/go-sqlite3"
 )
 
-// LogConfig tunes a Log's rotation and retention. Zero values pick defaults
-// (noted) or disable the rule (noted as "0 = off").
+// A Log is a durable, SQLite-backed record stream. Records are rows in a single
+// live database file (log.db); retention evicts the oldest rows into sealed,
+// gzip-compressed "mini-database" archive files under archive/, replicating the
+// segmented-gzip-plus-archive lifecycle the gzip log used to provide, while
+// keeping the live data in one file the SQL console can query directly.
+//
+// The live database carries typed columns (so the console can query by kind,
+// severity, pid, time, …) alongside the original record bytes (raw), which Scan
+// yields unchanged so existing JSON readers keep working.
+
+const (
+	logFileName = "log.db"
+	archiveDir  = "archive"
+	archiveExt  = ".db.gz"
+
+	evictEvery    = 2000            // run retention at most once per this many appends
+	evictInterval = 30 * time.Second // …or at least this often
+)
+
+// Event is one record to append. Seq is assigned by the caller and is the
+// primary key. Raw is the opaque record payload Scan yields back verbatim.
+type Event struct {
+	Seq      uint64
+	Time     time.Time
+	Kind     string
+	Type     string
+	Severity string
+	PID      uint32
+	PPID     uint32
+	UID      uint32
+	Comm     string
+	Summary  string
+	MITRE    string // space-joined technique IDs
+	Excluded bool
+	Raw      []byte
+}
+
+// LogConfig tunes retention and archiving.
 type LogConfig struct {
-	// SegmentBytes seals the active segment once it would exceed this many
-	// bytes (uncompressed). Default 16 MiB.
+	// SegmentBytes is advisory: the live database is kept under MaxTotalBytes,
+	// and when size-based eviction runs it archives in chunks around this size.
+	// Default 16 MiB.
 	SegmentBytes int64
-	// SegmentAge seals the active segment when its oldest record is older than
-	// this, even if it has not reached SegmentBytes. 0 = off.
+	// SegmentAge is accepted for compatibility; retention is driven by MaxAge.
 	SegmentAge time.Duration
-	// MaxSegments keeps at most this many sealed segments. 0 = off.
+	// MaxSegments keeps at most this many archive files (0 = unlimited).
 	MaxSegments int
-	// MaxTotalBytes keeps sealed segments whose combined compressed size stays
-	// under this. 0 = off. Default 512 MiB.
+	// MaxTotalBytes caps the live database file; older rows are evicted
+	// (archived, then deleted) to stay under it. 0 = off. Default 512 MiB.
 	MaxTotalBytes int64
-	// MaxAge drops sealed segments whose newest record is older than this.
-	// 0 = off.
+	// MaxAge evicts rows older than this from the live database. 0 = off.
 	MaxAge time.Duration
-	// Archive folds a pruned segment into archive/<YYYY-MM>.tar.gz instead of
-	// deleting it outright.
+	// Archive folds evicted rows into a gzip-compressed mini-database under
+	// archive/ instead of deleting them outright.
 	Archive bool
 }
 
-func (c *LogConfig) defaults() {
-	if c.SegmentBytes <= 0 {
-		c.SegmentBytes = 16 << 20
-	}
-	if c.MaxTotalBytes == 0 {
-		c.MaxTotalBytes = 512 << 20
-	}
+// LogStats summarises the live database and its archives.
+type LogStats struct {
+	Segments    int       `json:"segments"`     // archive mini-databases
+	Records     int64     `json:"records"`      // live rows (+ archived, tracked in meta)
+	ActiveBytes int64     `json:"active_bytes"` // live database file size
+	SealedBytes int64     `json:"sealed_bytes"` // total size of archive files
+	Oldest      time.Time `json:"oldest,omitempty"`
+	Newest      time.Time `json:"newest,omitempty"`
 }
 
-// segment is one sealed segment's manifest entry.
-type segment struct {
-	Seq   uint64 `json:"seq"`
-	File  string `json:"file"`
-	Count int64  `json:"count"`
-	First int64  `json:"first"` // unix nanoseconds of the first record
-	Last  int64  `json:"last"`  // unix nanoseconds of the last record
-	Bytes int64  `json:"bytes"` // compressed size on disk
+// Col is a column declaration for ReplaceTable (inventory snapshots).
+type Col struct {
+	Name string
+	Type string // TEXT | INTEGER | REAL
 }
 
-// manifest is the on-disk index of a Log's sealed segments.
-type manifest struct {
-	NextSeq  uint64    `json:"next_seq"`
-	Segments []segment `json:"segments"`
-}
-
-const (
-	activeName   = "active.ndjson"
-	manifestName = "manifest.json"
-	segPrefix    = "seg-"
-	segSuffix    = ".ndjson.gz"
-)
-
-// Log is a segmented, rotating, gzip-compressed append-only record stream.
-// It is safe for concurrent use.
+// Log is a SQLite-backed record stream. It is safe for concurrent use.
 type Log struct {
-	mu  sync.RWMutex
 	dir string
 	cfg LogConfig
 
-	man      manifest
-	active   *os.File
-	aw       *bufio.Writer
-	aBytes   int64
-	aCount   int64
-	aFirst   int64 // unix nanos
-	aLast    int64
-	sealBusy bool
+	mu  sync.Mutex
+	db  *sql.DB
+	ins *sql.Stmt
+
+	roOnce sync.Once
+	ro     *sql.DB // lazily-opened read-only handle for QuerySQL
+	roErr  error
+
+	sinceEvict int
+	lastEvict  time.Time
+	archived   int64 // rows moved to archives (for Records total)
+
+	autoSeq  uint64 // next seq for callers that pass Seq==0 (e.g. attest)
+	autoInit bool
 }
 
-// openLog opens or creates a Log in dir.
+// writeDSN opens the live database for writing, in WAL mode with incremental
+// auto-vacuum so deletes reclaim space.
+func writeDSN(path string) string {
+	return "file:" + path + "?_busy_timeout=5000&_journal_mode=WAL&_synchronous=NORMAL&_auto_vacuum=incremental"
+}
+
+// roDSN opens the live database read-only (for the console). It sets no
+// write-requiring pragmas — doing so on a read-only handle errors.
+func roDSN(path string) string {
+	return "file:" + path + "?mode=ro&_query_only=true&_busy_timeout=5000"
+}
+
+// archiveDSN opens a static archive mini-database read-only and immutable (no
+// locking or journal files, since the file never changes).
+func archiveDSN(path string) string {
+	return "file:" + path + "?mode=ro&immutable=1&_busy_timeout=5000"
+}
+
 func openLog(dir string, cfg LogConfig) (*Log, error) {
-	cfg.defaults()
+	if cfg.SegmentBytes <= 0 {
+		cfg.SegmentBytes = 16 << 20
+	}
+	if cfg.MaxTotalBytes <= 0 {
+		cfg.MaxTotalBytes = 512 << 20
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	l := &Log{dir: dir, cfg: cfg}
-	l.loadManifest()
-	f, err := os.OpenFile(l.activePath(), os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
+	db, err := sql.Open("sqlite3", writeDSN(filepath.Join(dir, logFileName)))
 	if err != nil {
 		return nil, err
 	}
-	l.active = f
-	l.aw = bufio.NewWriter(f)
-	l.scanActiveMeta() // learn size/count/time span of any pre-existing active file
+	db.SetMaxOpenConns(1) // single writer; WAL still allows concurrent readers
+	if err := initSchema(db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	ins, err := db.Prepare(`INSERT OR REPLACE INTO events
+		(seq, ts, kind, type, severity, pid, ppid, uid, comm, summary, mitre, excluded, raw)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	l := &Log{dir: dir, cfg: cfg, db: db, ins: ins, lastEvict: time.Now()}
+	if v, ok := l.metaIntVal("archived_records"); ok {
+		l.archived = v
+	}
 	return l, nil
 }
 
-func (l *Log) activePath() string   { return filepath.Join(l.dir, activeName) }
-func (l *Log) manifestPath() string { return filepath.Join(l.dir, manifestName) }
-
-// loadManifest reads the manifest, rebuilding a minimal one from the segment
-// files on disk when it is missing or corrupt so retention still functions.
-func (l *Log) loadManifest() {
-	b, err := os.ReadFile(l.manifestPath())
-	if err == nil && json.Unmarshal(b, &l.man) == nil {
-		return
+func initSchema(db *sql.DB) error {
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS events(
+			seq INTEGER PRIMARY KEY,
+			ts INTEGER NOT NULL,
+			kind TEXT, type TEXT, severity TEXT,
+			pid INTEGER, ppid INTEGER, uid INTEGER,
+			comm TEXT, summary TEXT, mitre TEXT,
+			excluded INTEGER, raw BLOB)`,
+		`CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts)`,
+		`CREATE INDEX IF NOT EXISTS idx_events_kind ON events(kind)`,
+		`CREATE INDEX IF NOT EXISTS idx_events_sev ON events(severity)`,
+		`CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT)`,
 	}
-	l.man = manifest{}
-	entries, _ := os.ReadDir(l.dir)
-	for _, e := range entries {
-		name := e.Name()
-		if !strings.HasPrefix(name, segPrefix) || !strings.HasSuffix(name, segSuffix) {
-			continue
-		}
-		var seq uint64
-		fmt.Sscanf(strings.TrimSuffix(strings.TrimPrefix(name, segPrefix), segSuffix), "%d", &seq)
-		fi, err := e.Info()
-		if err != nil {
-			continue
-		}
-		l.man.Segments = append(l.man.Segments, segment{Seq: seq, File: name, Bytes: fi.Size()})
-		if seq >= l.man.NextSeq {
-			l.man.NextSeq = seq + 1
-		}
-	}
-	sort.Slice(l.man.Segments, func(i, j int) bool { return l.man.Segments[i].Seq < l.man.Segments[j].Seq })
-	if l.man.NextSeq == 0 {
-		l.man.NextSeq = 1
-	}
-}
-
-// scanActiveMeta reads the current active segment once to learn its byte size,
-// record count and time span (so size- and age-based rotation stay accurate
-// across restarts). Records are newline-delimited JSON with a "time" field.
-func (l *Log) scanActiveMeta() {
-	fi, err := l.active.Stat()
-	if err != nil {
-		return
-	}
-	l.aBytes = fi.Size()
-	if l.aBytes == 0 {
-		return
-	}
-	f, err := os.Open(l.activePath())
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-	for sc.Scan() {
-		line := bytes.TrimSpace(sc.Bytes())
-		if len(line) == 0 {
-			continue
-		}
-		l.aCount++
-		if t := recordNanos(line); t != 0 {
-			if l.aFirst == 0 {
-				l.aFirst = t
-			}
-			l.aLast = t
-		}
-	}
-}
-
-// recordNanos extracts the unix-nanosecond timestamp of a record from its
-// JSON "time" field, returning 0 when absent or unparseable.
-func recordNanos(line []byte) int64 {
-	var probe struct {
-		Time time.Time `json:"time"`
-	}
-	if json.Unmarshal(line, &probe) != nil || probe.Time.IsZero() {
-		return 0
-	}
-	return probe.Time.UnixNano()
-}
-
-// Append writes one record (a single JSON object, without a trailing newline)
-// to the active segment, sealing and rotating first when the segment is full or
-// too old. t is the record's timestamp, used for time-span tracking and
-// age-based rotation/retention; pass the record's own time. Nil-safe.
-func (l *Log) Append(t time.Time, rec []byte) error {
-	if l == nil {
-		return nil
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	need := int64(len(rec)) + 1
-	ageHit := l.cfg.SegmentAge > 0 && l.aFirst != 0 &&
-		time.Since(time.Unix(0, l.aFirst)) > l.cfg.SegmentAge
-	if l.aBytes > 0 && (l.aBytes+need > l.cfg.SegmentBytes || ageHit) {
-		if err := l.sealLocked(); err != nil {
+	for _, s := range stmts {
+		if _, err := db.Exec(s); err != nil {
 			return err
 		}
 	}
-	if _, err := l.aw.Write(rec); err != nil {
-		return err
-	}
-	if err := l.aw.WriteByte('\n'); err != nil {
-		return err
-	}
-	// Flush so a reader (and a crash) sees a complete record; the OS page cache
-	// keeps this cheap.
-	if err := l.aw.Flush(); err != nil {
-		return err
-	}
-	l.aBytes += need
-	l.aCount++
-	n := t.UnixNano()
-	if t.IsZero() {
-		n = time.Now().UnixNano()
-	}
-	if l.aFirst == 0 {
-		l.aFirst = n
-	}
-	l.aLast = n
 	return nil
 }
 
-// Rotate seals the active segment immediately (if non-empty) and enforces
-// retention. Useful on a clean shutdown or a scheduled roll. Nil-safe.
-func (l *Log) Rotate() error {
+// Append writes one record and runs retention occasionally.
+func (l *Log) Append(e Event) error {
 	if l == nil {
 		return nil
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.aBytes == 0 {
+	if l.db == nil {
 		return nil
 	}
-	return l.sealLocked()
-}
-
-// sealLocked compresses the active segment into a new sealed segment, resets
-// the active file, records the segment in the manifest and enforces retention.
-// The caller holds l.mu.
-func (l *Log) sealLocked() error {
-	if err := l.aw.Flush(); err != nil {
-		return err
-	}
-	seq := l.man.NextSeq
-	segFile := fmt.Sprintf("%s%010d%s", segPrefix, seq, segSuffix)
-	compBytes, err := gzipFile(l.activePath(), filepath.Join(l.dir, segFile))
-	if err != nil {
-		return err
-	}
-	l.man.Segments = append(l.man.Segments, segment{
-		Seq: seq, File: segFile, Count: l.aCount,
-		First: l.aFirst, Last: l.aLast, Bytes: compBytes,
-	})
-	l.man.NextSeq = seq + 1
-
-	// Reset the active file to empty.
-	if err := l.active.Truncate(0); err != nil {
-		return err
-	}
-	if _, err := l.active.Seek(0, 0); err != nil {
-		return err
-	}
-	l.aw.Reset(l.active)
-	l.aBytes, l.aCount, l.aFirst, l.aLast = 0, 0, 0, 0
-
-	l.enforceRetentionLocked()
-	return l.saveManifestLocked()
-}
-
-// enforceRetentionLocked prunes sealed segments down to the configured limits,
-// archiving each pruned segment first when Archive is on. Caller holds l.mu.
-func (l *Log) enforceRetentionLocked() {
-	segs := l.man.Segments // oldest first (sorted on seal/load)
-	prune := make([]bool, len(segs))
-
-	if l.cfg.MaxSegments > 0 && len(segs) > l.cfg.MaxSegments {
-		for i := 0; i < len(segs)-l.cfg.MaxSegments; i++ {
-			prune[i] = true
+	if !l.autoInit {
+		var m sql.NullInt64
+		l.db.QueryRow(`SELECT max(seq) FROM events`).Scan(&m)
+		l.autoSeq = uint64(m.Int64)
+		if l.archived > 0 {
+			// archived rows may hold higher seqs; keep the counter ahead
+			l.autoSeq += uint64(l.archived)
 		}
+		l.autoInit = true
 	}
-	if l.cfg.MaxTotalBytes > 0 {
-		var sum int64
-		for i := len(segs) - 1; i >= 0; i-- { // newest first
-			sum += segs[i].Bytes
-			if sum > l.cfg.MaxTotalBytes {
-				prune[i] = true
-			}
-		}
+	if e.Seq == 0 {
+		l.autoSeq++
+		e.Seq = l.autoSeq
+	} else if e.Seq > l.autoSeq {
+		l.autoSeq = e.Seq
 	}
-	if l.cfg.MaxAge > 0 {
-		cutoff := time.Now().Add(-l.cfg.MaxAge).UnixNano()
-		for i := range segs {
-			if segs[i].Last != 0 && segs[i].Last < cutoff {
-				prune[i] = true
-			}
-		}
+	_, err := l.ins.Exec(int64(e.Seq), e.Time.UnixNano(), e.Kind, e.Type, e.Severity,
+		int64(e.PID), int64(e.PPID), int64(e.UID), e.Comm, e.Summary, e.MITRE, b2i(e.Excluded), e.Raw)
+	l.sinceEvict++
+	if l.sinceEvict >= evictEvery || time.Since(l.lastEvict) > evictInterval {
+		l.evictLocked()
 	}
-
-	kept := segs[:0:0]
-	for i, s := range segs {
-		if !prune[i] {
-			kept = append(kept, s)
-			continue
-		}
-		path := filepath.Join(l.dir, s.File)
-		if l.cfg.Archive {
-			if err := l.archiveSegment(s); err != nil {
-				// Archiving failed: keep the segment rather than lose it.
-				kept = append(kept, s)
-				continue
-			}
-		}
-		os.Remove(path)
-	}
-	l.man.Segments = kept
-}
-
-// archiveSegment folds a sealed segment into archive/<YYYY-MM>.tar.gz, keyed by
-// the month of its newest record.
-func (l *Log) archiveSegment(s segment) error {
-	month := time.Unix(0, s.Last).UTC().Format("2006-01")
-	if s.Last == 0 {
-		month = time.Now().UTC().Format("2006-01")
-	}
-	archiveDir := filepath.Join(l.dir, "archive")
-	if err := os.MkdirAll(archiveDir, 0o700); err != nil {
-		return err
-	}
-	data, err := os.ReadFile(filepath.Join(l.dir, s.File))
-	if err != nil {
-		return err
-	}
-	return appendTarGz(filepath.Join(archiveDir, month+".tar.gz"), s.File, data)
-}
-
-func (l *Log) saveManifestLocked() error {
-	sort.Slice(l.man.Segments, func(i, j int) bool { return l.man.Segments[i].Seq < l.man.Segments[j].Seq })
-	b, err := json.Marshal(l.man)
-	if err != nil {
-		return err
-	}
-	return writeFileAtomic(l.manifestPath(), b, 0o600)
-}
-
-// Close flushes and closes the active segment.
-func (l *Log) Close() error {
-	if l == nil || l.active == nil {
-		return nil
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.aw != nil {
-		l.aw.Flush()
-	}
-	err := l.active.Close()
-	l.active = nil
 	return err
 }
 
-// Scan walks every record in the log — the active segment and every sealed
-// segment — calling fn for each until fn returns false. With newestFirst the
-// most recent record comes first. It is read-mostly: it briefly holds a read
-// lock to snapshot the sealed-segment list and buffer the (small) active
-// segment, then decompresses sealed segments without the lock, so it does not
-// stall appends for the length of a scan. Nil-safe.
+// Scan yields every record's raw bytes, newest-first or oldest-first, walking
+// the live database and then the archive mini-databases. fn returning false
+// stops the walk early (so reading only the newest N never touches archives).
 func (l *Log) Scan(newestFirst bool, fn func(rec []byte) bool) error {
 	if l == nil {
 		return nil
 	}
-	l.mu.RLock()
-	segs := make([]segment, len(l.man.Segments))
-	copy(segs, l.man.Segments)
-	activeLines := l.readActiveLinesLocked()
-	l.mu.RUnlock()
-
-	if newestFirst {
-		for i := len(activeLines) - 1; i >= 0; i-- {
-			if !fn(activeLines[i]) {
-				return nil
-			}
-		}
-		for i := len(segs) - 1; i >= 0; i-- {
-			cont, err := scanSegment(filepath.Join(l.dir, segs[i].File), true, fn)
-			if err != nil || !cont {
-				return err
-			}
-		}
+	l.mu.Lock()
+	db := l.db
+	archives := l.archiveFiles()
+	l.mu.Unlock()
+	if db == nil {
 		return nil
 	}
-	for i := 0; i < len(segs); i++ {
-		cont, err := scanSegment(filepath.Join(l.dir, segs[i].File), false, fn)
-		if err != nil || !cont {
+	order := "ASC"
+	if newestFirst {
+		order = "DESC"
+		// newest archive first
+		sort.Sort(sort.Reverse(sort.StringSlice(archives)))
+	}
+	cont, err := scanDB(db, order, fn)
+	if err != nil || !cont {
+		return err
+	}
+	for _, a := range archives {
+		adb, cleanup, err := openArchive(a)
+		if err != nil {
+			continue
+		}
+		cont, err = scanDB(adb, order, fn)
+		adb.Close()
+		cleanup()
+		if err != nil {
 			return err
 		}
-	}
-	for _, line := range activeLines {
-		if !fn(line) {
+		if !cont {
 			return nil
 		}
 	}
 	return nil
 }
 
-// readActiveLinesLocked returns copies of the active segment's record lines.
-// Caller holds at least l.mu.RLock.
-func (l *Log) readActiveLinesLocked() [][]byte {
-	if l.aw != nil {
-		l.aw.Flush()
-	}
-	f, err := os.Open(l.activePath())
+func scanDB(db *sql.DB, order string, fn func([]byte) bool) (bool, error) {
+	rows, err := db.Query(`SELECT raw FROM events ORDER BY seq ` + order)
 	if err != nil {
-		return nil
+		return true, nil // a cold/corrupt archive should not abort the whole scan
 	}
-	defer f.Close()
-	var out [][]byte
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-	for sc.Scan() {
-		line := bytes.TrimSpace(sc.Bytes())
-		if len(line) == 0 {
+	defer rows.Close()
+	for rows.Next() {
+		var raw []byte
+		if rows.Scan(&raw) != nil {
 			continue
 		}
-		out = append(out, append([]byte(nil), line...))
-	}
-	return out
-}
-
-// scanSegment reads one sealed segment, calling fn per record. A missing file
-// (pruned by a concurrent rotation) is skipped, not an error. When reverse is
-// set the segment's records are yielded newest first.
-func scanSegment(path string, reverse bool, fn func(rec []byte) bool) (bool, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return true, nil
-		}
-		return false, err
-	}
-	defer f.Close()
-	gz, err := gzip.NewReader(f)
-	if err != nil {
-		return true, nil // unreadable segment: skip rather than abort the whole scan
-	}
-	defer gz.Close()
-	sc := bufio.NewScanner(gz)
-	sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-	if !reverse {
-		for sc.Scan() {
-			line := bytes.TrimSpace(sc.Bytes())
-			if len(line) == 0 {
-				continue
-			}
-			if !fn(append([]byte(nil), line...)) {
-				return false, nil
-			}
-		}
-		return true, sc.Err()
-	}
-	var lines [][]byte
-	for sc.Scan() {
-		line := bytes.TrimSpace(sc.Bytes())
-		if len(line) == 0 {
-			continue
-		}
-		lines = append(lines, append([]byte(nil), line...))
-	}
-	for i := len(lines) - 1; i >= 0; i-- {
-		if !fn(lines[i]) {
+		if !fn(raw) {
 			return false, nil
 		}
 	}
-	return true, sc.Err()
+	return true, rows.Err()
 }
 
-// LogStats summarises a Log's on-disk contents.
-type LogStats struct {
-	Segments    int       `json:"segments"`     // sealed segments
-	Records     int64     `json:"records"`      // total across sealed + active
-	ActiveBytes int64     `json:"active_bytes"` // uncompressed bytes in the active segment
-	SealedBytes int64     `json:"sealed_bytes"` // compressed bytes across sealed segments
-	Oldest      time.Time `json:"oldest,omitempty"`
-	Newest      time.Time `json:"newest,omitempty"`
+// Rotate runs a retention/archive pass immediately.
+func (l *Log) Rotate() error {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.db == nil {
+		return nil
+	}
+	l.evictLocked()
+	return nil
 }
 
-// Stats returns a snapshot of the log's size and span. Nil-safe.
+// Stats summarises the live database and archives.
 func (l *Log) Stats() LogStats {
 	if l == nil {
 		return LogStats{}
 	}
-	l.mu.RLock()
-	defer l.mu.RUnlock()
-	st := LogStats{Segments: len(l.man.Segments), ActiveBytes: l.aBytes, Records: l.aCount}
-	var oldest, newest int64
-	for _, s := range l.man.Segments {
-		st.Records += s.Count
-		st.SealedBytes += s.Bytes
-		if s.First != 0 && (oldest == 0 || s.First < oldest) {
-			oldest = s.First
-		}
-		if s.Last > newest {
-			newest = s.Last
-		}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	st := LogStats{}
+	if l.db == nil {
+		return st
 	}
-	if l.aFirst != 0 && (oldest == 0 || l.aFirst < oldest) {
-		oldest = l.aFirst
+	var cnt int64
+	var minTs, maxTs sql.NullInt64
+	l.db.QueryRow(`SELECT count(*), min(ts), max(ts) FROM events`).Scan(&cnt, &minTs, &maxTs)
+	st.Records = cnt + l.archived
+	if maxTs.Valid {
+		st.Newest = time.Unix(0, maxTs.Int64)
 	}
-	if l.aLast > newest {
-		newest = l.aLast
+	if v, ok := l.metaIntVal("oldest_ts"); ok && v > 0 {
+		st.Oldest = time.Unix(0, v)
+	} else if minTs.Valid {
+		st.Oldest = time.Unix(0, minTs.Int64)
 	}
-	if oldest != 0 {
-		st.Oldest = time.Unix(0, oldest)
-	}
-	if newest != 0 {
-		st.Newest = time.Unix(0, newest)
+	st.ActiveBytes = fileSize(filepath.Join(l.dir, logFileName))
+	archives := l.archiveFiles()
+	st.Segments = len(archives)
+	for _, a := range archives {
+		st.SealedBytes += fileSize(a)
 	}
 	return st
 }
 
-// --- small file helpers ---
+// Close flushes WAL and closes the database.
+func (l *Log) Close() error {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.db == nil {
+		return nil
+	}
+	l.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	if l.ins != nil {
+		l.ins.Close()
+	}
+	err := l.db.Close()
+	l.db = nil
+	if l.ro != nil {
+		l.ro.Close()
+		l.ro = nil
+	}
+	return err
+}
 
-// gzipFile gzip-compresses src into dst (atomically via a temp file) and
-// returns the compressed size.
-func gzipFile(src, dst string) (int64, error) {
+// ---------------------------------------------------------------- retention
+
+func (l *Log) evictLocked() {
+	l.sinceEvict = 0
+	l.lastEvict = time.Now()
+	if l.cfg.MaxAge > 0 {
+		cutoff := time.Now().Add(-l.cfg.MaxAge).UnixNano()
+		l.archiveWhere("ts < ?", cutoff)
+	}
+	// Size-based: archive the oldest rows in chunks until under the cap.
+	for l.cfg.MaxTotalBytes > 0 && fileSize(filepath.Join(l.dir, logFileName)) > l.cfg.MaxTotalBytes {
+		if !l.archiveOldestChunk() {
+			break
+		}
+	}
+	l.pruneArchives()
+	l.db.Exec(`PRAGMA incremental_vacuum`)
+	l.setMeta("archived_records", fmt.Sprintf("%d", l.archived))
+}
+
+// archiveWhere moves rows matching the predicate into a mini-database then
+// deletes them. With Archive off it only deletes.
+func (l *Log) archiveWhere(pred string, args ...any) {
+	var n int64
+	var minSeq, maxSeq, minTs sql.NullInt64
+	l.db.QueryRow(`SELECT count(*), min(seq), max(seq), min(ts) FROM events WHERE `+pred, args...).
+		Scan(&n, &minSeq, &maxSeq, &minTs)
+	if n == 0 {
+		return
+	}
+	if l.cfg.Archive {
+		if err := l.writeArchive(pred, uint64(minSeq.Int64), uint64(maxSeq.Int64), args...); err != nil {
+			return // leave the rows in place if archiving failed
+		}
+	}
+	if _, err := l.db.Exec(`DELETE FROM events WHERE `+pred, args...); err != nil {
+		return
+	}
+	l.archived += n
+	if minTs.Valid {
+		if cur, ok := l.metaIntVal("oldest_ts"); !ok || cur == 0 || minTs.Int64 < cur {
+			l.setMeta("oldest_ts", fmt.Sprintf("%d", minTs.Int64))
+		}
+	}
+}
+
+// archiveOldestChunk archives roughly SegmentBytes worth of the oldest rows.
+func (l *Log) archiveOldestChunk() bool {
+	// Approximate a byte budget by average row size.
+	var cnt int64
+	l.db.QueryRow(`SELECT count(*) FROM events`).Scan(&cnt)
+	if cnt == 0 {
+		return false
+	}
+	size := fileSize(filepath.Join(l.dir, logFileName))
+	avg := size / max64(cnt, 1)
+	chunk := l.cfg.SegmentBytes / max64(avg, 1)
+	if chunk < 1 {
+		chunk = 1
+	}
+	var cutSeq sql.NullInt64
+	l.db.QueryRow(`SELECT max(seq) FROM (SELECT seq FROM events ORDER BY seq ASC LIMIT ?)`, chunk).Scan(&cutSeq)
+	if !cutSeq.Valid {
+		return false
+	}
+	before := l.archived
+	l.archiveWhere("seq <= ?", cutSeq.Int64)
+	return l.archived > before
+}
+
+// writeArchive copies the matching rows into archive/seg-<min>-<max>.db, then
+// gzip-compresses it into a standalone mini-database file.
+func (l *Log) writeArchive(pred string, minSeq, maxSeq uint64, args ...any) error {
+	adir := filepath.Join(l.dir, archiveDir)
+	if err := os.MkdirAll(adir, 0o700); err != nil {
+		return err
+	}
+	base := fmt.Sprintf("seg-%020d-%020d", minSeq, maxSeq)
+	tmp := filepath.Join(adir, base+".db")
+	_ = os.Remove(tmp)
+	if _, err := l.db.Exec(`ATTACH DATABASE ? AS ar`, tmp); err != nil {
+		return err
+	}
+	err := func() error {
+		// Establish the schema with no rows, then copy the matching rows.
+		if _, err := l.db.Exec(`CREATE TABLE ar.events AS SELECT * FROM main.events WHERE 0=1`); err != nil {
+			return err
+		}
+		if _, err := l.db.Exec(`INSERT INTO ar.events SELECT * FROM main.events WHERE `+pred, args...); err != nil {
+			return err
+		}
+		return nil
+	}()
+	l.db.Exec(`DETACH DATABASE ar`)
+	if err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := gzipFile(tmp, tmp+".gz"); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	os.Remove(tmp)
+	return nil
+}
+
+func (l *Log) pruneArchives() {
+	if l.cfg.MaxSegments <= 0 {
+		return
+	}
+	files := l.archiveFiles()
+	for len(files) > l.cfg.MaxSegments {
+		os.Remove(files[0]) // oldest (names sort by seq range)
+		files = files[1:]
+	}
+}
+
+func (l *Log) archiveFiles() []string {
+	files, _ := filepath.Glob(filepath.Join(l.dir, archiveDir, "seg-*"+archiveExt))
+	sort.Strings(files)
+	return files
+}
+
+// ---------------------------------------------------------------- QuerySQL
+
+// QueryResult is a console query's columns and rows (values: nil, int64,
+// float64, string, or []byte).
+type QueryResult struct {
+	Columns []string `json:"columns"`
+	Rows    [][]any  `json:"rows"`
+	RowsN   int      `json:"rows_n"`
+}
+
+// QuerySQL runs a single read-only SELECT against the live database over a
+// dedicated read-only connection, capped at maxRows and a short deadline. It is
+// the SQL console's entry point; writes are impossible on the read-only handle
+// and a non-SELECT statement is rejected outright.
+func (l *Log) QuerySQL(query string, maxRows int) (*QueryResult, error) {
+	if l == nil || l.db == nil {
+		return nil, fmt.Errorf("store: log not open")
+	}
+	q := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(query), ";"))
+	if q == "" {
+		return nil, fmt.Errorf("empty query")
+	}
+	low := strings.ToLower(q)
+	if !strings.HasPrefix(low, "select") && !strings.HasPrefix(low, "with") {
+		return nil, fmt.Errorf("only SELECT queries are allowed")
+	}
+	if strings.ContainsRune(q, ';') {
+		return nil, fmt.Errorf("only a single statement is allowed")
+	}
+	if maxRows <= 0 || maxRows > 100000 {
+		maxRows = 10000
+	}
+	l.roOnce.Do(func() {
+		l.ro, l.roErr = sql.Open("sqlite3", roDSN(filepath.Join(l.dir, logFileName)))
+	})
+	if l.roErr != nil {
+		return nil, l.roErr
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	rows, err := l.ro.QueryContext(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	cols, err := rows.Columns()
+	if err != nil {
+		return nil, err
+	}
+	res := &QueryResult{Columns: cols, Rows: [][]any{}}
+	for rows.Next() {
+		if len(res.Rows) >= maxRows {
+			break
+		}
+		cells := make([]any, len(cols))
+		ptrs := make([]any, len(cols))
+		for i := range cells {
+			ptrs[i] = &cells[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			return nil, err
+		}
+		for i, c := range cells {
+			if b, ok := c.([]byte); ok {
+				cells[i] = string(b)
+			}
+		}
+		res.Rows = append(res.Rows, cells)
+	}
+	res.RowsN = len(res.Rows)
+	return res, rows.Err()
+}
+
+// ReplaceTable atomically replaces a snapshot table (DROP + CREATE + INSERT) in
+// the live database, so inventory snapshots live beside events and the console
+// can query them. The table and column names must be plain identifiers.
+func (l *Log) ReplaceTable(name string, cols []Col, rows [][]any) error {
+	if l == nil || l.db == nil {
+		return nil
+	}
+	if !identOK(name) || len(cols) == 0 {
+		return fmt.Errorf("store: invalid table %q", name)
+	}
+	var defs, names []string
+	for _, c := range cols {
+		if !identOK(c.Name) {
+			return fmt.Errorf("store: invalid column %q", c.Name)
+		}
+		t := strings.ToUpper(c.Type)
+		switch t {
+		case "TEXT", "INTEGER", "REAL":
+		default:
+			t = "TEXT"
+		}
+		defs = append(defs, c.Name+" "+t)
+		names = append(names, c.Name)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	tx, err := l.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DROP TABLE IF EXISTS "` + name + `"`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`CREATE TABLE "` + name + `" (` + strings.Join(defs, ", ") + `)`); err != nil {
+		return err
+	}
+	if len(rows) > 0 {
+		ph := strings.TrimSuffix(strings.Repeat("?,", len(cols)), ",")
+		stmt, err := tx.Prepare(`INSERT INTO "` + name + `" (` + strings.Join(names, ",") + `) VALUES (` + ph + `)`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for _, r := range rows {
+			if len(r) != len(cols) {
+				continue
+			}
+			if _, err := stmt.Exec(r...); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
+}
+
+// ---------------------------------------------------------------- helpers
+
+func (l *Log) setMeta(k, v string) { l.db.Exec(`INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)`, k, v) }
+
+func (l *Log) metaIntVal(k string) (int64, bool) {
+	var s string
+	if l.db.QueryRow(`SELECT v FROM meta WHERE k=?`, k).Scan(&s) != nil {
+		return 0, false
+	}
+	var v int64
+	if _, err := fmt.Sscan(s, &v); err != nil {
+		return 0, false
+	}
+	return v, true
+}
+
+func openArchive(gzPath string) (*sql.DB, func(), error) {
+	f, err := os.Open(gzPath)
+	if err != nil {
+		return nil, func() {}, err
+	}
+	defer f.Close()
+	gr, err := gzip.NewReader(f)
+	if err != nil {
+		return nil, func() {}, err
+	}
+	defer gr.Close()
+	tmp, err := os.CreateTemp("", "perch-archive-*.db")
+	if err != nil {
+		return nil, func() {}, err
+	}
+	if _, err := io.Copy(tmp, gr); err != nil {
+		tmp.Close()
+		os.Remove(tmp.Name())
+		return nil, func() {}, err
+	}
+	tmp.Close()
+	db, err := sql.Open("sqlite3", archiveDSN(tmp.Name()))
+	if err != nil {
+		os.Remove(tmp.Name())
+		return nil, func() {}, err
+	}
+	return db, func() { db.Close(); os.Remove(tmp.Name()) }, nil
+}
+
+func gzipFile(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer in.Close()
-	tmp, err := os.CreateTemp(filepath.Dir(dst), ".seg-*.tmp")
+	out, err := os.Create(dst)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	cw := &countingWriter{w: tmp}
-	gz := gzip.NewWriter(cw)
-	if _, err := io.Copy(gz, in); err != nil {
-		gz.Close()
-		tmp.Close()
-		return 0, err
+	gw := gzip.NewWriter(out)
+	if _, err := io.Copy(gw, in); err != nil {
+		gw.Close()
+		out.Close()
+		return err
 	}
-	if err := gz.Close(); err != nil {
-		tmp.Close()
-		return 0, err
+	if err := gw.Close(); err != nil {
+		out.Close()
+		return err
 	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return 0, err
-	}
-	if err := tmp.Close(); err != nil {
-		return 0, err
-	}
-	if err := os.Rename(tmpName, dst); err != nil {
-		return 0, err
-	}
-	return cw.n, nil
+	return out.Close()
 }
 
-type countingWriter struct {
-	w io.Writer
-	n int64
-}
-
-func (c *countingWriter) Write(p []byte) (int, error) {
-	n, err := c.w.Write(p)
-	c.n += int64(n)
-	return n, err
-}
-
-// writeFileAtomic writes b to path via a temp file and rename.
-func writeFileAtomic(path string, b []byte, mode os.FileMode) error {
+// writeFileAtomic writes data to a temp file in the same directory and renames
+// it over path, so a reader never sees a partial file.
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
 	tmp, err := os.CreateTemp(dir, ".tmp-*")
 	if err != nil {
 		return err
 	}
 	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if _, err := tmp.Write(b); err != nil {
+	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(mode); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
+		os.Remove(tmpName)
 		return err
 	}
 	if err := tmp.Close(); err != nil {
+		os.Remove(tmpName)
 		return err
 	}
-	return os.Rename(tmpName, path)
+	if err := os.Chmod(tmpName, perm); err != nil {
+		os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		os.Remove(tmpName)
+		return err
+	}
+	return nil
 }
 
-// appendTarGz adds one file (name, data) to a .tar.gz, creating it or rewriting
-// it to preserve existing members. Rewriting streams member-by-member through a
-// temp file, so memory stays bounded by the largest single member.
-func appendTarGz(path, name string, data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".tar-*.tmp")
-	if err != nil {
-		return err
+func fileSize(path string) int64 {
+	if fi, err := os.Stat(path); err == nil {
+		return fi.Size()
 	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	gw := gzip.NewWriter(tmp)
-	tw := tar.NewWriter(gw)
+	return 0
+}
 
-	// Copy existing members, if any, skipping one with the same name (replace).
-	if old, err := os.Open(path); err == nil {
-		func() {
-			defer old.Close()
-			gr, err := gzip.NewReader(old)
-			if err != nil {
-				return
-			}
-			defer gr.Close()
-			tr := tar.NewReader(gr)
-			for {
-				hdr, err := tr.Next()
-				if err != nil {
-					return
-				}
-				if hdr.Name == name {
-					continue
-				}
-				var buf bytes.Buffer
-				if _, err := buf.ReadFrom(tr); err != nil {
-					return
-				}
-				tw.WriteHeader(hdr)
-				tw.Write(buf.Bytes())
-			}
-		}()
+func b2i(b bool) int {
+	if b {
+		return 1
 	}
+	return 0
+}
 
-	hdr := &tar.Header{Name: name, Mode: 0o600, Size: int64(len(data)), ModTime: time.Now()}
-	if err := tw.WriteHeader(hdr); err != nil {
-		tw.Close()
-		gw.Close()
-		tmp.Close()
-		return err
+func max64(a, b int64) int64 {
+	if a > b {
+		return a
 	}
-	if _, err := tw.Write(data); err != nil {
-		tw.Close()
-		gw.Close()
-		tmp.Close()
-		return err
+	return b
+}
+
+func identOK(s string) bool {
+	if s == "" {
+		return false
 	}
-	if err := tw.Close(); err != nil {
-		gw.Close()
-		tmp.Close()
-		return err
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || (i > 0 && c >= '0' && c <= '9') {
+			continue
+		}
+		return false
 	}
-	if err := gw.Close(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpName, path)
+	return true
 }

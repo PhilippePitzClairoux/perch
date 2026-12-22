@@ -1,86 +1,80 @@
 package store
 
 import (
-	"bufio"
-	"bytes"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"sort"
+
+	_ "github.com/mattn/go-sqlite3"
 )
 
-// IsLogDir reports whether dir looks like a Log's own directory (it holds an
-// active segment, a manifest, or at least one sealed segment).
+// IsLogDir reports whether dir holds a Log's live database.
 func IsLogDir(dir string) bool {
-	if _, err := os.Stat(filepath.Join(dir, activeName)); err == nil {
-		return true
-	}
-	if _, err := os.Stat(filepath.Join(dir, manifestName)); err == nil {
-		return true
-	}
-	segs, _ := filepath.Glob(filepath.Join(dir, segPrefix+"*"+segSuffix))
-	return len(segs) > 0
+	_, err := os.Stat(filepath.Join(dir, logFileName))
+	return err == nil
 }
 
 // ScanLogDir walks every record of a Log directory read-only, without opening
 // it for writing, so it is safe to run against a log a live monitor is
-// appending to. It reads sealed segments (oldest first) then the active
-// segment, or the reverse with newestFirst. It never creates or modifies a
-// file, which is what the `report` command needs.
+// appending to. It reads the live database and then the archive
+// mini-databases, oldest-first by default. It never creates or modifies a file,
+// which is what the offline `report`/`suggest` readers need.
 func ScanLogDir(dir string, newestFirst bool, fn func(rec []byte) bool) error {
-	// Sealed segments, ordered by sequence from their file names.
-	segFiles, _ := filepath.Glob(filepath.Join(dir, segPrefix+"*"+segSuffix))
-	sort.Strings(segFiles) // zero-padded sequence => lexical == numeric order
+	live := filepath.Join(dir, logFileName)
+	archives, _ := filepath.Glob(filepath.Join(dir, archiveDir, "seg-*"+archiveExt))
+	sort.Strings(archives)
 
-	active := readActiveFile(filepath.Join(dir, activeName))
-
+	order := "ASC"
+	scan := func(db *sql.DB) bool {
+		cont, _ := scanDB(db, order, fn)
+		return cont
+	}
 	if newestFirst {
-		for i := len(active) - 1; i >= 0; i-- {
-			if !fn(active[i]) {
+		order = "DESC"
+		sort.Sort(sort.Reverse(sort.StringSlice(archives)))
+		if db, err := sql.Open("sqlite3", roDSN(live)); err == nil {
+			cont := scan(db)
+			db.Close()
+			if !cont {
 				return nil
 			}
 		}
-		for i := len(segFiles) - 1; i >= 0; i-- {
-			if cont, err := scanSegment(segFiles[i], true, fn); err != nil || !cont {
-				return err
+		for _, a := range archives {
+			adb, cleanup, err := openArchive(a)
+			if err != nil {
+				continue
+			}
+			cont := scan(adb)
+			cleanup()
+			if !cont {
+				return nil
 			}
 		}
 		return nil
 	}
-	for _, sf := range segFiles {
-		if cont, err := scanSegment(sf, false, fn); err != nil || !cont {
-			return err
+	// oldest-first: archives then the live database
+	for _, a := range archives {
+		adb, cleanup, err := openArchive(a)
+		if err != nil {
+			continue
 		}
-	}
-	for _, line := range active {
-		if !fn(line) {
+		cont := scan(adb)
+		cleanup()
+		if !cont {
 			return nil
 		}
+	}
+	if db, err := sql.Open("sqlite3", roDSN(live)); err == nil {
+		scan(db)
+		db.Close()
 	}
 	return nil
 }
 
-func readActiveFile(path string) [][]byte {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	var out [][]byte
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-	for sc.Scan() {
-		line := bytes.TrimSpace(sc.Bytes())
-		if len(line) == 0 {
-			continue
-		}
-		out = append(out, append([]byte(nil), line...))
-	}
-	return out
-}
-
-// ResolveLogDir maps a user-supplied path to the directory that actually holds
-// a Log's segments: the path itself when it is a log directory, else its
-// "events" sub-directory (the timeline's log name) when that is one.
+// ResolveLogDir maps a user-supplied path to the directory that holds a Log's
+// database: the path itself when it is a log directory, else its "events"
+// sub-directory (the timeline's log name) when that is one.
 func ResolveLogDir(path string) (string, bool) {
 	if IsLogDir(path) {
 		return path, true

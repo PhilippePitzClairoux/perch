@@ -314,14 +314,17 @@ func (s *Store) append(r Record) {
 	}
 	r.index()
 	s.push(r)
-	rt := r.Time
 	line, err := json.Marshal(r)
 	s.mu.Unlock()
 	if err != nil {
 		return
 	}
 	if s.log != nil {
-		s.log.Append(rt, line)
+		s.log.Append(store.Event{
+			Seq: r.Seq, Time: r.Time, Kind: r.Kind, Type: r.Type, Severity: r.Severity,
+			PID: r.PID, PPID: r.PPID, UID: r.UID, Comm: r.Comm, Summary: r.Summary,
+			MITRE: strings.Join(r.MITRE, " "), Excluded: r.Excluded, Raw: line,
+		})
 		return
 	}
 	if s.f != nil {

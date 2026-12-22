@@ -12,4 +12,6 @@ require github.com/hillu/go-yara/v4 v4.3.4
 
 require github.com/google/go-tpm v0.9.8
 
+require github.com/mattn/go-sqlite3 v1.14.55 // indirect
+
 tool github.com/cilium/ebpf/cmd/bpf2go

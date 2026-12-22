@@ -9,19 +9,24 @@ GEN        := internal/probe/perch_x86_bpfel.go
 all: build
 
 # Default build: full feature set, including YARA (cgo + libyara-dev + pkg-config).
+# cgo is required regardless of YARA: the embedded store is SQLite-backed
+# (github.com/mattn/go-sqlite3), so CGO_ENABLED=0 would register no driver and
+# the store would fail at runtime.
 build: $(GEN)
 	CGO_ENABLED=1 go build -tags yara -o $(BIN) ./cmd/perch
 
 # Alias kept for compatibility; identical to the default build.
 build-yara: build
 
-# Dependency-free build without YARA (pure Go, no cgo), for hosts that lack
-# libyara. Every other feature is identical; only YARA scanning is stubbed out.
+# Build without YARA, for hosts that lack libyara. YARA scanning is stubbed out;
+# every other feature is identical. Still cgo-enabled because the SQLite store
+# needs it — only the standalone beacon can build fully static (no cgo).
 build-pure: $(GEN)
-	CGO_ENABLED=0 go build -o $(BIN) ./cmd/perch
+	CGO_ENABLED=1 go build -o $(BIN) ./cmd/perch
 
-# The standalone dead-man's-switch heartbeat. Pure Go, no eBPF, so it builds for
-# any OS/arch — in particular ARM boards where the full sensor does not run.
+# The standalone dead-man's-switch heartbeat. Pure Go, no cgo, no eBPF (it does
+# not link the SQLite store), so it builds fully static for any OS/arch — in
+# particular ARM boards where the full sensor does not run.
 beacon:
 	CGO_ENABLED=0 go build -o $(BEACON) ./cmd/perch-beacon
 
