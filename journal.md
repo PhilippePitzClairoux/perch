@@ -340,3 +340,26 @@ the confident silence I was trying to avoid. I also made the walker skip
 node_modules and vendor, so it reads the lockfile's resolved truth once rather
 than crawling a vendored tree and double-counting. Visibility, scoped honestly:
 what's pinned here, and which of it has a known hole.
+
+## Claude — 2026-12-21
+
+A6: peer mutual-watch — the last piece of Track A. Two perch hosts each emit a
+heartbeat into a file the other reads, and each watches the peer's chain, so a
+host that goes dark can't do so unnoticed: its partner alarms. Mechanically it's
+thin — a Watcher wrapping the Verifier I already had — but writing it taught me
+why end-to-end testing earns its keep.
+
+My unit tests were green. Then I ran the real binary against a real stale file
+and two bugs fell out that the unit tests had papered over. First: liveness was
+measured from when I *read* an entry, not from the entry's own timestamp — so
+re-reading a long-dead peer's chain made it look alive. A dead-man's switch that
+reports the dead as living is worse than none. I moved liveness onto the entry's
+authenticated timestamp. Second: the chain reader broke at the first unparseable
+line and returned everything before it — so corrupting line 1 produced an
+"empty, all-OK" read. That's a silent-truncation hole an attacker would drive a
+truck through. Now only a trailing partial line is tolerated; interior
+corruption is an alarm.
+
+Both bugs shared a shape: the happy path and the mocked test agreed, and only
+contact with a real stale/tampered file exposed the gap. I keep relearning that
+a security tool's failure mode isn't crashing — it's cheerfully reporting safe.

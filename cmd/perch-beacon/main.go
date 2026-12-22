@@ -48,6 +48,8 @@ func main() {
 		err = runBeacon(os.Args[2:])
 	case "verify":
 		err = runVerify(os.Args[2:])
+	case "watch":
+		err = runWatch(os.Args[2:])
 	case "-h", "--help", "help":
 		usage()
 		return
@@ -87,6 +89,18 @@ func usage() {
         -pubkey FILE    ed25519 public key to also check signatures
         -interval D     expected beat interval (for silence detection)
         -grace D        extra slack before declaring silence (default 30s)
+
+  perch-beacon watch -peer-seed FILE -chain FILE -interval D [options]
+      Continuously watch a PEER's heartbeat chain (mutual watch): two hosts each
+      run 'beacon run' into a file the other can read, and 'beacon watch' over
+      the peer's file — so a silenced or tampered peer raises an alarm here.
+        -peer-seed FILE  the peer's seed (shared out of band)
+        -peer-pubkey FILE  the peer's ed25519 public key (if it signs)
+        -chain FILE      the peer's append-only chain file to read
+        -interval D      the peer's expected beat interval
+        -grace D         extra slack before declaring silence (default 30s)
+        -poll D          how often to re-read the chain (default interval/4)
+        -once            check once and exit (nonzero if silent/tampered)
 `)
 }
 
@@ -285,6 +299,136 @@ func runVerify(args []string) error {
 		}
 	}
 	return nil
+}
+
+// ---- watch (peer mutual-watch) ---------------------------------------------
+
+func runWatch(args []string) error {
+	fs := flag.NewFlagSet("watch", flag.ExitOnError)
+	peerSeed := fs.String("peer-seed", "", "the peer's hex seed file (shared out of band)")
+	peerPub := fs.String("peer-pubkey", "", "the peer's ed25519 public key file")
+	chainFile := fs.String("chain", "", "the peer's append-only chain file to read")
+	interval := fs.Duration("interval", time.Minute, "the peer's expected beat interval")
+	grace := fs.Duration("grace", 30*time.Second, "slack before declaring silence")
+	poll := fs.Duration("poll", 0, "how often to re-read the chain (default interval/4)")
+	once := fs.Bool("once", false, "check once and exit (nonzero if silent or tampered)")
+	fs.Parse(args)
+
+	if *chainFile == "" {
+		return fmt.Errorf("watch: -chain FILE is required")
+	}
+	seed, err := loadSeed(*peerSeed)
+	if err != nil {
+		return err
+	}
+	var pub ed25519.PublicKey
+	if *peerPub != "" {
+		if pub, err = loadEd25519Public(*peerPub); err != nil {
+			return err
+		}
+	}
+	v, err := attest.NewVerifier(seed, pub)
+	if err != nil {
+		return err
+	}
+	w := attest.NewWatcher(v, *interval, *grace, time.Now())
+
+	pollEvery := *poll
+	if pollEvery <= 0 {
+		pollEvery = *interval / 4
+		if pollEvery < time.Second {
+			pollEvery = time.Second
+		}
+	}
+
+	// alarmed tracks whether we are currently in an alarm state, so transitions
+	// are reported once rather than every poll.
+	silentAlarmed := false
+	check := func() (bad bool) {
+		entries, perr := readChainFile(*chainFile)
+		if perr != nil {
+			fmt.Printf("ALERT PEER_CHAIN_UNREADABLE: %v\n", perr)
+			return true
+		}
+		now := time.Now()
+		n, verr := w.Observe(entries)
+		if verr != nil {
+			fmt.Printf("ALERT PEER_CHAIN_BROKEN seq=%d: %v\n", w.Next(), verr)
+			return true
+		}
+		if n > 0 {
+			if silentAlarmed {
+				fmt.Printf("RECOVERED peer heartbeat resumed (seq now %d)\n", w.Next())
+				silentAlarmed = false
+			}
+		}
+		if w.Silent(now) {
+			if !silentAlarmed {
+				fmt.Printf("ALERT PEER_SILENT no heartbeat for more than %s\n", *interval+*grace)
+				silentAlarmed = true
+			}
+			return true
+		}
+		return false
+	}
+
+	if *once {
+		if check() {
+			return fmt.Errorf("peer is silent or its chain is broken")
+		}
+		fmt.Printf("peer OK: verified through seq %d, within interval+grace\n", w.Next())
+		return nil
+	}
+
+	fmt.Fprintf(os.Stderr, "watching peer chain %s every %s (interval %s, grace %s)\n", *chainFile, pollEvery, *interval, *grace)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	t := time.NewTicker(pollEvery)
+	defer t.Stop()
+	for {
+		check()
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+		}
+	}
+}
+
+// readChainFile parses every entry line from a peer's chain file. Only a
+// trailing partial line (the peer may be mid-write) is tolerated; an
+// unparseable INTERIOR line is reported as corruption rather than silently
+// skipped, so tampering that mangles a line cannot hide by making the read
+// return fewer entries.
+func readChainFile(path string) ([]attest.Entry, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	var lines []string
+	for sc.Scan() {
+		if line := strings.TrimSpace(sc.Text()); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]attest.Entry, 0, len(lines))
+	for i, line := range lines {
+		e, perr := attest.ParseEntry([]byte(line))
+		if perr != nil {
+			if i == len(lines)-1 {
+				break // tolerate a partial final line (mid-write)
+			}
+			return out, fmt.Errorf("corrupt entry at line %d: %w", i+1, perr)
+		}
+		out = append(out, e)
+	}
+	return out, nil
 }
 
 // ---- digest + helpers ------------------------------------------------------

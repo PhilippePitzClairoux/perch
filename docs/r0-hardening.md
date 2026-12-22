@@ -53,14 +53,19 @@ SECURITY-TESTING.md updates; and the standing journal + commit-to-`master` step
 
 ## Track A — r0 tamper-evidence (signed dead-man's-switch)
 
-> **Status: implemented (A1–A5).** `internal/attest` holds the forward-secure
+> **Status: implemented (A1–A6).** `internal/attest` holds the forward-secure
 > hash chain (A1), the state-digest producer (A2), a pluggable sink with remote
-> syslog-over-TLS (A3) plus store and append-only-file sinks (A4), and the
-> verifier (A5, exposed by `perch-beacon verify`). It is wired into `perch` via
-> `-attest`, and a standalone **`perch-beacon`** binary runs the heartbeat on
-> hosts without the eBPF sensor — in particular **Raspberry Pi** (verified under
-> emulation on arm64, armv7 and armv6: forward security, tamper detection, a
-> sequence gap, and silence all behave). A6 (peer mutual-watch) remains to do.
+> syslog-over-TLS (A3) plus store and append-only-file sinks (A4), the verifier
+> (A5, exposed by `perch-beacon verify`), and a `Watcher` for peer mutual-watch
+> (A6, exposed by `perch-beacon watch`). It is wired into `perch` via `-attest`,
+> and a standalone **`perch-beacon`** binary runs the heartbeat on hosts without
+> the eBPF sensor — in particular **Raspberry Pi** (verified under emulation on
+> arm64, armv7 and armv6: forward security, tamper detection, a sequence gap,
+> silence, and mutual-watch alarms all behave). A6 lets two hosts each emit a
+> heartbeat into a file the other reads and watch the peer's chain, so a silenced
+> or tampered peer raises an alarm locally; liveness is measured by the entry's
+> own authenticated timestamp (not read time), and interior chain corruption is
+> reported rather than silently truncated.
 
 The single biggest honest gain against r0: accept that the kernel can eventually
 blind perch, and make doing so impossible to do *quietly*. The crux is the
@@ -96,9 +101,13 @@ rewrites history, so the chain is **forward-secure**.
   off-box consumer that alarms on gap, stall, or bad MAC.
   - Depends: A1, A3.
   - Accept: detects a single-entry deletion and an N-interval silence.
-- **A6 · Peer-perch mutual watch.** *(Later.)* Two perch instances watch each
-  other's heartbeat.
+- **A6 · Peer-perch mutual watch.** *(Done.)* Two perch instances watch each
+  other's heartbeat: `attest.Watcher` + `perch-beacon watch -peer-seed -chain
+  -interval [-grace -poll -once]`. Raises PEER_SILENT / PEER_CHAIN_BROKEN /
+  PEER_CHAIN_UNREADABLE.
   - Depends: A3.
+  - Accept: healthy peer OK; stale chain → silent; MAC/interior tamper →
+    alarm (all four verified end-to-end, incl. under arm64 emulation).
 
 ## Track B — kernel-provided integrity (IMA / TPM)
 
