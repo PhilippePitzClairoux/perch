@@ -20,6 +20,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"strings"
@@ -105,12 +106,15 @@ Run "perch <command> -h" for the flags of a command.
 `)
 }
 
-func setupLog(verbose bool) {
+func setupLog(verbose bool, w io.Writer) {
 	lvl := slog.LevelInfo
 	if verbose {
 		lvl = slog.LevelDebug
 	}
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl})))
+	if w == nil {
+		w = os.Stderr
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: lvl})))
 }
 
 func splitList(s string) []string {

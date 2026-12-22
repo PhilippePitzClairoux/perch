@@ -86,7 +86,7 @@ Blocking executables and `-protect` need the BPF LSM: the kernel must have `CONF
 | **integrity** (`integrityFlags`) | `-integrity` `-integrity-interval` `-ima` |
 | **attest** (`attestFlags`) | `-attest` `-attest-interval` `-attest-seed-file` `-attest-syslog` `-attest-syslog-insecure` |
 | **behavior** (`behaviorFlags`) | `-behavior` `-behavior-state` `-behavior-min-obs` `-behavior-min-age` `-behavior-stall-span` `-suggest-exclusions` `-suggest-threshold` |
-| **timeline** (`timelineFlags`) | `-timeline` `-timeline-addr` `-timeline-dir` `-timeline-file` `-timeline-compress` `-timeline-max` `-timeline-max-size` `-timeline-segment-size` `-timeline-keep-bytes` `-timeline-max-age` `-timeline-archive` |
+| **timeline** (`timelineFlags`) | `-timeline` `-gui` `-timeline-addr` `-timeline-dir` `-timeline-file` `-timeline-compress` `-timeline-max` `-timeline-max-size` `-timeline-segment-size` `-timeline-keep-bytes` `-timeline-max-age` `-timeline-archive` |
 | **vuln** (`vulnFlags`) | `-vuln-scan` `-vuln-scan-host` `-vuln-native` `-vuln-interval` `-trivy-path` `-vuln-allow-pull` `-vuln-compose-root` |
 | core (inline) | `-json` `-events` `-pid` `-min-severity` `-disable` `-dedup` `-stats` `-top` `-syscall-rate` `-watch` `-paths` `-list-rules` `-validate` `-list-fields` `-v` `-state-dir` `-control` `-exclusions` `-show-excluded` `-resolve-hosts` `-browser` |
 | rules / intel | `addRuleFlags` / `addIntelFlags` (`-rules` `-sigma` …, `-intel` `-intel-url` …) |
@@ -140,8 +140,9 @@ Detailed per-flag reference:
 | `-attest-syslog-insecure` | false | use plaintext TCP for `-attest-syslog` (trusted local relay only) |
 | `-control` | /run/perch.sock | root-only control socket for `perch stop` |
 | **timeline** | | |
-| `-timeline` | false | record every event, alert and response to a durable timeline and serve a local web GUI |
-| `-timeline-addr` | 127.0.0.1:7117 | web GUI bind address (`''` = persist only, no GUI); keep it on loopback |
+| `-timeline` | false | record every event, alert and response to the durable timeline database (headless; add `-gui` to also serve the console) |
+| `-gui` | false | serve the local web console (implies `-timeline`). In GUI mode the terminal (stdout) shows **application logs**, and the live detection feed is kept off the terminal — it is recorded and shown in the console instead |
+| `-timeline-addr` | 127.0.0.1:7117 | web console bind address (requires `-gui`; `''` = do not serve); keep it on loopback |
 | `-timeline-dir` | `<state-dir>/db/timeline` | embedded SQLite database directory (live DB + gzip-compressed archive mini-databases) |
 | `-timeline-file` | (unset) | legacy single-file NDJSON path instead of the database (`-` = memory only); overrides `-timeline-dir` |
 | `-timeline-max` | 50000 | events kept in memory for the GUI (all are still written to the database) |
@@ -328,10 +329,14 @@ So a dozen `…/Steam/steamapps/common/<game>/…` entries collapse into one `�
 
 ## Timeline and web GUI
 
-With `-timeline`, perch keeps a complete record of everything it observes — every raw event, every alert, and every response action — and serves a local web console to search and investigate it.
+With `-timeline`, perch keeps a complete record of everything it observes — every raw event, every alert, and every response action — in a durable, searchable database. Add `-gui` to also serve a local web console to search and investigate it. **In GUI mode the terminal (stdout) carries perch's own application logs** (startup, warnings, status), and the live detection feed is kept off the terminal — it is recorded and shown in the console. Without `-gui`, the detection feed streams to stdout and application logs go to stderr, so the two can be piped apart.
 
 ```sh
+# headless recording only (detections stream to stdout, logs to stderr):
 sudo ./bin/perch run -rules rules -respond kill,quarantine,block -timeline
+
+# record + serve the web console (stdout becomes the application log):
+sudo ./bin/perch run -rules rules -respond kill,quarantine,block -gui
 #  → timeline web GUI  url=http://127.0.0.1:7117
 ```
 

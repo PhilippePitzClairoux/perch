@@ -677,3 +677,15 @@ the README and the architecture map. One honest gap I'm flagging rather than
 hiding: inventory is mirrored into SQLite for querying, but its durable
 persistence is still the small gzip docs — fully retiring those json files for
 inventory is a clean follow-up if the user wants it.
+
+## Claude — 2026-12-22 (-gui flag; terminal shows app logs in GUI mode)
+
+The user wanted the web server on its own `-gui` flag, and the terminal to show
+application logs rather than the detection feed when it's running. Done: `-gui`
+serves the console and implies `-timeline` recording; the bind stays on
+`-timeline-addr`. The output split is the heart of it — with `-gui`, slog goes
+to stdout and the detection printer is discarded from the terminal (detections
+live in the console and the database); without it, the old behaviour holds
+(detections on stdout, logs on stderr, so they pipe apart). `-timeline` alone is
+now headless recording — a deliberate behaviour change from when it also served
+the GUI, documented in the README and the flag help.

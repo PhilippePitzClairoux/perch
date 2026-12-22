@@ -116,6 +116,7 @@ func addBehaviorFlags(fs *flag.FlagSet) *behaviorFlags {
 // timelineFlags controls the durable timeline database and its web GUI.
 type timelineFlags struct {
 	enabled     *bool
+	gui         *bool
 	addr        *string
 	dir         *string
 	file        *string
@@ -130,8 +131,9 @@ type timelineFlags struct {
 
 func addTimelineFlags(fs *flag.FlagSet) *timelineFlags {
 	return &timelineFlags{
-		enabled:     fs.Bool("timeline", false, "record every event, alert and response to a durable timeline and serve a local web GUI"),
-		addr:        fs.String("timeline-addr", "127.0.0.1:7117", "address for the timeline web GUI ('' = persist only, no GUI); bind to loopback only"),
+		enabled:     fs.Bool("timeline", false, "record every event, alert and response to the durable timeline database (headless; use -gui to also serve the web console)"),
+		gui:         fs.Bool("gui", false, "serve the local web console (implies -timeline recording); in GUI mode stdout carries application logs, and the live detection feed goes to the console instead of the terminal"),
+		addr:        fs.String("timeline-addr", "127.0.0.1:7117", "web console bind address (requires -gui; '' = do not serve); bind to loopback only"),
 		dir:         fs.String("timeline-dir", "", "embedded database directory for the timeline (default <state-dir>/db/timeline); segments are gzip-compressed and rotated"),
 		file:        fs.String("timeline-file", "", "legacy single-file NDJSON path instead of the database ('-' disables disk persistence); overrides -timeline-dir"),
 		compress:    fs.Bool("timeline-compress", false, "gzip the on-disk timeline (legacy file mode; also implied when -timeline-file ends in .gz)"),

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -78,7 +79,16 @@ func runMonitor(args []string) error {
 	tf := addTimelineFlags(fs)
 	vf := addVulnFlags(fs)
 	fs.Parse(args)
-	setupLog(*verbose)
+	// With the web console on (-gui), the terminal is for application logs: send
+	// slog to stdout and keep the live detection feed off the terminal (it is
+	// recorded and shown in the console instead). Without it, stdout is the
+	// detection feed and slog stays on stderr, so the two can be piped apart.
+	guiOn := *tf.gui
+	logW := io.Writer(os.Stderr)
+	if guiOn {
+		logW = os.Stdout
+	}
+	setupLog(*verbose, logW)
 
 	sev, err := detect.ParseSeverity(*minSev)
 	if err != nil {
@@ -189,7 +199,13 @@ func runMonitor(args []string) error {
 	if err != nil {
 		return err
 	}
-	printer := output.New(os.Stdout, *jsonOut)
+	// In GUI mode the detection feed is discarded from the terminal (it lives in
+	// the web console and the database); otherwise it streams to stdout.
+	printW := io.Writer(os.Stdout)
+	if guiOn {
+		printW = io.Discard
+	}
+	printer := output.New(printW, *jsonOut)
 
 	// ---- telemetry configuration
 	cfg := probe.Config{WatchSyscalls: defaultWatch(), SensitivePaths: defaultPaths()}
@@ -532,8 +548,9 @@ func runMonitor(args []string) error {
 		"sensitive_paths", len(cfg.SensitivePaths), "scan", scanner != nil, "yara_rules", yr.Count(),
 		"intel_indicators", intelMgr.Store().Len(), "enforcer", enf != nil, "respond", *rsp.actions, "protect", enf != nil && *rsp.protect)
 
-	// ---- timeline (durable record of every event/alert + local web GUI)
-	if *tf.enabled {
+	// ---- timeline (durable record of every event/alert + local web console)
+	// -gui implies recording, since the console reads from the database.
+	if *tf.enabled || guiOn {
 		// Default to the embedded segmented database under <state>/db/timeline.
 		// -timeline-file selects the legacy single-file mode (or '-' for memory
 		// only) and takes precedence when set.
@@ -569,7 +586,7 @@ func runMonitor(args []string) error {
 		if file == "" && cfg.Dir != "" {
 			file = cfg.Dir
 		}
-		if *tf.addr != "" {
+		if guiOn && *tf.addr != "" {
 			if host, _, e := net.SplitHostPort(*tf.addr); e == nil {
 				if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
 					slog.Warn("timeline web GUI is not bound to loopback; it exposes sensitive host telemetry with no authentication", "addr", *tf.addr)
