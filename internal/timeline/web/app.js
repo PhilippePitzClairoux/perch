@@ -180,9 +180,9 @@ async function loadTimeline() {
 }
 // ruleInfo returns the name and description of a rule, null if unavailable.
 const ruleInfos = new Map();
-function ruleInfo(id) {
+function ruleInfo(id, mitre) {
   if (!ruleInfos.has(id)) {
-    const p = api("/api/rule?id=" + encodeURIComponent(id)).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    const p = api("/api/rule?id=" + encodeURIComponent(id) + "&mitre=" + encodeURIComponent((mitre || []).join(","))).then((r) => (r.ok ? r.json() : null)).catch(() => null);
     ruleInfos.set(id, p);
     p.then((i) => { if (!i) ruleInfos.delete(id); }); // try again next time
   }
@@ -208,6 +208,42 @@ function nameRules(node, ids) {
   });
 }
 
+// Explanations of what is not an alert, by type, or by type and operation.
+const eventTexts = {
+  exec: "A program was started.",
+  exit: "A process ended. An exit code other than 0 usually means that something went wrong; a signal means that it was stopped or crashed.",
+  fork: "A process made a copy of itself. This is how every new process begins, usually just before another program is started.",
+  syscall: "A program asked the kernel for something that perch watches because attacks often need it. Most of these calls are harmless.",
+  "net connect": "A program opened a connection to another address.",
+  "net accept": "A program accepted a connection from another address.",
+  "net listen": "A program started to wait for incoming connections on a port.",
+  "net udp_send": "A program sent data to another address without a connection (UDP), as DNS lookups do. Repeats within a few seconds are not listed.",
+  "file": "A program accessed a file or folder that perch watches because it is sensitive, for example because it holds passwords or starts programs.",
+  "security process_access": "A program got full access to the memory of another process, as debuggers do.",
+  "security device_open": "A program opened a disk or the physical memory directly, past the permissions of the files on it.",
+  "security raw_socket": "A program opened a raw network socket, with which it can read traffic or build its own packets.",
+  "security socket_access": "A program connected to the service that controls containers, such as Docker.",
+  "security userns_create": "A process created a user namespace, a separate environment in which it has all the rights of root.",
+  enforce: "perch blocked this action. It did not take place.",
+};
+function describeEvent(r) {
+  const raw = parsedRaw(r) || {};
+  if (r.kind === "response") return "perch acted, for example by stopping a program or moving a file to quarantine, as set up under active response. If the action failed, the text below says so.";
+  const text = eventTexts[r.type + " " + (raw.op || raw.dir)] || eventTexts[r.type];
+  return text && r.type !== "enforce" ? text + " It is recorded for reference and is not an alert by itself." : text;
+}
+
+function renderMitre(box, techniques) {
+  box.textContent = "";
+  if (techniques.length) box.appendChild(el("span", "k", "MITRE: "));
+  for (const { id, name } of techniques) {
+    const text = id + (name ? " " + name : "");
+    if (!/^T\d{4}(\.\d{3})?$/.test(id)) { box.appendChild(el("span", null, text + " ")); continue; }
+    const a = el("a", null, text); a.href = "https://attack.mitre.org/techniques/" + id.replace(".", "/");
+    a.target = "_blank"; a.rel = "noreferrer noopener"; box.appendChild(a);
+  }
+}
+
 function selectRecord(r, tr) {
   selected = r.seq;
   for (const e of $("rows").querySelectorAll("tr.sel")) e.classList.remove("sel");
@@ -218,12 +254,15 @@ function selectRecord(r, tr) {
   if (r.kind === "alert") {
     const about = el("div", "about");
     body.appendChild(about);
-    ruleInfo(r.type).then((i) => {
+    ruleInfo(r.type, r.mitre).then((i) => {
       if (!i) { about.appendChild(el("p", null, "The description could not be loaded.")); return; }
       about.appendChild(el("p", null, i.description));
       if (i.why) about.appendChild(el("p", null, i.why));
       if (i.harmless) about.appendChild(el("p", null, "Known harmless causes: " + i.harmless.join("; ")));
     });
+  } else {
+    const text = describeEvent(r);
+    if (text) { const about = el("div", "about"); about.appendChild(el("p", null, text)); body.appendChild(about); }
   }
   const copyBtn = el("button", "mini", "Copy JSON");
   copyBtn.title = "copy this record's JSON to the clipboard";
@@ -257,15 +296,11 @@ function selectRecord(r, tr) {
   }
   body.appendChild(kv);
   body.appendChild(el("div", null, r.summary || ""));
-  if (r.mitre && r.mitre.length) {
-    const m = el("div", "mitre"); m.appendChild(el("span", "k", "MITRE: "));
-    for (const t of r.mitre) {
-      if (!/^T\d{4}(\.\d{3})?$/.test(t)) { m.appendChild(el("span", null, t + " ")); continue; }
-      const a = el("a", null, t); a.href = "https://attack.mitre.org/techniques/" + t.replace(".", "/");
-      a.target = "_blank"; a.rel = "noreferrer noopener"; m.appendChild(a);
-    }
-    body.appendChild(m);
-  }
+  const mitre = el("div", "mitre");
+  renderMitre(mitre, (r.mitre || []).map((id) => ({ id })));
+  body.appendChild(mitre);
+  // The rule may have been corrected since the alert was stored.
+  if (r.kind === "alert") ruleInfo(r.type, r.mitre).then((i) => { if (i && i.techniques) renderMitre(mitre, i.techniques); });
   let raw = r.raw;
   if (typeof raw === "string") { try { raw = JSON.parse(raw); } catch { raw = null; } }
   if (raw && Array.isArray(raw.ancestry_info) && raw.ancestry_info.length) {

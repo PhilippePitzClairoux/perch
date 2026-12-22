@@ -154,18 +154,33 @@ func (s *Server) handleSignatures(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, resp)
 }
 
+type technique struct {
+	ID   string `json:"id"`
+	Name string `json:"name,omitempty"`
+}
+
 // handleRule explains the rule with the given ID. Alerts do not carry the
 // description, so this also works for old ones.
 func (s *Server) handleRule(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
 	rule, loaded := s.opt.Signatures.Rule(id)
 	resp := struct {
-		ID          string   `json:"id"`
-		Name        string   `json:"name,omitempty"`
-		Description string   `json:"description"`
-		Why         string   `json:"why,omitempty"`      // for rules written elsewhere
-		Harmless    []string `json:"harmless,omitempty"` // known false positives
+		ID          string      `json:"id"`
+		Name        string      `json:"name,omitempty"`
+		Description string      `json:"description"`
+		Why         string      `json:"why,omitempty"`      // for rules written elsewhere
+		Harmless    []string    `json:"harmless,omitempty"` // known false positives
+		Techniques  []technique `json:"techniques"`
 	}{ID: id, Name: rule.Name, Description: strings.TrimSpace(rule.Description), Harmless: rule.Harmless}
+	ids := rule.MITRE
+	if !loaded { // built in, or gone: what the alert says
+		ids = strings.FieldsFunc(r.URL.Query().Get("mitre"), func(c rune) bool { return c == ',' })
+	}
+	resp.Techniques = []technique{}
+	for _, t := range ids {
+		known, _ := mitre.Lookup(t)
+		resp.Techniques = append(resp.Techniques, technique{t, known.Name})
+	}
 	if rule.Engine == sigstatus.Sigma || rule.Engine == sigstatus.Yara || resp.Description == "" {
 		resp.Why = mitre.Purpose(tactics(rule))
 	}

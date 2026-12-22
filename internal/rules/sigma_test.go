@@ -2,6 +2,7 @@ package rules
 
 import (
 	"encoding/base64"
+	"fmt"
 	"net/netip"
 	"testing"
 
@@ -143,6 +144,29 @@ func TestSigmaSkips(t *testing.T) {
 	} {
 		if _, err := CompileSigma([]byte(src), SigmaOptions{}); err == nil {
 			t.Errorf("%s: expected a skip", name)
+		}
+	}
+}
+
+func TestSigmaTagCorrections(t *testing.T) {
+	const src = `
+title: Use Of Hidden Paths Or Files
+id: 9e1bef8d-0fff-46f6-8465-9aa54e128c1e
+level: low
+tags: [%s]
+logsource: {product: linux, category: process_creation}
+detection:
+  a: {CommandLine|contains: x}
+  condition: a
+`
+	for tags, want := range map[string]string{
+		"attack.persistence, attack.stealth, attack.t1574.001": "[attack.stealth attack.t1564.001] [T1564.001]",
+		// Corrected by its author: left alone.
+		"attack.persistence, attack.t1564.001": "[attack.persistence attack.t1564.001] [T1564.001]",
+	} {
+		r := sigma(t, fmt.Sprintf(src, tags))
+		if got := fmt.Sprint(r.Tags, " ", r.meta.MITRE); got != want {
+			t.Errorf("%s: got %s, want %s", tags, got, want)
 		}
 	}
 }

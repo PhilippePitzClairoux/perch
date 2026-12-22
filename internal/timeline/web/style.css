@@ -114,7 +114,7 @@ pre.raw {
   background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 10px;
   overflow: auto; white-space: pre-wrap; word-break: break-word; max-height: 55vh;
 }
-.mitre a { color: var(--accent); margin-right: 8px; }
+.mitre a { color: var(--accent); margin-right: 12px; }
 .empty { padding: 40px; text-align: center; color: var(--muted); }
 
 /* alert detail: process ancestry */

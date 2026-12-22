@@ -103,19 +103,27 @@ func TestRuleAPI(t *testing.T) {
 		"USERNS_CREATE":  {"", "user namespace"},
 		"YARA_MATCH:foo": {"", "YARA rule"},
 	} {
-		r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/rule?id="+id, nil)
+		r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/rule?mitre=T1068&id="+id, nil)
 		r.Header.Set("X-Perch", "1")
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		var got struct {
 			Name, Description, Why string
 			Harmless               []string
+			Techniques             []technique
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 			t.Fatal(err)
 		}
 		if got.Name != want[0] || !strings.Contains(fmt.Sprint(got.Description, " ", got.Why, " ", got.Harmless), want[1]) {
 			t.Errorf("%s: %+v", id, got)
+		}
+		technique := technique{"T1068", "Exploitation for Privilege Escalation"} // from the alert
+		if got.Name != "" {
+			technique.ID, technique.Name = "T1611", "Escape to Host" // from the rule
+		}
+		if len(got.Techniques) != 1 || got.Techniques[0] != technique {
+			t.Errorf("%s: %+v", id, got.Techniques)
 		}
 	}
 }

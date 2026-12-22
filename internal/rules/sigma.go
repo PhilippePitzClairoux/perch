@@ -152,6 +152,44 @@ var sigmaLevels = map[string]detect.Severity{
 	"high": detect.SevHigh, "critical": detect.SevCritical,
 }
 
+// tagFixes corrects ATT&CK tags of published rules that are plainly wrong, by
+// rule ID: the wrong tag and its replacement, "" for none. A tag that is no
+// longer there, because the rule was corrected, changes nothing.
+var tagFixes = map[string]map[string]string{
+	// Use Of Hidden Paths Or Files: 1574 (DLL hijacking) for 1564 (hidden
+	// files), which its reference and its sibling rule d08722cd name, and the
+	// tactics that go with the wrong one.
+	"9e1bef8d-0fff-46f6-8465-9aa54e128c1e": {"attack.t1574.001": "attack.t1564.001",
+		"attack.privilege-escalation": "", "attack.persistence": "", "attack.execution": ""},
+	// Techniques that only exist on Windows, in rules for Linux.
+	"710bdbce-495d-491d-9a8f-7d0d88d2b41e": {"attack.t1543.003": ""},                 // mknod: Windows Service
+	"2b5e4d3f-7c9a-4fab-a8d1-3e6f5a7b8c9d": {"attack.t1547.004": ""},                 // TanStack: Winlogon Helper DLL
+	"5b91409c-cb18-4ab6-ac75-c5759f998409": {"attack.t1059.003": "attack.t1059.004"}, // SAP: Windows Command Shell
+	"69dea60b-2deb-4c9e-a685-ad542f4367f9": {"attack.t1059.003": "attack.t1059.004"},
+}
+
+func correctTags(id string, tags []string) []string {
+	fixes := tagFixes[id]
+	// The tactics are only wrong together with the technique.
+	technique := slices.ContainsFunc(tags, func(t string) bool {
+		_, ok := fixes[t]
+		return ok && attackTag.MatchString(t)
+	})
+	if !technique {
+		return tags
+	}
+	var out []string
+	for _, t := range tags {
+		if to, ok := fixes[t]; ok {
+			t = to
+		}
+		if t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
 var attackTag = regexp.MustCompile(`^attack\.(t\d{4}(\.\d{3})?)$`)
 
 func compileSigma(s sigmaSpec, opts SigmaOptions) (*Rule, error) {
@@ -214,6 +252,7 @@ func compileSigma(s sigmaSpec, opts SigmaOptions) (*Rule, error) {
 		return nil, scopeErrorf("log source without category or service (log keyword search)")
 	}
 
+	s.Tags = correctTags(s.ID, s.Tags)
 	id := s.ID
 	if id == "" {
 		id = slug(s.Title)

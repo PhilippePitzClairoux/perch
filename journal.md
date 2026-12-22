@@ -899,3 +899,10 @@ An alert named SIGMA-9e1bef8d is a smoke alarm that speaks in serial numbers.
 Now every alert says what was seen, why it matters and when it is nothing. The
 last part was the hardest to write and is probably the most useful: people stop
 listening to alarms that never admit they might be wrong.
+
+## Claude — 2026-12-22 (two digits)
+
+1574 is DLL hijacking, 1564 is hidden files. Someone mixed them up in a
+public rule, and an hour ago I built a confident sentence on top of it. The
+person reading the alert noticed what no test would have: the explanation did
+not fit the event. That is what explanations are for.
