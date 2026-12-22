@@ -114,6 +114,9 @@ type Alert struct {
 	AncestryInfo []ProcInfo     `json:"ancestry_info,omitempty"`
 	Details      map[string]any `json:"details,omitempty"`
 	Event        event.Event    `json:"event,omitempty"`
+	// Container is set when the alerting process ran inside a container, as
+	// inferred from its ancestry (a runtime supervisor above it in the tree).
+	Container *proc.Containment `json:"container,omitempty"`
 	// Excluded is set when an operator exclusion matched this alert. Such
 	// alerts are suppressed from output and never drive active response, but
 	// are still recorded (e.g. on the timeline) for audit.
@@ -335,6 +338,14 @@ func (e *Engine) fire(m Meta, f *Finding, h *event.Header, ev event.Event) {
 	// Capture the full launch chain (up to init) for the UI, not just the
 	// nearest few — an alert's whole process tree is what an analyst wants.
 	a.AncestryInfo = LineageDetail(e.procs, h.PID, maxLineage)
+	// Flag container-run commands from the captured ancestry (skip self, which
+	// is the alerting process itself, not a supervisor).
+	for i := 1; i < len(a.AncestryInfo); i++ {
+		if c, ok := proc.MatchContainer(a.AncestryInfo[i].Comm, a.AncestryInfo[i].Cmdline); ok {
+			a.Container = &c
+			break
+		}
+	}
 
 	if e.exclude != nil {
 		if ok, by := e.exclude(a.Rule.ID, a.Comm, a.Exe, a.Cmdline, a.PID, a.UID); ok {

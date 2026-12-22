@@ -737,3 +737,19 @@ dead-process state leaks and the exec rules can't misfire. Also stopped Fork fro
 inheriting an already-exited parent's image (the same hazard one level up). Tests
 cover reuse via exec, reuse via a generic event, and that a genuine exec of a
 still-living process keeps its correlation state.
+
+## Claude — 2026-12-22 (identify container-run commands by ancestry)
+
+The user wanted the timeline to flag commands that ran inside a container, from
+the ancestry. Implemented proc.MatchContainer / proc.ContainerOf: walk a
+process's ancestors and spot a runtime supervisor — a containerd/docker shim,
+conmon (podman/CRI-O), systemd-nspawn, lxc — and, when its argv gives it up,
+pull out the container id (the shim's -id, conmon's -c, …). Note the kernel comm
+is truncated to 15 bytes ("containerd-shim"), so I match on argv[0]'s basename
+when I have the cmdline and fall back to comm otherwise. Alerts get tagged in the
+detect engine from the ancestry it already captures; raw exec events get tagged
+in the timeline via the process table (only exec — that's the "a command ran"
+record, and the parent chain is present by then). Surfaced as a container field
+on timeline records (persisted in the raw line too) and a blue ⬢ badge in the
+GUI row + runtime/id/supervisor in the detail pane. This rides on the PID-reuse
+fix from earlier — accurate ancestry is exactly what keeps the attribution honest.

@@ -575,6 +575,7 @@ func runMonitor(args []string) error {
 			}
 			recordInfo = dir + " (database)"
 		}
+		cfg.Procs = procs // tag container-run commands on the timeline, by ancestry
 		tlStore, err = timeline.New(cfg)
 		if err != nil {
 			return fmt.Errorf("timeline: %w", err)

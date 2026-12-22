@@ -22,6 +22,7 @@ import (
 
 	"github.com/perch/perch/internal/detect"
 	"github.com/perch/perch/internal/event"
+	"github.com/perch/perch/internal/proc"
 	"github.com/perch/perch/internal/store"
 )
 
@@ -36,19 +37,22 @@ const (
 // so no information is lost; the other fields are extracted for fast search
 // and display.
 type Record struct {
-	Seq      uint64          `json:"seq"`
-	Time     time.Time       `json:"time"`
-	Kind     string          `json:"kind"`
-	Type     string          `json:"type"`
-	Severity string          `json:"severity,omitempty"`
-	PID      uint32          `json:"pid,omitempty"`
-	PPID     uint32          `json:"ppid,omitempty"`
-	UID      uint32          `json:"uid"`
-	Comm     string          `json:"comm,omitempty"`
-	Summary  string          `json:"summary"`
-	MITRE    []string        `json:"mitre,omitempty"`
-	Excluded bool            `json:"excluded,omitempty"` // alert suppressed by an operator exclusion
-	Raw      json.RawMessage `json:"raw,omitempty"`
+	Seq      uint64    `json:"seq"`
+	Time     time.Time `json:"time"`
+	Kind     string    `json:"kind"`
+	Type     string    `json:"type"`
+	Severity string    `json:"severity,omitempty"`
+	PID      uint32    `json:"pid,omitempty"`
+	PPID     uint32    `json:"ppid,omitempty"`
+	UID      uint32    `json:"uid"`
+	Comm     string    `json:"comm,omitempty"`
+	Summary  string    `json:"summary"`
+	MITRE    []string  `json:"mitre,omitempty"`
+	Excluded bool      `json:"excluded,omitempty"` // alert suppressed by an operator exclusion
+	// Container marks a record whose process ran inside a container, inferred
+	// from its ancestry; nil for host processes.
+	Container *proc.Containment `json:"container,omitempty"`
+	Raw       json.RawMessage   `json:"raw,omitempty"`
 
 	search string // lowercased haystack, not serialised
 }
@@ -75,6 +79,11 @@ type Config struct {
 	// Archive folds pruned segments into monthly .tar.gz archives instead of
 	// deleting them (store mode).
 	Archive bool
+
+	// Procs is the live process table, used to tag container-run commands on
+	// raw events by walking their ancestry. Optional; nil disables event tagging
+	// (alerts are tagged in the detect engine regardless).
+	Procs *proc.Table
 
 	// File is the legacy single-NDJSON path (used only when Dir is empty).
 	// Empty disables disk persistence.
@@ -105,6 +114,7 @@ type Store struct {
 	gz       *gzip.Writer // non-nil when compressing
 	cw       *countWriter // counts compressed bytes written to f
 	compress bool
+	procs    *proc.Table // optional, for tagging container-run commands on events
 	path     string
 	written  int64
 	maxFile  int64
@@ -138,6 +148,7 @@ func New(cfg Config) (*Store, error) {
 		counts: map[string]uint64{}, kinds: map[string]uint64{},
 		path: cfg.File, maxFile: cfg.MaxFileBytes,
 		compress: cfg.Compress || strings.HasSuffix(cfg.File, ".gz"),
+		procs:    cfg.Procs,
 	}
 	if cfg.Dir != "" {
 		// Preferred mode: the embedded segmented, rotating, gzip-compressed
@@ -440,11 +451,20 @@ func (s *Store) AppendEvent(ev event.Event) {
 	}
 	h := ev.Hdr()
 	raw, _ := json.Marshal(ev)
-	s.append(Record{
+	r := Record{
 		Time: h.Time, Kind: KindEvent, Type: h.Type.String(),
 		PID: h.PID, PPID: h.PPID, UID: h.UID, Comm: h.Comm,
 		Summary: ev.String(), Raw: raw,
-	})
+	}
+	// Tag commands (exec) that ran inside a container, by ancestry. Only exec is
+	// worth the walk: it is the "a command ran" record, and the parent chain is
+	// already in the table by the time we see it.
+	if _, isExec := ev.(*event.Exec); isExec && s.procs != nil {
+		if c, ok := proc.ContainerOf(s.procs, h.PID); ok {
+			r.Container = &c
+		}
+	}
+	s.append(r)
 }
 
 // AppendAlert records a detection.
@@ -455,7 +475,8 @@ func (s *Store) AppendAlert(a detect.Alert) {
 	s.append(Record{
 		Time: a.Time, Kind: KindAlert, Type: a.Rule.ID, Severity: strings.ToLower(a.Severity.String()),
 		PID: a.PID, PPID: a.PPID, UID: a.UID, Comm: a.Comm,
-		Summary: a.Message, MITRE: a.Rule.MITRE, Excluded: a.Excluded, Raw: a.JSON(),
+		Summary: a.Message, MITRE: a.Rule.MITRE, Excluded: a.Excluded,
+		Container: a.Container, Raw: a.JSON(),
 	})
 }
 

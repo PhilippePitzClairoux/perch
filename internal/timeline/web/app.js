@@ -13,6 +13,14 @@ function el(tag, cls, text) {
   return e;
 }
 function cell(text, cls) { return el("td", cls, text); }
+// containerBadge renders a compact marker for a command that ran in a container.
+function containerBadge(c) {
+  const id = c.id ? c.id.slice(0, 12) : "";
+  const b = el("span", "badge container", "⬢ " + c.runtime + (id ? " " + id : ""));
+  b.title = "ran inside a container — runtime " + c.runtime +
+    (c.id ? "\nid " + c.id : "") + (c.supervisor ? "\nvia " + c.supervisor : "");
+  return b;
+}
 
 function fmtTime(iso) {
   const d = new Date(iso);
@@ -80,7 +88,10 @@ async function loadTimeline() {
     tr.appendChild(cell(r.type || ""));
     tr.appendChild(cell(r.pid ? String(r.pid) : "", "nowrap"));
     tr.appendChild(cell(r.comm || ""));
-    tr.appendChild(cell(r.summary || "", "summary"));
+    const sumTd = el("td", "summary");
+    if (r.container) { sumTd.appendChild(containerBadge(r.container)); sumTd.appendChild(document.createTextNode(" ")); }
+    sumTd.appendChild(document.createTextNode(r.summary || ""));
+    tr.appendChild(sumTd);
     if (r.excluded) tr.classList.add("excluded-row");
     tr.addEventListener("click", () => selectRecord(r, tr));
     if (r.kind === "alert") {
@@ -123,6 +134,10 @@ function selectRecord(r, tr) {
   add("seq", r.seq); add("time", fmtTime(r.time)); add("severity", r.severity);
   if (r.excluded) add("excluded", "yes — " + (r.raw && r.raw.excluded_by ? r.raw.excluded_by : "operator exclusion"));
   add("pid", r.pid); add("ppid", r.ppid); add("uid", r.uid); add("comm", r.comm);
+  if (r.container) {
+    add("container", r.container.runtime + (r.container.id ? " · " + r.container.id : ""));
+    add("container via", r.container.supervisor);
+  }
   body.appendChild(kv);
   body.appendChild(el("div", null, r.summary || ""));
   if (r.mitre && r.mitre.length) {
