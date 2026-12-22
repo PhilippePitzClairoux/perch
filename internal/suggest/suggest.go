@@ -21,6 +21,7 @@ import (
 
 	"github.com/perch/perch/internal/store"
 
+	"github.com/perch/perch/internal/detect"
 	"github.com/perch/perch/internal/event"
 	"github.com/perch/perch/internal/exclude"
 )
@@ -118,7 +119,9 @@ type alertLine struct {
 	Excluded  bool               `json:"excluded"`
 	Container *event.Containment `json:"container"`
 	Raw       struct {
-		Exe string `json:"exe"`
+		PID      uint32            `json:"pid"`
+		Exe      string            `json:"exe"`
+		Ancestry []detect.ProcInfo `json:"ancestry_info"`
 	} `json:"raw"`
 }
 
@@ -149,7 +152,10 @@ func FromTimeline(path string, min int, cur *exclude.Set, dis *Dismissed) ([]Can
 			return
 		}
 		// Skip if an existing exclusion would already cover this alert.
-		if ok, _ := cur.Match(exclude.Subject{Rule: a.Type, Comm: a.Comm, Exe: exe, Container: a.Container}); ok {
+		alert := detect.Alert{PID: a.Raw.PID, AncestryInfo: a.Raw.Ancestry}
+		parent, _ := alert.Parent()
+		if ok, _ := cur.Match(exclude.Subject{Rule: a.Type, Comm: a.Comm, Exe: exe, Container: a.Container,
+			ParentComm: parent.Comm, ParentExe: parent.Exe}); ok {
 			return
 		}
 		for _, s := range settled {

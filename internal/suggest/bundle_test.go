@@ -157,3 +157,13 @@ func TestSafeAnchor(t *testing.T) {
 		}
 	}
 }
+
+func TestBundleKeepsParents(t *testing.T) {
+	var items []exclude.Exclusion
+	for _, p := range []string{"/opt/app/a", "/opt/app/b", "/opt/app/c"} {
+		items = append(items, exclude.Exclusion{Exe: []string{p}, Parent: []string{"make"}})
+	}
+	if b := BundleExclusions(items, 3); len(b) != 0 {
+		t.Errorf("would drop the parent: %+v", b)
+	}
+}

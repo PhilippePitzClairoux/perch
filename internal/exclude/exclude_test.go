@@ -150,3 +150,33 @@ func TestContainerScope(t *testing.T) {
 		}
 	}
 }
+
+func TestParent(t *testing.T) {
+	box := &event.Containment{ID: "c1", Name: "web", Verified: true}
+	for _, c := range []struct {
+		name string
+		e    Exclusion
+		a    Subject
+		want bool
+	}{
+		{"name", Exclusion{Parent: []string{"make"}}, Subject{ParentComm: "make"}, true},
+		{"glob", Exclusion{Parent: []string{"ninja", "ma*"}}, Subject{ParentComm: "make"}, true},
+		{"other", Exclusion{Parent: []string{"make"}}, Subject{ParentComm: "nginx", ParentExe: "/usr/sbin/nginx"}, false},
+		{"unknown", Exclusion{Parent: []string{"*"}}, Subject{Comm: "curl"}, false},
+		{"long name", Exclusion{Parent: []string{"gnome-terminal-server"}},
+			Subject{ParentComm: "gnome-terminal-", ParentExe: "/usr/libexec/gnome-terminal-server"}, true},
+		{"path", Exclusion{Parent: []string{"/opt/ci/*"}}, Subject{ParentComm: "run", ParentExe: "/opt/ci/run"}, true},
+		{"path is not a name", Exclusion{Parent: []string{"/opt/ci/*"}}, Subject{ParentComm: "/opt/ci/x", ParentExe: "/tmp/x"}, false},
+		{"and", Exclusion{Comm: []string{"curl"}, Parent: []string{"make"}}, Subject{Comm: "wget", ParentComm: "make"}, false},
+		{"path in a container", Exclusion{Parent: []string{"/opt/ci/*"}}, Subject{ParentExe: "/opt/ci/run", Container: box}, false},
+		{"path in the named container", Exclusion{Parent: []string{"/opt/ci/*"}, Container: []string{"web"}},
+			Subject{ParentExe: "/opt/ci/run", Container: box}, true},
+	} {
+		if err := c.e.Validate(); err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		if got := c.e.matches(c.a); got != c.want {
+			t.Errorf("%s: got %v", c.name, got)
+		}
+	}
+}

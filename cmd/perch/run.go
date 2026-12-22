@@ -319,8 +319,10 @@ func runMonitor(args []string) error {
 	}
 	loadExclusions()
 	engine.SetExclude(func(a *detect.Alert) (bool, string) {
+		parent, _ := a.Parent()
 		return exclSet.Load().Match(exclude.Subject{Rule: a.Rule.ID, Comm: a.Comm, Exe: a.Exe,
-			Cmdline: a.Cmdline, UID: a.UID, Container: a.Container})
+			Cmdline: a.Cmdline, UID: a.UID, Container: a.Container,
+			ParentComm: parent.Comm, ParentExe: parent.Exe})
 	})
 	resp.SetExcluded(func(exe, comm string, c *event.Containment) bool {
 		ok, _ := exclSet.Load().Match(exclude.Subject{Comm: comm, Exe: exe, Container: c})

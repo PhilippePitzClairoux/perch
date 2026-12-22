@@ -422,6 +422,15 @@ function parsedRaw(r) {
   return raw && typeof raw === "object" ? raw : null;
 }
 
+// offerParent offers the name and path of a process as values for the parent
+// field. They are not filled in, as that would make most exclusions too narrow:
+// the same program is often started from several places.
+function offerParent(p) {
+  const values = p ? [p.exe ? p.exe.split("/").pop() : p.comm, p.exe].filter(Boolean) : [];
+  $("xParentList").replaceChildren(...values.map((v) => { const o = el("option"); o.value = v; return o; }));
+  $("xParent").placeholder = values.length ? "any; here: " + values[0] : "make, /opt/ci/*";
+}
+
 // prefillExclusionFromRecord switches to the Exclusions tab and fills the add
 // form from an alert: the rule id and the process identity (comm / exe /
 // cmdline / uid). The ephemeral pid is left blank because a durable exclusion
@@ -442,12 +451,14 @@ function prefillExclusionFromRecord(r) {
   $("xExe").value = exe;
   $("xCmd").value = cmdline;
   $("xUid").value = uid === "" ? "" : String(uid);
+  const anc = (raw && raw.ancestry_info) || [];
+  offerParent(anc.length > 1 && anc[0].pid === r.pid ? anc[1] : null);
   const ct = r.container;
   $("xContainer").value = ct && ct.verified ? (ct.image || ct.name || ct.id || "") : "";
   $("xReason").value = "from alert: " + (rule || r.summary || "");
   $("exclForm").scrollIntoView({ block: "start" });
   $("xRules").focus();
-  xMsg("prefilled an exclusion from the alert — review/trim the matchers (they AND together), then Add", true);
+  xMsg("prefilled an exclusion from the alert — review/trim the matchers (they AND together), then Add. To limit it to one parent process, fill in that field too.", true);
 }
 
 async function loadStats() {
@@ -1235,6 +1246,7 @@ async function loadExclusions() {
     tr.appendChild(cell((e.exe || []).join(", ")));
     tr.appendChild(cell((e.cmdline || []).join(", ")));
     tr.appendChild(cell((e.uid || []).join(", "), "nowrap"));
+    tr.appendChild(cell((e.parent || []).join(", ")));
     tr.appendChild(cell((e.container || []).join(", ")));
     tr.appendChild(cell(e.reason || "", "summary"));
     tr.addEventListener("click", () => editExclusion(e, i));
@@ -1262,6 +1274,7 @@ function readExclForm() {
     exe: splitList($("xExe").value),
     cmdline: splitList($("xCmd").value),
     uid: splitNums($("xUid").value),
+    parent: splitList($("xParent").value),
     container: splitList($("xContainer").value),
   };
 }
@@ -1305,7 +1318,8 @@ function setExclEditMode(i) {
   setFormSuggestion(null);
 }
 function clearExclForm() {
-  for (const id of ["xId", "xReason", "xRules", "xComm", "xExe", "xCmd", "xUid", "xContainer"]) $(id).value = "";
+  for (const id of ["xId", "xReason", "xRules", "xComm", "xExe", "xCmd", "xUid", "xParent", "xContainer"]) $(id).value = "";
+  offerParent(null);
   setExclEditMode(null);
 }
 
@@ -1319,6 +1333,8 @@ function editExclusion(e, i) {
   $("xExe").value = (e.exe || []).join(", ");
   $("xCmd").value = (e.cmdline || []).join(", ");
   $("xUid").value = (e.uid || []).join(", ");
+  $("xParent").value = (e.parent || []).join(", ");
+  offerParent(null);
   $("xContainer").value = (e.container || []).join(", ");
   setExclEditMode(i);
   $("exclForm").scrollIntoView({ block: "start" });
@@ -1762,8 +1778,8 @@ $("dvulnscan").addEventListener("click", async () => {
 $("exclForm").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const e = readExclForm();
-  if (!e.rules.length && !e.comm.length && !e.exe.length && !e.cmdline.length && !e.uid.length && !e.container.length) {
-    xMsg("set at least one matcher (rule, comm, exe, cmdline, uid or container)", false); return;
+  if (!e.rules.length && !e.comm.length && !e.exe.length && !e.cmdline.length && !e.uid.length && !e.parent.length && !e.container.length) {
+    xMsg("set at least one matcher (rule, comm, exe, cmdline, uid, parent or container)", false); return;
   }
   const updating = editIndex !== null;
   if (updating) e.replace_index = editIndex;

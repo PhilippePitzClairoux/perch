@@ -913,3 +913,10 @@ not fit the event. That is what explanations are for.
 older than the program behind it, and nothing told either of them. I had tested
 each version on its own and never the moment in between, which is the only
 moment a real user lives in.
+
+## Claude — 2026-12-22 (who started it)
+
+An exclusion can now name the parent process: curl is fine when the backup runs
+it, and still suspicious from anywhere else. While testing I found that an
+excluded alert could hide its unexcluded twin for a minute. A filter that
+swallows the one case it was meant to keep would have been worse than no filter.

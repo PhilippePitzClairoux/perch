@@ -307,7 +307,7 @@ Containers share the host's kernel, so perch sees their commands, files and conn
 
 Not every detection is malicious on your hosts — a CI runner that execs from a temp dir, a health probe that reads a sensitive file. Exclusions let you silence those without disabling a whole rule (`-disable`) or widening the code-level allowlists.
 
-An exclusion matches an alert when **every** criterion it sets matches (and within a criterion, any value matches). An exclusion with no criteria is rejected, so a blank entry can never silence everything. Matchable fields: `rules` (rule IDs, glob, case-insensitive), `comm`, `exe` (path, glob like `/opt/app/*`), `cmdline` (substring), `uid`.
+An exclusion matches an alert when **every** criterion it sets matches (and within a criterion, any value matches). An exclusion with no criteria is rejected, so a blank entry can never silence everything. Matchable fields: `rules` (rule IDs, glob, case-insensitive), `comm`, `exe` (path, glob like `/opt/app/*`), `cmdline` (substring), `uid`, `parent`, `container`.
 
 Manage them with the `exclude` subcommand (writes the YAML file) or edit the file by hand — a running monitor reloads it within ~10s:
 
@@ -322,9 +322,15 @@ sudo ./bin/perch exclude remove ci
 sudo ./bin/perch exclude remove 0            # by list index
 ```
 
-Each exclusion ANDs its set matchers: `rules` **and** `comm` **and** `exe` **and** `cmdline` **and** `uid` **and** `container` must all match for an alert to be suppressed (values within one field OR; an unset field is a wildcard). So an exclusion can be scoped to specific rule(s) *and* a specific path/comm/command line at once.
+Each exclusion ANDs its set matchers: `rules` **and** `comm` **and** `exe` **and** `cmdline` **and** `uid` **and** `parent` **and** `container` must all match for an alert to be suppressed (values within one field OR; an unset field is a wildcard). So an exclusion can be scoped to specific rule(s) *and* a specific path/comm/command line at once.
 
-`container` (`-container` on the command line) takes container IDs, names or images, with globs; `*` means any container. **An exclusion on `exe` without it covers only the host**, because the same path is a different file in every container.
+`parent` (`-parent` on the command line) is the process that started the one in the alert: its name (`make`), or its path if the value contains a slash (`/opt/ci/*`), with globs. Only the direct parent counts, not its parents, and if perch does not know the parent the alert is not excluded. A name can be chosen freely by any program, so prefer a path where it matters. For example, to accept `curl` only when `backup.sh` runs it:
+
+```sh
+sudo ./bin/perch exclude add -reason "nightly backup" -comm curl -parent backup.sh
+```
+
+`container` (`-container` on the command line) takes container IDs, names or images, with globs; `*` means any container. **An exclusion on `exe` or a parent path without it covers only the host**, because the same path is a different file in every container.
 
 The file (`-exclusions`, default `<state-dir>/exclusions.yml`) is plain YAML:
 
@@ -339,7 +345,7 @@ exclusions:
     cmdline: ["--probe"]
 ```
 
-- A matched alert **does not drive active response** (kill / quarantine / block, including `-kill-on` and scanner verdicts for a matching image) and is demoted to a one-line INFO marker rather than a full alert. Explicit `block`-list entries and `-respond-exclude` behave as before.
+- A matched alert **does not drive active response** (kill / quarantine / block, including `-kill-on` and scanner verdicts for a matching image) and is demoted to a one-line INFO marker rather than a full alert. An exclusion that names a rule, command line, uid or parent only stops the response to its alerts: a scanner verdict is about the file, whoever started it. Explicit `block`-list entries and `-respond-exclude` behave as before.
 - Excluded alerts are **still recorded on the timeline** (marked `excluded` with the reason) so suppression is auditable and reversible. They are also printed to the console as a one-line **INFO** false-positive marker (naming the rule and the exclusion that matched); run with `-show-excluded` to print the full alert detail instead.
 
 ### Automatic exclusion suggestions

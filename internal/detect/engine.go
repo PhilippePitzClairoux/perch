@@ -391,6 +391,21 @@ func (e *Engine) fire(m Meta, f *Finding, h *event.Header, ev event.Event) {
 	if e.exclude != nil {
 		if ok, by := e.exclude(&a); ok {
 			a.Excluded, a.ExcludedBy = true, by
+			// Repeats of an excluded alert are only suppressed among
+			// themselves: the next one with this key may not be excluded, for
+			// example because it has another parent.
+			xk := "excluded|" + dk
+			e.mu.Lock()
+			t, repeat := e.seen[xk]
+			repeat = repeat && now.Sub(t) < e.dedup
+			delete(e.seen, dk)
+			if !repeat {
+				e.seen[xk] = now
+			}
+			e.mu.Unlock()
+			if repeat {
+				return
+			}
 		}
 	}
 
@@ -455,6 +470,14 @@ type ProcInfo struct {
 	Comm    string `json:"comm,omitempty"`
 	Exe     string `json:"exe,omitempty"`
 	Cmdline string `json:"cmdline,omitempty"`
+}
+
+// Parent returns the process that started the one in the alert, if known.
+func (a *Alert) Parent() (ProcInfo, bool) {
+	if len(a.AncestryInfo) < 2 || a.AncestryInfo[0].PID != a.PID {
+		return ProcInfo{}, false
+	}
+	return a.AncestryInfo[1], true
 }
 
 // LineageDetail returns a snapshot of pid and up to max of its ancestors,

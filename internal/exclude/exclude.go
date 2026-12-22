@@ -31,8 +31,11 @@ type Exclusion struct {
 	Exe     []string `yaml:"exe,omitempty" json:"exe,omitempty"`         // executable/image path, glob
 	Cmdline []string `yaml:"cmdline,omitempty" json:"cmdline,omitempty"` // substring of the full command line
 	UID     []uint32 `yaml:"uid,omitempty" json:"uid,omitempty"`
+	// Parent is the process that started the one in the alert: its name, or its
+	// path if the value has a slash (glob). Only the direct parent counts.
+	Parent []string `yaml:"parent,omitempty" json:"parent,omitempty"`
 	// Container limits the exclusion to containers, by ID, name or image (glob).
-	// Without it, an exclusion on exe covers only the host: a path means a
+	// Without it, an exclusion on exe or the path of a parent covers only the host: a path means a
 	// different file in every container.
 	Container []string `yaml:"container,omitempty" json:"container,omitempty"`
 	// Suggestions this exclusion settled. They are not made again while it
@@ -72,14 +75,14 @@ func (e *Exclusion) KeepSuggestions() {
 // which is never allowed.
 func (e Exclusion) empty() bool {
 	return len(e.Rules) == 0 && len(e.Comm) == 0 && len(e.Exe) == 0 &&
-		len(e.Cmdline) == 0 && len(e.UID) == 0 &&
+		len(e.Cmdline) == 0 && len(e.UID) == 0 && len(e.Parent) == 0 &&
 		(len(e.Container) == 0 || slices.Contains(e.Container, "*"))
 }
 
 // Validate rejects an exclusion that would match everything.
 func (e Exclusion) Validate() error {
 	if e.empty() {
-		return fmt.Errorf("exclusion must set at least one of rules/comm/exe/cmdline/uid, or name a container")
+		return fmt.Errorf("exclusion must set at least one of rules/comm/exe/cmdline/uid/parent, or name a container")
 	}
 	return nil
 }
@@ -102,6 +105,7 @@ func (e Exclusion) label() string {
 	add("comm", e.Comm)
 	add("exe", e.Exe)
 	add("cmdline", e.Cmdline)
+	add("parent", e.Parent)
 	add("container", e.Container)
 	if len(parts) == 0 {
 		return "exclusion"
@@ -113,6 +117,7 @@ func (e Exclusion) label() string {
 type Subject struct {
 	Rule, Comm, Exe, Cmdline string
 	UID                      uint32
+	ParentComm, ParentExe    string             // "" if unknown
 	Container                *event.Containment // nil on the host
 }
 
@@ -125,7 +130,7 @@ func (e Exclusion) matches(a Subject) bool {
 		if a.Container == nil || !a.Container.Verified || !slices.ContainsFunc(e.Container, a.Container.Matches) {
 			return false
 		}
-	} else if len(e.Exe) > 0 && a.Container != nil {
+	} else if a.Container != nil && (len(e.Exe) > 0 || slices.ContainsFunc(e.Parent, isPath)) {
 		return false
 	}
 	if len(e.Rules) > 0 && !anyGlobFold(e.Rules, a.Rule) {
@@ -143,7 +148,22 @@ func (e Exclusion) matches(a Subject) bool {
 	if len(e.UID) > 0 && !anyU32(e.UID, a.UID) {
 		return false
 	}
+	if len(e.Parent) > 0 && !slices.ContainsFunc(e.Parent, a.hasParent) {
+		return false
+	}
 	return true
+}
+
+func isPath(pat string) bool { return strings.Contains(pat, "/") }
+
+// hasParent reports whether the parent fits pat. An unknown one never does.
+func (a Subject) hasParent(pat string) bool {
+	if isPath(pat) {
+		return a.ParentExe != "" && event.Glob(pat, a.ParentExe)
+	}
+	// The kernel's name is cut after 15 characters, and threads change it.
+	return a.ParentComm != "" && event.Glob(pat, a.ParentComm) ||
+		a.ParentExe != "" && event.Glob(pat, filepath.Base(a.ParentExe))
 }
 
 // Set is an immutable collection of exclusions, safe to share by pointer.

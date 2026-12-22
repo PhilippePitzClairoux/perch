@@ -55,7 +55,7 @@ func BundleExclusions(items []exclude.Exclusion, min int) []Bundle {
 			continue
 		}
 		// Only exe-only (plus rules) exclusions are safe to widen by path.
-		if len(e.Comm) > 0 || len(e.Cmdline) > 0 || len(e.UID) > 0 || len(e.Container) > 0 {
+		if len(e.Comm) > 0 || len(e.Cmdline) > 0 || len(e.UID) > 0 || len(e.Parent) > 0 || len(e.Container) > 0 {
 			continue
 		}
 		rk := ruleKey(e.Rules)
