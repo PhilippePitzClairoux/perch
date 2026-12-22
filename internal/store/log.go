@@ -31,7 +31,7 @@ const (
 	archiveDir  = "archive"
 	archiveExt  = ".db.gz"
 
-	evictEvery    = 2000            // run retention at most once per this many appends
+	evictEvery    = 2000             // run retention at most once per this many appends
 	evictInterval = 30 * time.Second // …or at least this often
 )
 

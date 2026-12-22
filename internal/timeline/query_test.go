@@ -1,7 +1,10 @@
 package timeline
 
 import (
+	"context"
 	"encoding/json"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -86,5 +89,51 @@ func TestQuerySQLWithoutStore(t *testing.T) {
 	defer st.Close()
 	if _, err := st.QuerySQL("SELECT 1", 10); err == nil {
 		t.Fatal("expected an error without the database store")
+	}
+}
+
+func httpGet(t *testing.T, url string) string {
+	t.Helper()
+	resp, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return string(b)
+}
+
+// TestServerServesConsole starts the real HTTP server and checks that the
+// embedded console assets and the /api/query route are served end-to-end.
+func TestServerServesConsole(t *testing.T) {
+	srv := newQueryServer(t)
+	srv.addr = "127.0.0.1:0"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	addr, err := srv.Start(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "http://" + addr
+
+	if idx := httpGet(t, base+"/"); !strings.Contains(idx, "SQL console") {
+		t.Fatal("index.html does not contain the SQL console")
+	}
+	if js := httpGet(t, base+"/app.js"); !strings.Contains(js, "renderSqlCharts") {
+		t.Fatal("app.js not served with the new charts")
+	}
+	req, _ := http.NewRequest("POST", base+"/api/query",
+		strings.NewReader(`{"sql":"SELECT kind, count(*) c FROM events GROUP BY kind"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Perch", "1") // CSRF guard requires this on POST
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	json.NewDecoder(resp.Body).Decode(&out)
+	if out["columns"] == nil || out["error"] != nil {
+		t.Fatalf("/api/query over HTTP failed: %v", out)
 	}
 }

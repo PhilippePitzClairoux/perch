@@ -39,7 +39,7 @@ function refresh() {
   else if (view === "processes") loadProcesses();
   else if (view === "connections") loadConnections();
   else if (view === "hosts") loadHosts();
-  else if (view === "trends") loadTrends();
+  else if (view === "trends") { initSqlConsole(); loadTrends(); }
   else if (view === "deps") loadDeps();
   else if (view === "browser") loadBrowser();
   else if (view === "exclusions") loadExclusions();
@@ -553,6 +553,100 @@ async function loadTrends() {
   barChart($("chartVulns"), vbars);
   if (!v || !v.available) $("vulnMeta").textContent = v ? (v.err || "scanning unavailable") : "no data";
   else $("vulnMeta").textContent = `${v.targets || 0} targets scanned${v.scanned_at ? " · " + new Date(v.scanned_at).toLocaleString() : ""}`;
+
+  renderSqlCharts(win, sevColor);
+}
+
+// winNanos converts a window label (15m/1h/6h/24h) to a unix-nanosecond cutoff.
+function winNanos(win) {
+  const secs = { "15m": 900, "1h": 3600, "6h": 21600, "24h": 86400 }[win] || 3600;
+  return (Date.now() - secs * 1000) * 1e6;
+}
+async function sqlRows(sql, max) {
+  try {
+    const r = await fetch("/api/query", {
+      method: "POST", headers: { "Content-Type": "application/json", "X-Perch": "1" },
+      body: JSON.stringify({ sql, max: max || 1000 }),
+    });
+    return await r.json();
+  } catch { return { error: "connection lost" }; }
+}
+function rowsToBars(res, colorFn) {
+  if (!res || res.error || !res.rows) return [];
+  return res.rows.map((r) => ({
+    label: r[0] == null ? "∅" : String(r[0]),
+    value: Number(r[1]) || 0,
+    color: colorFn ? colorFn(r[0] == null ? "" : String(r[0])) : undefined,
+  }));
+}
+// renderSqlCharts draws the SQL-powered Trends bars (dogfooding /api/query).
+async function renderSqlCharts(win, sevColor) {
+  const since = winNanos(win);
+  const sc = (s) => sevColor[s] || sevColor.unknown;
+  const jobs = [
+    ["chartAlertSev", `SELECT severity, count(*) c FROM events WHERE kind='alert' AND ts>=${since} GROUP BY severity ORDER BY c DESC`, sc],
+    ["chartAlertRules", `SELECT type, count(*) c FROM events WHERE kind='alert' AND ts>=${since} GROUP BY type ORDER BY c DESC LIMIT 10`, null],
+    ["chartComms", `SELECT comm, count(*) c FROM events WHERE comm<>'' AND ts>=${since} GROUP BY comm ORDER BY c DESC LIMIT 10`, null],
+    ["chartUids", `SELECT uid, count(*) c FROM events WHERE ts>=${since} GROUP BY uid ORDER BY c DESC LIMIT 10`, null],
+    ["chartVulnPkgs", `SELECT pkg, count(*) c FROM vulns GROUP BY pkg ORDER BY c DESC LIMIT 10`, null],
+    ["chartPkgMgr", `SELECT manager, count(*) c FROM packages GROUP BY manager ORDER BY c DESC`, null],
+  ];
+  for (const [id, sql, colorFn] of jobs) {
+    const res = await sqlRows(sql, 100);
+    barChart($(id), rowsToBars(res, colorFn));
+  }
+}
+
+// ----------------------------------------------------------- SQL console
+const SQL_EXAMPLES = [
+  ["events by kind", "SELECT kind, count(*) c FROM events GROUP BY kind ORDER BY c DESC"],
+  ["recent alerts", "SELECT datetime(ts/1000000000,'unixepoch') t, severity, comm, summary\nFROM events WHERE kind='alert' ORDER BY seq DESC LIMIT 50"],
+  ["top alert rules", "SELECT type, count(*) c FROM events WHERE kind='alert' GROUP BY type ORDER BY c DESC LIMIT 20"],
+  ["critical/high vulns", "SELECT severity, pkg, installed, fixed, id, target FROM vulns\nWHERE severity IN ('critical','high') ORDER BY severity LIMIT 100"],
+  ["foreign hosts", "SELECT ip, hostname, count, protos FROM hosts WHERE foreign=1 ORDER BY count DESC LIMIT 50"],
+  ["busiest executables", "SELECT comm, count(*) c FROM events WHERE comm<>'' GROUP BY comm ORDER BY c DESC LIMIT 20"],
+];
+function initSqlConsole() {
+  const ex = $("sqlExamples");
+  if (!ex || ex.childElementCount) return; // once
+  for (const [label, sql] of SQL_EXAMPLES) {
+    const chip = el("span", "chip clickable", label);
+    chip.addEventListener("click", () => { $("sqlInput").value = sql; runSQL(); });
+    ex.appendChild(chip);
+  }
+  $("sqlRun").addEventListener("click", runSQL);
+  $("sqlInput").addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); runSQL(); }
+  });
+}
+async function runSQL() {
+  const sql = $("sqlInput").value.trim();
+  const errEl = $("sqlErr");
+  errEl.style.display = "none"; errEl.textContent = "";
+  if (!sql) return;
+  $("sqlMeta").textContent = "running…";
+  const res = await sqlRows(sql, 5000);
+  if (res.error) {
+    errEl.textContent = res.error; errEl.style.display = "";
+    $("sqlMeta").textContent = ""; renderSqlTable(null); return;
+  }
+  renderSqlTable(res);
+  $("sqlMeta").textContent = `${res.rows_n} row${res.rows_n === 1 ? "" : "s"}${res.rows_n >= 5000 ? " (capped)" : ""}`;
+}
+function renderSqlTable(res) {
+  const wrap = $("sqlResult"); wrap.textContent = "";
+  if (!res || !res.columns) return;
+  const tbl = el("table", "data");
+  const thead = el("thead"); const htr = el("tr");
+  for (const c of res.columns) htr.appendChild(el("th", null, c));
+  thead.appendChild(htr); tbl.appendChild(thead);
+  const tb = el("tbody");
+  for (const row of res.rows) {
+    const tr = el("tr");
+    for (const v of row) tr.appendChild(v == null ? cell("∅", "muted") : cell(String(v)));
+    tb.appendChild(tr);
+  }
+  tbl.appendChild(tb); wrap.appendChild(tbl);
 }
 
 // ----------------------------------------------------------- dependencies

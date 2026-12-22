@@ -659,3 +659,21 @@ of the cgo choice: CGO_ENABLED=0 compiles but registers no driver, so build-pure
 can no longer be fully static — only the beacon stays no-cgo. Updated the
 Makefile to say so. The hand-rolled sqlq engine I started earlier is deleted;
 real SQLite supersedes it.
+
+## Claude — 2026-12-22 (SQL console + Trends charts, phase 3–4)
+
+Finished what the user asked: query everything via SQL, and new Trends graphs.
+Added /api/query (read-only, SELECT-only, over a read-only SQLite handle) and
+syncQueryTables, which mirrors the cached inventory (packages, images, hosts,
+vulns, browser) into SQLite tables so a single query language spans events and
+inventory. The Trends tab now carries a SQL console — a textarea with example
+queries, a results grid, Ctrl/⌘-Enter to run — plus six SQL-powered bar charts
+that dogfood the same endpoint (alerts by severity, top rules, busiest exes,
+activity by uid, most vulnerable packages, packages by manager). A live
+end-to-end test that starts the real server caught a genuine bug: my console
+fetch omitted the X-Perch CSRF header, so it would have 403'd in the browser —
+fixed, and the test now guards it. Documented the new storage + console across
+the README and the architecture map. One honest gap I'm flagging rather than
+hiding: inventory is mirrored into SQLite for querying, but its durable
+persistence is still the small gzip docs — fully retiring those json files for
+inventory is a clean follow-up if the user wants it.
