@@ -168,7 +168,7 @@ func TestMatchIntoSourceName(t *testing.T) {
 	// (how OSV keys distro advisories), and the finding is labelled by the
 	// binary name actually installed.
 	idx := &OSVIndex{Entries: map[string][]OSVEntry{
-		osvKey("Debian:13", "openssl"): {{ID: "CVE-2024-X", Severity: "high", Introduced: "0", Fixed: "3.0.2"}},
+		osvKey("Debian:13", "openssl"): {{ID: "CVE-2024-X", Severity: "high", Ranges: []OSVInterval{{Introduced: "0", Fixed: "3.0.2"}}}},
 	}}
 	tr := TargetReport{Target: "img", Kind: "image", Summary: map[string]int{}}
 	matchInto(&tr, idx, "Debian:13", []Package{{Name: "libssl3", Source: "openssl", Version: "3.0.1", Manager: "dpkg"}})

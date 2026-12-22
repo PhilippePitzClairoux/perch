@@ -88,7 +88,7 @@ func TestScanLockfilesAndMatch(t *testing.T) {
 
 	// Match against a tiny OSV index: django < 2.2.1 is vulnerable.
 	idx := &OSVIndex{Entries: map[string][]OSVEntry{
-		osvKey("PyPI", "django"): {{ID: "CVE-2019-1", Severity: "high", Introduced: "0", Fixed: "2.2.1"}},
+		osvKey("PyPI", "django"): {{ID: "CVE-2019-1", Severity: "high", Ranges: []OSVInterval{{Introduced: "0", Fixed: "2.2.1"}}}},
 	}}
 	reports := MatchLockPackages(idx, pkgs)
 	if len(reports) != 1 || len(reports[0].Vulns) != 1 || reports[0].Vulns[0].ID != "CVE-2019-1" {

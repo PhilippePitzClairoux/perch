@@ -1244,6 +1244,11 @@ func runVulnDB(args []string) error {
 		fs.PrintDefaults()
 	}
 	fs.Parse(args)
+	if verb == "" {
+		// Flags-first form (`vulndb -dir X sync`): the verb trails the flags and
+		// is the first positional left after parsing.
+		verb = fs.Arg(0)
+	}
 
 	switch verb {
 	case "sync":

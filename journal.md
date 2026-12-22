@@ -502,3 +502,23 @@ non-root. Tested both flag orders as a non-root user: the documented
 `vulndb sync -dir X -ecosystems Alpine` now actually writes X, and the default
 lands in ~/.cache/perch/vulndb instead of failing on /var/lib/perch. One track
 down; V2 (the range model) is the real correctness core.
+
+## Claude — 2026-12-21 (V2: OSV range model)
+
+V2 reworks the heart of the matcher. The old fold kept one introduced/fixed pair
+per package (last-wins) and dropped every non-ECOSYSTEM range — which silently
+excluded all of npm/PyPI/Go, since those use SEMVER. Now each range becomes a
+list of disjoint intervals (introduced → fixed-exclusive or last_affected-
+inclusive, or open-ended when there's no bound), SEMVER is folded like any other
+version-ordered range, and only GIT ranges are skipped. Bumped the on-disk
+format to 2 so an old index is treated as absent and re-synced rather than
+silently mismatching.
+
+Two things kept me honest. My own validation script tripped a V1 gap — flags
+before the verb (`vulndb -dir X sync`) lost the verb and ran `info` — so I made
+verb detection accept either order. And when I saw 975/979 host findings were
+open-ended I didn't trust it; I dumped the local index and checked real records:
+glibc still carries its fix, the open-ended ones genuinely have only
+{introduced:0} in OSV (unfixed kernel/binutils CVEs). 58k Debian:13 intervals do
+carry a fix. The fold is right; the box is just patched, so only the unfixed
+CVEs remain. Noise from here is V3 (severity) and V7 (reporting), not the model.

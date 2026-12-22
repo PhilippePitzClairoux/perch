@@ -30,17 +30,37 @@ const osvBucket = "https://osv-vulnerabilities.storage.googleapis.com"
 // every release within it (e.g. "Debian" includes Debian:10…13).
 var DefaultOSVEcosystems = []string{"Debian", "Ubuntu", "Alpine"}
 
-// OSVEntry is one advisory's effect on one package (within one ecosystem).
+// OSVEntry is one advisory's effect on one package (within one ecosystem). An
+// advisory can describe several disjoint vulnerable version intervals for the
+// same package, so Ranges holds them all rather than a single introduced/fixed
+// pair.
 type OSVEntry struct {
-	ID         string `json:"id"`
-	Severity   string `json:"severity"`
-	Introduced string `json:"introduced,omitempty"`
-	Fixed      string `json:"fixed,omitempty"`
-	Title      string `json:"title,omitempty"`
+	ID       string        `json:"id"`
+	Severity string        `json:"severity"`
+	Title    string        `json:"title,omitempty"`
+	Ranges   []OSVInterval `json:"ranges"`
 }
+
+// OSVInterval is one vulnerable version interval. Introduced is the inclusive
+// lower bound ("" or "0" means "from the beginning"). At most one upper bound is
+// set: Fixed is exclusive (versions >= Fixed are safe), LastAffected is
+// inclusive (versions > LastAffected are safe). Both empty means the interval is
+// open-ended — every version at or above Introduced is affected, which is how
+// OSV expresses an advisory with no known fix.
+type OSVInterval struct {
+	Introduced   string `json:"introduced,omitempty"`
+	Fixed        string `json:"fixed,omitempty"`
+	LastAffected string `json:"last_affected,omitempty"`
+}
+
+// osvFormat is the on-disk index schema version. LoadOSV rejects any other
+// value so an index written by an older perch (with the single introduced/fixed
+// model) is treated as absent and transparently re-synced.
+const osvFormat = 2
 
 // OSVIndex is the loaded, queryable database.
 type OSVIndex struct {
+	Format     int                   `json:"format"`
 	SyncedAt   time.Time             `json:"synced_at"`
 	Ecosystems []string              `json:"ecosystems"`
 	Count      int                   `json:"count"`
@@ -94,35 +114,43 @@ const indexFileName = "osv-index.json.gz"
 
 // osvDoc is the subset of the OSV schema we parse from each advisory file.
 type osvDoc struct {
-	ID       string   `json:"id"`
-	Summary  string   `json:"summary"`
-	Details  string   `json:"details"`
-	Aliases  []string `json:"aliases"`
-	Upstream []string `json:"upstream"`
-	Severity []struct {
-		Type  string `json:"type"`
-		Score string `json:"score"`
-	} `json:"severity"`
-	Affected []struct {
-		Package struct {
-			Ecosystem string `json:"ecosystem"`
-			Name      string `json:"name"`
-		} `json:"package"`
-		Ranges []struct {
-			Type   string `json:"type"`
-			Events []struct {
-				Introduced   string `json:"introduced"`
-				Fixed        string `json:"fixed"`
-				LastAffected string `json:"last_affected"`
-			} `json:"events"`
-		} `json:"ranges"`
-		DatabaseSpecific struct {
-			Severity string `json:"severity"`
-		} `json:"database_specific"`
-	} `json:"affected"`
+	ID       string        `json:"id"`
+	Summary  string        `json:"summary"`
+	Details  string        `json:"details"`
+	Aliases  []string      `json:"aliases"`
+	Upstream []string      `json:"upstream"`
+	Severity []osvSeverity `json:"severity"`
+	Affected []osvAffected `json:"affected"`
 	DatabaseSpecific struct {
 		Severity string `json:"severity"`
 	} `json:"database_specific"`
+}
+
+type osvSeverity struct {
+	Type  string `json:"type"`
+	Score string `json:"score"`
+}
+
+type osvAffected struct {
+	Package struct {
+		Ecosystem string `json:"ecosystem"`
+		Name      string `json:"name"`
+	} `json:"package"`
+	Ranges           []osvRange `json:"ranges"`
+	DatabaseSpecific struct {
+		Severity string `json:"severity"`
+	} `json:"database_specific"`
+}
+
+type osvRange struct {
+	Type   string     `json:"type"`
+	Events []osvEvent `json:"events"`
+}
+
+type osvEvent struct {
+	Introduced   string `json:"introduced"`
+	Fixed        string `json:"fixed"`
+	LastAffected string `json:"last_affected"`
 }
 
 // HTTPGetter fetches a URL; injectable so tests avoid the network.
@@ -162,7 +190,7 @@ func SyncOSV(ctx context.Context, cacheDir string, ecosystems []string, get HTTP
 	for _, fn := range opts {
 		fn(&o)
 	}
-	idx := &OSVIndex{SyncedAt: time.Now(), Ecosystems: ecosystems,
+	idx := &OSVIndex{Format: osvFormat, SyncedAt: time.Now(), Ecosystems: ecosystems,
 		Entries: map[string][]OSVEntry{}, Sources: map[string]OSVSource{}}
 	for _, base := range ecosystems {
 		if err := ctx.Err(); err != nil {
@@ -278,22 +306,20 @@ func foldDoc(doc *osvDoc, idx *OSVIndex) {
 		if eco == "" || name == "" {
 			continue
 		}
-		var intro, fixed string
+		var ivals []OSVInterval
 		for _, r := range aff.Ranges {
-			if r.Type != "ECOSYSTEM" && r.Type != "" {
+			// GIT ranges carry commit hashes, not comparable versions; every
+			// version-ordered range type (ECOSYSTEM, SEMVER, or an unlabelled
+			// range) is folded, because npm/PyPI/Go advisories use SEMVER and
+			// were previously dropped entirely. Ordering is done per ecosystem
+			// at match time, so the declared range type does not matter here.
+			if strings.EqualFold(r.Type, "GIT") {
 				continue
 			}
-			for _, ev := range r.Events {
-				if ev.Introduced != "" {
-					intro = ev.Introduced
-				}
-				if ev.Fixed != "" {
-					fixed = ev.Fixed
-				}
-			}
+			ivals = append(ivals, intervalsFromEvents(r.Events)...)
 		}
-		if intro == "" && fixed == "" {
-			// No usable range (e.g. git-only ranges); skip — we cannot decide.
+		if len(ivals) == 0 {
+			// No usable range (e.g. a git-only advisory); skip — we cannot decide.
 			continue
 		}
 		esev := sev
@@ -302,9 +328,44 @@ func foldDoc(doc *osvDoc, idx *OSVIndex) {
 		}
 		key := osvKey(eco, name)
 		idx.Entries[key] = append(idx.Entries[key], OSVEntry{
-			ID: id, Severity: esev, Introduced: intro, Fixed: fixed, Title: title,
+			ID: id, Severity: esev, Title: title, Ranges: ivals,
 		})
 	}
+}
+
+// intervalsFromEvents turns one range's ordered event list into vulnerable
+// intervals. OSV lists events in version order: an "introduced" opens an
+// interval, a "fixed" (exclusive) or "last_affected" (inclusive) closes it. An
+// "introduced" still open at the end of the list — with no fix or last_affected
+// — yields an open-ended interval (all versions at or above it are affected).
+func intervalsFromEvents(events []osvEvent) []OSVInterval {
+	var out []OSVInterval
+	cur := OSVInterval{}
+	open := false
+	for _, ev := range events {
+		switch {
+		case ev.Introduced != "":
+			if open {
+				// Two "introduced" in a row: the previous interval has no upper
+				// bound, so close it open-ended before starting the next.
+				out = append(out, cur)
+			}
+			cur = OSVInterval{Introduced: ev.Introduced}
+			open = true
+		case ev.Fixed != "":
+			cur.Fixed = ev.Fixed
+			out = append(out, cur)
+			cur, open = OSVInterval{}, false
+		case ev.LastAffected != "":
+			cur.LastAffected = ev.LastAffected
+			out = append(out, cur)
+			cur, open = OSVInterval{}, false
+		}
+	}
+	if open {
+		out = append(out, cur)
+	}
+	return out
 }
 
 // docSeverity derives a qualitative severity: an explicit qualitative field
@@ -334,23 +395,44 @@ func (idx *OSVIndex) Match(ecosystem, name, version string) []Vuln {
 	entries := idx.Entries[osvKey(ecosystem, name)]
 	var out []Vuln
 	for _, e := range entries {
-		if e.Introduced != "" && e.Introduced != "0" {
-			if verCompare(ecosystem, version, e.Introduced) < 0 {
-				continue
-			}
-		}
-		if e.Fixed != "" {
-			if verCompare(ecosystem, version, e.Fixed) >= 0 {
-				continue // already at or past the fix
-			}
+		iv, ok := affectedInterval(ecosystem, version, e.Ranges)
+		if !ok {
+			continue
 		}
 		out = append(out, Vuln{
 			ID: e.ID, Severity: e.Severity, Pkg: name,
-			Installed: version, Fixed: e.Fixed, Title: e.Title,
+			Installed: version, Fixed: iv.Fixed, Title: e.Title,
 			URL: osvURL(e.ID),
 		})
 	}
 	return out
+}
+
+// affectedInterval reports the first interval that contains version (and that
+// interval, so the caller can surface its fix). A version is in an interval
+// when it is at or above Introduced and below the exclusive Fixed bound, or at
+// or below the inclusive LastAffected bound, or — when neither bound is set —
+// simply at or above Introduced.
+func affectedInterval(ecosystem, version string, ivals []OSVInterval) (OSVInterval, bool) {
+	for _, iv := range ivals {
+		if iv.Introduced != "" && iv.Introduced != "0" {
+			if verCompare(ecosystem, version, iv.Introduced) < 0 {
+				continue
+			}
+		}
+		switch {
+		case iv.Fixed != "":
+			if verCompare(ecosystem, version, iv.Fixed) >= 0 {
+				continue // at or past the fix
+			}
+		case iv.LastAffected != "":
+			if verCompare(ecosystem, version, iv.LastAffected) > 0 {
+				continue // beyond the last affected version
+			}
+		}
+		return iv, true
+	}
+	return OSVInterval{}, false
 }
 
 // LoadOSV loads a folded index previously written by SyncOSV.
@@ -368,6 +450,9 @@ func LoadOSV(cacheDir string) (*OSVIndex, error) {
 	var idx OSVIndex
 	if err := json.NewDecoder(gz).Decode(&idx); err != nil {
 		return nil, err
+	}
+	if idx.Format != osvFormat {
+		return nil, fmt.Errorf("OSV index format %d is unsupported (need %d) — re-run 'perch vulndb sync'", idx.Format, osvFormat)
 	}
 	return &idx, nil
 }

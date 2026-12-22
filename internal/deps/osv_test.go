@@ -72,8 +72,8 @@ func TestCVSSQualitative(t *testing.T) {
 
 func TestOSVMatch(t *testing.T) {
 	idx := &OSVIndex{Entries: map[string][]OSVEntry{
-		osvKey("Alpine:v3.10", "apk-tools"): {{ID: "CVE-2021-36159", Severity: "critical", Introduced: "0", Fixed: "2.10.7-r0"}},
-		osvKey("Debian:13", "openssl"):      {{ID: "CVE-2024-0001", Severity: "high", Introduced: "0", Fixed: "3.0.2-1"}},
+		osvKey("Alpine:v3.10", "apk-tools"): {{ID: "CVE-2021-36159", Severity: "critical", Ranges: []OSVInterval{{Introduced: "0", Fixed: "2.10.7-r0"}}}},
+		osvKey("Debian:13", "openssl"):      {{ID: "CVE-2024-0001", Severity: "high", Ranges: []OSVInterval{{Introduced: "0", Fixed: "3.0.2-1"}}}},
 	}}
 	// Vulnerable: installed below the fix.
 	if got := idx.Match("Alpine:v3.10", "apk-tools", "2.10.6-r0"); len(got) != 1 || got[0].ID != "CVE-2021-36159" {
@@ -89,6 +89,91 @@ func TestOSVMatch(t *testing.T) {
 	}
 	if got := idx.Match("Debian:13", "openssl", "3.0.1-1"); len(got) != 1 {
 		t.Fatalf("debian match failed: %+v", got)
+	}
+}
+
+func TestIntervalsFromEvents(t *testing.T) {
+	// Two disjoint ranges plus a trailing open range.
+	ivals := intervalsFromEvents([]osvEvent{
+		{Introduced: "0"}, {Fixed: "1.2"},
+		{Introduced: "2.0"}, {LastAffected: "2.5"},
+		{Introduced: "3.0"},
+	})
+	want := []OSVInterval{
+		{Introduced: "0", Fixed: "1.2"},
+		{Introduced: "2.0", LastAffected: "2.5"},
+		{Introduced: "3.0"},
+	}
+	if len(ivals) != len(want) {
+		t.Fatalf("got %d intervals, want %d: %+v", len(ivals), len(want), ivals)
+	}
+	for i := range want {
+		if ivals[i] != want[i] {
+			t.Errorf("interval %d: got %+v want %+v", i, ivals[i], want[i])
+		}
+	}
+	// Two consecutive introduced: the first closes open-ended.
+	two := intervalsFromEvents([]osvEvent{{Introduced: "1.0"}, {Introduced: "2.0"}, {Fixed: "2.1"}})
+	if len(two) != 2 || two[0] != (OSVInterval{Introduced: "1.0"}) || two[1] != (OSVInterval{Introduced: "2.0", Fixed: "2.1"}) {
+		t.Fatalf("consecutive introduced: %+v", two)
+	}
+}
+
+func TestMatchIntervalSemantics(t *testing.T) {
+	idx := &OSVIndex{Entries: map[string][]OSVEntry{
+		// A multi-interval advisory: vulnerable in [0,1.2) and [2.0,2.5].
+		osvKey("Debian:13", "multi"): {{ID: "CVE-M", Severity: "high", Ranges: []OSVInterval{
+			{Introduced: "0", Fixed: "1.2"},
+			{Introduced: "2.0", LastAffected: "2.5"},
+		}}},
+		// An open-ended advisory (no fix available): everything >= 1.0 affected.
+		osvKey("Debian:13", "nofix"): {{ID: "CVE-N", Severity: "medium", Ranges: []OSVInterval{{Introduced: "1.0"}}}},
+	}}
+	cases := []struct {
+		pkg, ver string
+		want     bool
+		fixed    string
+	}{
+		{"multi", "1.1", true, "1.2"},  // in first interval
+		{"multi", "1.2", false, ""},    // exactly the fix: safe
+		{"multi", "1.5", false, ""},    // between intervals: safe
+		{"multi", "2.3", true, ""},     // in the last_affected interval, no fix surfaced
+		{"multi", "2.6", false, ""},    // past last_affected: safe
+		{"nofix", "0.9", false, ""},    // below introduced
+		{"nofix", "9.9", true, ""},     // open-ended: still affected
+	}
+	for _, c := range cases {
+		got := idx.Match("Debian:13", c.pkg, c.ver)
+		if (len(got) == 1) != c.want {
+			t.Errorf("%s %s: matched=%v want %v (%+v)", c.pkg, c.ver, len(got) == 1, c.want, got)
+			continue
+		}
+		if c.want && got[0].Fixed != c.fixed {
+			t.Errorf("%s %s: fixed=%q want %q", c.pkg, c.ver, got[0].Fixed, c.fixed)
+		}
+	}
+}
+
+func TestFoldDocIndexesSemverRanges(t *testing.T) {
+	// npm/PyPI/Go advisories use SEMVER ranges; they must be indexed (the bug
+	// this guards against silently dropped every one of them).
+	doc := osvDoc{
+		ID: "GHSA-xxxx",
+		Affected: []osvAffected{{
+			Package: struct {
+				Ecosystem string `json:"ecosystem"`
+				Name      string `json:"name"`
+			}{Ecosystem: "npm", Name: "lodash"},
+			Ranges: []osvRange{{Type: "SEMVER", Events: []osvEvent{{Introduced: "0"}, {Fixed: "4.17.21"}}}},
+		}},
+	}
+	idx := &OSVIndex{Entries: map[string][]OSVEntry{}}
+	foldDoc(&doc, idx)
+	if got := idx.Match("npm", "lodash", "4.17.20"); len(got) != 1 {
+		t.Fatalf("SEMVER range not indexed/matched: %+v", got)
+	}
+	if got := idx.Match("npm", "lodash", "4.17.21"); len(got) != 0 {
+		t.Fatalf("fixed npm version should not match: %+v", got)
 	}
 }
 
