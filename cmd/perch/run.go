@@ -60,70 +60,23 @@ func runMonitor(args []string) error {
 		listFields = fs.String("list-fields", "", "print the fields rules can match for an event type (exec|exit|fork|net|file|syscall|enforce|any) and exit")
 		verbose    = fs.Bool("v", false, "verbose logging")
 
-		stateDir    = fs.String("state-dir", defaultStateDir, "directory for quarantine, blocklist and intel cache")
-		doScan      = fs.Bool("scan", true, "hash and inspect every executed image (intel hashes, YARA, package integrity, packers)")
-		sweep       = fs.Bool("sweep", true, "scan the images of already running processes at startup")
-		verifyPkgs  = fs.Bool("verify-packages", true, "check executed system binaries against the dpkg/rpm database")
-		yaraPaths   = fs.String("yara", "", "YARA rule files or directories (comma separated; needs a -tags yara build)")
-		clamavPaths = fs.String("clamav", "", "ClamAV hash-signature DBs — .hdb/.hsb or .cvd/.cld (comma-separated files or dirs)")
-		scanWorkers = fs.Int("scan-workers", 2, "concurrent file scanners")
-		scanMax     = fs.Int64("scan-max-size", 128<<20, "largest file (bytes) to hash/YARA-scan")
-		scanExcl    = fs.String("scan-exclude", "", "path prefixes not to scan (comma separated)")
-
-		respond    = fs.String("respond", "", "active responses to malicious images: comma list of kill,quarantine,block (off by default)")
-		killRules  = fs.String("kill-on", "", "also kill processes that trigger these rule IDs (needs -respond kill)")
-		respondSev = fs.String("respond-severity", "high", "minimum scanner verdict severity that triggers -respond")
-		respExcl   = fs.String("respond-exclude", "", "path prefixes never killed/quarantined (comma separated)")
-		protect    = fs.Bool("protect", false, "BPF LSM self-protection: deny signals, ptrace and writes to perch's process and files")
-		enforce    = fs.Bool("enforce", true, "load the BPF LSM blocker when -respond block or a blocklist is used")
-
-		integ      = fs.Bool("integrity", true, "periodic tamper checks: own files, canary, BPF programs, kprobes, taint, hidden modules/processes")
-		integEvery = fs.Duration("integrity-interval", 30*time.Second, "interval of the integrity checks")
-		imaOn      = fs.Bool("ima", true, "with -integrity, consume the kernel IMA measurement log to detect files re-measured with a changed hash (no-op where IMA is unavailable)")
-
-		attestOn        = fs.Bool("attest", false, "emit a forward-secure, hash-chained heartbeat of perch's state to an out-of-band sink (dead-man's-switch: silence or divergence is the alarm)")
-		attestEvery     = fs.Duration("attest-interval", time.Minute, "interval between heartbeat beats")
-		attestSeedFile  = fs.String("attest-seed-file", "", "file with the hex heartbeat seed; if unset a seed is generated and logged once (copy it to the verifier)")
-		attestSyslog    = fs.String("attest-syslog", "", "also send heartbeats to this remote syslog collector host:port over TLS")
-		attestSyslogIns = fs.Bool("attest-syslog-insecure", false, "use plaintext TCP for -attest-syslog (trusted local relay only)")
-		ctlPath         = fs.String("control", defaultControlSocket, "control socket for \"perch stop\" ('' = off)")
-
+		stateDir     = fs.String("state-dir", defaultStateDir, "directory for quarantine, blocklist and intel cache")
+		ctlPath      = fs.String("control", defaultControlSocket, "control socket for \"perch stop\" ('' = off)")
 		exclFile     = fs.String("exclusions", "", "YAML exclusions (allowlist) file; suppresses matching alerts and response (default <state-dir>/exclusions.yml)")
 		showExcluded = fs.Bool("show-excluded", false, "print the full detail of excluded alerts (they are otherwise shown as a one-line INFO false-positive marker)")
-
-		behave          = fs.Bool("behavior", true, "behavioural analytics: learn a per-executable baseline and flag novel child processes and outbound ports")
-		behaveState     = fs.String("behavior-state", "", "behavioural baseline file (default <state-dir>/behavior.json)")
-		behaveMinObs    = fs.Uint64("behavior-min-obs", 30, "observations before a program's baseline is trusted (warm-up)")
-		behaveMinAge    = fs.Duration("behavior-min-age", 15*time.Minute, "age before a program's baseline is trusted (warm-up)")
-		behaveStallSpan = fs.Duration("behavior-stall-span", 0, "flag a program whose activity plateaus just below the maturity threshold for this long as possible slow-and-low evasion (0 = default MinAge*16; negative disables)")
-		suggestExcl     = fs.Bool("suggest-exclusions", true, "log an exclusion suggestion when a non-malware rule repeatedly fires for the same program")
-		suggestAfter    = fs.Int("suggest-threshold", 25, "alerts for the same (rule, program) before a suggestion is logged")
-
-		tl         = fs.Bool("timeline", false, "record every event, alert and response to a durable timeline and serve a local web GUI")
-		tlAddr     = fs.String("timeline-addr", "127.0.0.1:7117", "address for the timeline web GUI ('' = persist only, no GUI); bind to loopback only")
-		tlDir      = fs.String("timeline-dir", "", "embedded database directory for the timeline (default <state-dir>/db/timeline); segments are gzip-compressed and rotated")
-		tlFile     = fs.String("timeline-file", "", "legacy single-file NDJSON path instead of the database ('-' disables disk persistence); overrides -timeline-dir")
-		tlCompress = fs.Bool("timeline-compress", false, "gzip the on-disk timeline (legacy file mode; also implied when -timeline-file ends in .gz)")
-		tlMax      = fs.Int("timeline-max", 50000, "events kept in memory for the GUI (all are still written to the database)")
-		tlMaxSize  = fs.Int64("timeline-max-size", 512<<20, "legacy file mode: rotate the timeline file past this many bytes (one .1 kept)")
-		tlSegSize  = fs.Int64("timeline-segment-size", 16<<20, "database mode: seal and rotate a segment past this many (uncompressed) bytes")
-		tlKeepGB   = fs.Int64("timeline-keep-bytes", 512<<20, "database mode: cap the total compressed size of retained segments; older segments are pruned")
-		tlMaxAge   = fs.Duration("timeline-max-age", 0, "database mode: drop (or archive) segments whose newest record is older than this (0 = no age limit)")
-		tlArchive  = fs.Bool("timeline-archive", false, "database mode: fold pruned segments into monthly .tar.gz archives instead of deleting them")
-
-		vulnScan     = fs.Bool("vuln-scan", false, "periodically scan container images (and -vuln-scan-host packages) for known vulnerabilities; results persist and appear in the GUI")
-		vulnScanHost = fs.Bool("vuln-scan-host", false, "also vulnerability-scan the host's own package database (with -vuln-scan)")
-		vulnNative   = fs.Bool("vuln-native", false, "use the embedded OSV scanner (no trivy): extract image packages over the container socket and match an offline OSV index kept in <state-dir>/vulndb, synced automatically")
-		vulnInterval = fs.Duration("vuln-interval", 6*time.Hour, "how often the background vulnerability scan runs")
-		trivyPath    = fs.String("trivy-path", "", "path to the trivy binary (default: 'trivy' on PATH; ignored with -vuln-native)")
-		vulnPull     = fs.Bool("vuln-allow-pull", false, "let the trivy backend pull images from a remote registry when absent locally (default: scan only local images)")
-
 		resolveHosts = fs.Bool("resolve-hosts", true, "resolve contacted remote IPs to hostnames via reverse DNS for the Hosts/Trends views (best-effort)")
-
 		trackBrowser = fs.Bool("browser", false, "track URLs visited from browsers: read the users' browser history (Chrome/Chromium/Edge/Brave/Vivaldi/Opera, Firefox) and serve them in the GUI (sensitive personal data; off by default)")
 	)
+	// Cohesive flag clusters (see runflags.go), mirroring addRuleFlags below.
 	rf := addRuleFlags(fs)
 	inf := addIntelFlags(fs)
+	sf := addScanFlags(fs)
+	rsp := addRespondFlags(fs)
+	ig := addIntegrityFlags(fs)
+	af := addAttestFlags(fs)
+	bf := addBehaviorFlags(fs)
+	tf := addTimelineFlags(fs)
+	vf := addVulnFlags(fs)
 	fs.Parse(args)
 	setupLog(*verbose)
 
@@ -163,13 +116,13 @@ func runMonitor(args []string) error {
 		return nil
 	}
 	actions := map[string]bool{}
-	for _, a := range splitList(*respond) {
+	for _, a := range splitList(*rsp.actions) {
 		if a != "kill" && a != "quarantine" && a != "block" {
 			return fmt.Errorf("-respond: unknown action %q (valid: kill, quarantine, block)", a)
 		}
 		actions[a] = true
 	}
-	respSev, err := detect.ParseSeverity(*respondSev)
+	respSev, err := detect.ParseSeverity(*rsp.minSev)
 	if err != nil {
 		return err
 	}
@@ -184,7 +137,7 @@ func runMonitor(args []string) error {
 	// ---- protected files: binary, rules, feeds, state
 	self, _ := os.Executable()
 	protectedFiles := integrity.ExpandFiles(append(append([]string{self}, rf.paths()...),
-		append(append(splitList(*yaraPaths), splitList(*clamavPaths)...), icfg.Files...)...))
+		append(append(splitList(*sf.yara), splitList(*sf.clamav)...), icfg.Files...)...))
 	protectedPrefixes := slices.Clone(protectedFiles)
 
 	procs := proc.NewTable()
@@ -199,12 +152,12 @@ func runMonitor(args []string) error {
 
 	// ---- behavioural analytics: per-executable statistical baselines
 	var profiler *behavior.Profiler
-	if *behave {
-		bpath := *behaveState
+	if *bf.enabled {
+		bpath := *bf.state
 		if bpath == "" {
 			bpath = filepath.Join(*stateDir, "behavior.json")
 		}
-		profiler = behavior.New(behavior.Config{Path: bpath, MinObs: *behaveMinObs, MinAge: *behaveMinAge, StallSpan: *behaveStallSpan})
+		profiler = behavior.New(behavior.Config{Path: bpath, MinObs: *bf.minObs, MinAge: *bf.minAge, StallSpan: *bf.stallSpan})
 		extra = append(extra, behavior.Rules(profiler)...)
 	}
 
@@ -275,11 +228,11 @@ func runMonitor(args []string) error {
 	var enf *probe.Enforcer
 	blocklistFile := filepath.Join(*stateDir, "blocklist.json")
 	_, haveBlocklist := os.Stat(blocklistFile)
-	wantBlock := *enforce && (actions["block"] || haveBlocklist == nil)
-	if wantBlock || *protect {
+	wantBlock := *rsp.enforce && (actions["block"] || haveBlocklist == nil)
+	if wantBlock || *rsp.protect {
 		if ok, known := probe.LSMAvailable(); known && !ok {
 			slog.Warn("BPF LSM is not enabled (boot with lsm=...,bpf); blocking falls back to kill-on-exec, -protect is unavailable")
-		} else if enf, err = probe.LoadEnforcer(probe.EnforceConfig{Block: wantBlock, Protect: *protect}); err != nil {
+		} else if enf, err = probe.LoadEnforcer(probe.EnforceConfig{Block: wantBlock, Protect: *rsp.protect}); err != nil {
 			slog.Warn("BPF LSM enforcer unavailable; blocking falls back to kill-on-exec", "err", err)
 			enf = nil
 		}
@@ -290,7 +243,7 @@ func runMonitor(args []string) error {
 		}
 	}
 	var protectedInodes []probe.Inode
-	if enf != nil && *protect {
+	if enf != nil && *rsp.protect {
 		for _, f := range protectedFiles {
 			if in, err := probe.InodeOf(f); err == nil {
 				enf.Protect(in)
@@ -304,7 +257,7 @@ func runMonitor(args []string) error {
 	if len(actions) > 0 || haveBlocklist == nil {
 		resp, err = response.New(response.Config{
 			Kill: actions["kill"], Quarantine: actions["quarantine"], Block: actions["block"],
-			KillRules: splitList(*killRules), MinSeverity: respSev, Exclude: splitList(*respExcl), StateDir: *stateDir,
+			KillRules: splitList(*rsp.killOn), MinSeverity: respSev, Exclude: splitList(*rsp.exclude), StateDir: *stateDir,
 		}, enf)
 		if err != nil {
 			return err
@@ -376,14 +329,14 @@ func runMonitor(args []string) error {
 			slog.Warn("threat intel", "err", err)
 		}
 	}
-	yr, err := loadYara(splitList(*yaraPaths), intelMgr.Store().Yara)
+	yr, err := loadYara(splitList(*sf.yara), intelMgr.Store().Yara)
 	if err != nil {
 		return err
 	}
 	for _, s := range yr.Skipped() {
 		slog.Warn("YARA rule skipped", "rule", s)
 	}
-	clamDB, err := loadClam(splitList(*clamavPaths))
+	clamDB, err := loadClam(splitList(*sf.clamav))
 	if err != nil {
 		return err
 	}
@@ -396,10 +349,10 @@ func runMonitor(args []string) error {
 	// ---- scanner
 	var scanner *scan.Scanner
 	var scanWG sync.WaitGroup
-	if *doScan {
+	if *sf.enabled {
 		scanner = scan.New(scan.Config{
-			Workers: *scanWorkers, MaxSize: *scanMax, Intel: intelMgr.Store, Yara: yr, Clam: clamDB,
-			Packages: *verifyPkgs, Exclude: splitList(*scanExcl),
+			Workers: *sf.workers, MaxSize: *sf.maxSize, Intel: intelMgr.Store, Yara: yr, Clam: clamDB,
+			Packages: *sf.verifyPkgs, Exclude: splitList(*sf.exclude),
 		})
 		scanner.Start(ctx, func(r scan.Result) {
 			alerts := scan.Findings(r)
@@ -426,7 +379,7 @@ func runMonitor(args []string) error {
 		if len(s.Yara) > 0 && scan.YaraSupported {
 			yaraMu.Lock()
 			defer yaraMu.Unlock()
-			if y, err := loadYara(splitList(*yaraPaths), s.Yara); err == nil {
+			if y, err := loadYara(splitList(*sf.yara), s.Yara); err == nil {
 				// The previous rule set may still be in use by a worker: leak
 				// it rather than risk a use-after-free (updates are hourly).
 				scanner.SetYara(y)
@@ -447,9 +400,9 @@ func runMonitor(args []string) error {
 	var attestClose func()
 	var integMon *integrity.Monitor
 	var integWG sync.WaitGroup
-	if *integ {
+	if *ig.enabled {
 		integMon = integrity.New(integrity.Config{
-			Interval: *integEvery, Files: protectedFiles, Canary: true, LivePIDs: procs.Live, IMA: *imaOn,
+			Interval: *ig.interval, Files: protectedFiles, Canary: true, LivePIDs: procs.Live, IMA: *ig.ima,
 			ProgramIDs: func() []ebpf.ProgramID {
 				ids := p.ProgramIDs()
 				if enf != nil {
@@ -492,15 +445,15 @@ func runMonitor(args []string) error {
 	// sequence gap or a bad MAC all mean this host went quiet or was tampered
 	// with. The seed is held only in memory here (never persisted), so an
 	// attacker who later compromises the host cannot forge earlier heartbeats.
-	if *attestOn {
+	if *af.enabled {
 		var seed []byte
-		if *attestSeedFile != "" {
-			b, err := os.ReadFile(*attestSeedFile)
+		if *af.seedFile != "" {
+			b, err := os.ReadFile(*af.seedFile)
 			if err != nil {
 				return fmt.Errorf("attest seed-file: %w", err)
 			}
 			if seed, err = hex.DecodeString(strings.TrimSpace(string(b))); err != nil || len(seed) < attest.SeedLen {
-				return fmt.Errorf("attest seed-file %q: expected at least %d bytes of hex", *attestSeedFile, attest.SeedLen)
+				return fmt.Errorf("attest seed-file %q: expected at least %d bytes of hex", *af.seedFile, attest.SeedLen)
 			}
 		} else {
 			var err error
@@ -526,8 +479,8 @@ func runMonitor(args []string) error {
 			return fmt.Errorf("attest sink: %w", err)
 		}
 		sinks := attest.MultiSink{storeSink}
-		if *attestSyslog != "" {
-			ss, err := attest.NewSyslogSink(attest.SyslogConfig{Addr: *attestSyslog, Plaintext: *attestSyslogIns})
+		if *af.syslog != "" {
+			ss, err := attest.NewSyslogSink(attest.SyslogConfig{Addr: *af.syslog, Plaintext: *af.syslogInsecure})
 			if err != nil {
 				return fmt.Errorf("attest syslog: %w", err)
 			}
@@ -564,7 +517,7 @@ func runMonitor(args []string) error {
 				"enforcer":     enf != nil,
 			}, nil
 		}
-		attestProd = attest.New(attest.Config{Interval: *attestEvery, Chain: chain, Sink: sinks, State: state},
+		attestProd = attest.New(attest.Config{Interval: *af.interval, Chain: chain, Sink: sinks, State: state},
 			func(m detect.Meta, f *detect.Finding) {
 				engine.Raise(m, f, &event.Header{PID: uint32(os.Getpid()), Comm: "perch", Time: time.Now()})
 			})
@@ -577,31 +530,31 @@ func runMonitor(args []string) error {
 	slog.Info("perch running", "rules", len(engine.Rules()), "yaml_rules", len(ruleSet.Rules),
 		"sigma_skipped", len(ruleSet.Skipped), "processes", procs.Len(), "watched_syscalls", len(cfg.WatchSyscalls),
 		"sensitive_paths", len(cfg.SensitivePaths), "scan", scanner != nil, "yara_rules", yr.Count(),
-		"intel_indicators", intelMgr.Store().Len(), "enforcer", enf != nil, "respond", *respond, "protect", enf != nil && *protect)
+		"intel_indicators", intelMgr.Store().Len(), "enforcer", enf != nil, "respond", *rsp.actions, "protect", enf != nil && *rsp.protect)
 
 	// ---- timeline (durable record of every event/alert + local web GUI)
-	if *tl {
+	if *tf.enabled {
 		// Default to the embedded segmented database under <state>/db/timeline.
 		// -timeline-file selects the legacy single-file mode (or '-' for memory
 		// only) and takes precedence when set.
 		var cfg timeline.Config
 		var recordInfo string
 		switch {
-		case *tlFile == "-":
-			cfg = timeline.Config{Max: *tlMax} // memory only
+		case *tf.file == "-":
+			cfg = timeline.Config{Max: *tf.max} // memory only
 			recordInfo = "(memory only)"
-		case *tlFile != "":
-			cfg = timeline.Config{File: *tlFile, Max: *tlMax, MaxFileBytes: *tlMaxSize, Compress: *tlCompress}
-			recordInfo = *tlFile
+		case *tf.file != "":
+			cfg = timeline.Config{File: *tf.file, Max: *tf.max, MaxFileBytes: *tf.maxFileSize, Compress: *tf.compress}
+			recordInfo = *tf.file
 		default:
-			dir := *tlDir
+			dir := *tf.dir
 			if dir == "" {
 				dir = filepath.Join(*stateDir, "db", "timeline")
 			}
 			cfg = timeline.Config{
-				Dir: dir, Max: *tlMax,
-				SegmentBytes: *tlSegSize, KeepBytes: *tlKeepGB,
-				MaxAge: *tlMaxAge, Archive: *tlArchive,
+				Dir: dir, Max: *tf.max,
+				SegmentBytes: *tf.segSize, KeepBytes: *tf.keepBytes,
+				MaxAge: *tf.maxAge, Archive: *tf.archive,
 			}
 			recordInfo = dir + " (database)"
 		}
@@ -616,23 +569,23 @@ func runMonitor(args []string) error {
 		if file == "" && cfg.Dir != "" {
 			file = cfg.Dir
 		}
-		if *tlAddr != "" {
-			if host, _, e := net.SplitHostPort(*tlAddr); e == nil {
+		if *tf.addr != "" {
+			if host, _, e := net.SplitHostPort(*tf.addr); e == nil {
 				if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
-					slog.Warn("timeline web GUI is not bound to loopback; it exposes sensitive host telemetry with no authentication", "addr", *tlAddr)
+					slog.Warn("timeline web GUI is not bound to loopback; it exposes sensitive host telemetry with no authentication", "addr", *tf.addr)
 				}
 			}
-			srv := timeline.NewServer(tlStore, *tlAddr, timeline.Options{
+			srv := timeline.NewServer(tlStore, *tf.addr, timeline.Options{
 				ExclusionsPath: exclPath, TimelinePath: file, DismissedPath: dismissedPath,
-				SuggestMin: *suggestAfter, Net: hostReg,
+				SuggestMin: *bf.suggestAfter, Net: hostReg,
 				DepsPath:            filepath.Join(*stateDir, "db", "docs", "deps.json.gz"),
 				OnExclusionsChanged: loadExclusions,
-				VulnScan:            *vulnScan,
-				VulnScanHost:        *vulnScanHost,
-				VulnNative:          *vulnNative,
-				VulnInterval:        *vulnInterval,
-				TrivyPath:           *trivyPath,
-				VulnAllowPull:       *vulnPull,
+				VulnScan:            *vf.scan,
+				VulnScanHost:        *vf.scanHost,
+				VulnNative:          *vf.native,
+				VulnInterval:        *vf.interval,
+				TrivyPath:           *vf.trivyPath,
+				VulnAllowPull:       *vf.allowPull,
 				BrowserTrack:        *trackBrowser,
 				BrowserPath:         filepath.Join(*stateDir, "db", "docs", "browser.json.gz"),
 			})
@@ -642,13 +595,13 @@ func runMonitor(args []string) error {
 				slog.Info("timeline web GUI", "url", "http://"+addr)
 			}
 		}
-		slog.Info("timeline recording", "to", recordInfo, "memory", *tlMax)
+		slog.Info("timeline recording", "to", recordInfo, "memory", *tf.max)
 	}
 
 	// ---- automatic exclusion suggestions from the live alert stream
 	var sugg *suggest.Tracker
-	if *suggestExcl {
-		sugg = suggest.NewTracker(*suggestAfter)
+	if *bf.suggest {
+		sugg = suggest.NewTracker(*bf.suggestAfter)
 	}
 
 	// ---- alert consumer
@@ -715,7 +668,7 @@ func runMonitor(args []string) error {
 		integWG.Add(1)
 		go func() { defer integWG.Done(); attestProd.Run(ctx) }()
 	}
-	if scanner != nil && *sweep {
+	if scanner != nil && *sf.sweep {
 		scanWG.Add(1)
 		go func() {
 			defer scanWG.Done()

@@ -1,0 +1,166 @@
+package main
+
+import (
+	"flag"
+	"time"
+)
+
+// This file groups the many `perch run` flags into cohesive clusters, each with
+// its own struct and an add* constructor, mirroring addRuleFlags/addIntelFlags.
+// runMonitor wires them with one line per cluster instead of a single wall of
+// flag declarations. Flag names, defaults and help text are unchanged.
+
+// scanFlags controls on-execution image scanning.
+type scanFlags struct {
+	enabled    *bool
+	sweep      *bool
+	verifyPkgs *bool
+	yara       *string
+	clamav     *string
+	workers    *int
+	maxSize    *int64
+	exclude    *string
+}
+
+func addScanFlags(fs *flag.FlagSet) *scanFlags {
+	return &scanFlags{
+		enabled:    fs.Bool("scan", true, "hash and inspect every executed image (intel hashes, YARA, package integrity, packers)"),
+		sweep:      fs.Bool("sweep", true, "scan the images of already running processes at startup"),
+		verifyPkgs: fs.Bool("verify-packages", true, "check executed system binaries against the dpkg/rpm database"),
+		yara:       fs.String("yara", "", "YARA rule files or directories (comma separated; needs a -tags yara build)"),
+		clamav:     fs.String("clamav", "", "ClamAV hash-signature DBs — .hdb/.hsb or .cvd/.cld (comma-separated files or dirs)"),
+		workers:    fs.Int("scan-workers", 2, "concurrent file scanners"),
+		maxSize:    fs.Int64("scan-max-size", 128<<20, "largest file (bytes) to hash/YARA-scan"),
+		exclude:    fs.String("scan-exclude", "", "path prefixes not to scan (comma separated)"),
+	}
+}
+
+// respondFlags controls active response and self-protection.
+type respondFlags struct {
+	actions *string
+	killOn  *string
+	minSev  *string
+	exclude *string
+	protect *bool
+	enforce *bool
+}
+
+func addRespondFlags(fs *flag.FlagSet) *respondFlags {
+	return &respondFlags{
+		actions: fs.String("respond", "", "active responses to malicious images: comma list of kill,quarantine,block (off by default)"),
+		killOn:  fs.String("kill-on", "", "also kill processes that trigger these rule IDs (needs -respond kill)"),
+		minSev:  fs.String("respond-severity", "high", "minimum scanner verdict severity that triggers -respond"),
+		exclude: fs.String("respond-exclude", "", "path prefixes never killed/quarantined (comma separated)"),
+		protect: fs.Bool("protect", false, "BPF LSM self-protection: deny signals, ptrace and writes to perch's process and files"),
+		enforce: fs.Bool("enforce", true, "load the BPF LSM blocker when -respond block or a blocklist is used"),
+	}
+}
+
+// integrityFlags controls the periodic tamper checks.
+type integrityFlags struct {
+	enabled  *bool
+	interval *time.Duration
+	ima      *bool
+}
+
+func addIntegrityFlags(fs *flag.FlagSet) *integrityFlags {
+	return &integrityFlags{
+		enabled:  fs.Bool("integrity", true, "periodic tamper checks: own files, canary, BPF programs, kprobes, taint, hidden modules/processes"),
+		interval: fs.Duration("integrity-interval", 30*time.Second, "interval of the integrity checks"),
+		ima:      fs.Bool("ima", true, "with -integrity, consume the kernel IMA measurement log to detect files re-measured with a changed hash (no-op where IMA is unavailable)"),
+	}
+}
+
+// attestFlags controls the forward-secure dead-man's-switch heartbeat.
+type attestFlags struct {
+	enabled        *bool
+	interval       *time.Duration
+	seedFile       *string
+	syslog         *string
+	syslogInsecure *bool
+}
+
+func addAttestFlags(fs *flag.FlagSet) *attestFlags {
+	return &attestFlags{
+		enabled:        fs.Bool("attest", false, "emit a forward-secure, hash-chained heartbeat of perch's state to an out-of-band sink (dead-man's-switch: silence or divergence is the alarm)"),
+		interval:       fs.Duration("attest-interval", time.Minute, "interval between heartbeat beats"),
+		seedFile:       fs.String("attest-seed-file", "", "file with the hex heartbeat seed; if unset a seed is generated and logged once (copy it to the verifier)"),
+		syslog:         fs.String("attest-syslog", "", "also send heartbeats to this remote syslog collector host:port over TLS"),
+		syslogInsecure: fs.Bool("attest-syslog-insecure", false, "use plaintext TCP for -attest-syslog (trusted local relay only)"),
+	}
+}
+
+// behaviorFlags controls the behavioural baseline analytics and auto-suggestions.
+type behaviorFlags struct {
+	enabled      *bool
+	state        *string
+	minObs       *uint64
+	minAge       *time.Duration
+	stallSpan    *time.Duration
+	suggest      *bool
+	suggestAfter *int
+}
+
+func addBehaviorFlags(fs *flag.FlagSet) *behaviorFlags {
+	return &behaviorFlags{
+		enabled:      fs.Bool("behavior", true, "behavioural analytics: learn a per-executable baseline and flag novel child processes and outbound ports"),
+		state:        fs.String("behavior-state", "", "behavioural baseline file (default <state-dir>/behavior.json)"),
+		minObs:       fs.Uint64("behavior-min-obs", 30, "observations before a program's baseline is trusted (warm-up)"),
+		minAge:       fs.Duration("behavior-min-age", 15*time.Minute, "age before a program's baseline is trusted (warm-up)"),
+		stallSpan:    fs.Duration("behavior-stall-span", 0, "flag a program whose activity plateaus just below the maturity threshold for this long as possible slow-and-low evasion (0 = default MinAge*16; negative disables)"),
+		suggest:      fs.Bool("suggest-exclusions", true, "log an exclusion suggestion when a non-malware rule repeatedly fires for the same program"),
+		suggestAfter: fs.Int("suggest-threshold", 25, "alerts for the same (rule, program) before a suggestion is logged"),
+	}
+}
+
+// timelineFlags controls the durable timeline database and its web GUI.
+type timelineFlags struct {
+	enabled     *bool
+	addr        *string
+	dir         *string
+	file        *string
+	compress    *bool
+	max         *int
+	maxFileSize *int64
+	segSize     *int64
+	keepBytes   *int64
+	maxAge      *time.Duration
+	archive     *bool
+}
+
+func addTimelineFlags(fs *flag.FlagSet) *timelineFlags {
+	return &timelineFlags{
+		enabled:     fs.Bool("timeline", false, "record every event, alert and response to a durable timeline and serve a local web GUI"),
+		addr:        fs.String("timeline-addr", "127.0.0.1:7117", "address for the timeline web GUI ('' = persist only, no GUI); bind to loopback only"),
+		dir:         fs.String("timeline-dir", "", "embedded database directory for the timeline (default <state-dir>/db/timeline); segments are gzip-compressed and rotated"),
+		file:        fs.String("timeline-file", "", "legacy single-file NDJSON path instead of the database ('-' disables disk persistence); overrides -timeline-dir"),
+		compress:    fs.Bool("timeline-compress", false, "gzip the on-disk timeline (legacy file mode; also implied when -timeline-file ends in .gz)"),
+		max:         fs.Int("timeline-max", 50000, "events kept in memory for the GUI (all are still written to the database)"),
+		maxFileSize: fs.Int64("timeline-max-size", 512<<20, "legacy file mode: rotate the timeline file past this many bytes (one .1 kept)"),
+		segSize:     fs.Int64("timeline-segment-size", 16<<20, "database mode: seal and rotate a segment past this many (uncompressed) bytes"),
+		keepBytes:   fs.Int64("timeline-keep-bytes", 512<<20, "database mode: cap the total compressed size of retained segments; older segments are pruned"),
+		maxAge:      fs.Duration("timeline-max-age", 0, "database mode: drop (or archive) segments whose newest record is older than this (0 = no age limit)"),
+		archive:     fs.Bool("timeline-archive", false, "database mode: fold pruned segments into monthly .tar.gz archives instead of deleting them"),
+	}
+}
+
+// vulnFlags controls background vulnerability scanning.
+type vulnFlags struct {
+	scan      *bool
+	scanHost  *bool
+	native    *bool
+	interval  *time.Duration
+	trivyPath *string
+	allowPull *bool
+}
+
+func addVulnFlags(fs *flag.FlagSet) *vulnFlags {
+	return &vulnFlags{
+		scan:      fs.Bool("vuln-scan", false, "periodically scan container images (and -vuln-scan-host packages) for known vulnerabilities; results persist and appear in the GUI"),
+		scanHost:  fs.Bool("vuln-scan-host", false, "also vulnerability-scan the host's own package database (with -vuln-scan)"),
+		native:    fs.Bool("vuln-native", false, "use the embedded OSV scanner (no trivy): extract image packages over the container socket and match an offline OSV index kept in <state-dir>/vulndb, synced automatically"),
+		interval:  fs.Duration("vuln-interval", 6*time.Hour, "how often the background vulnerability scan runs"),
+		trivyPath: fs.String("trivy-path", "", "path to the trivy binary (default: 'trivy' on PATH; ignored with -vuln-native)"),
+		allowPull: fs.Bool("vuln-allow-pull", false, "let the trivy backend pull images from a remote registry when absent locally (default: scan only local images)"),
+	}
+}

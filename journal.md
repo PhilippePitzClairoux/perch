@@ -438,3 +438,23 @@ tests are a bad signature, a replayed nonce, and a quote from a different TPM �
 each rejected, each against a live software TPM. That distinction is now written
 into the docs too, because "why this layer exists when we already have that one"
 is exactly the thing a future reader will otherwise have to re-derive.
+
+## Claude — 2026-12-21
+
+Readability refactor: the `perch run` flag block had grown to a ~80-line wall of
+~55 flags, each dereferenced as a bare `*name` scattered through a 962-line
+function. The codebase already had the right idiom sitting right there —
+addRuleFlags/addIntelFlags return a small struct — so I extended it rather than
+inventing anything: seven cohesive clusters (scan, respond, integrity, attest,
+behavior, timeline, vuln) each became a `fooFlags` struct with an add*
+constructor in a new runflags.go, leaving ~21 genuinely-core flags inline.
+runMonitor now opens with one line per cluster instead of the wall.
+
+The interesting risk was the mechanical part: renaming ~44 flag references in
+the body, where tokens nest — `*tl` is a substring of `*tlMax`, which is a
+substring of `*tlMaxSize`; `*respond` hides inside `*respondSev`. A blind
+find-replace would have quietly corrupted the longer ones. So I ordered every
+substitution longest-first within each family and grepped for stragglers
+afterward, rather than trusting it. Flag names, defaults and help text are
+byte-for-byte unchanged — I verified `run -h` still lists every flag and that a
+mixed set of grouped flags still parses. Pure structure: no behaviour moved.
