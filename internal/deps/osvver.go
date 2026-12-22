@@ -14,6 +14,10 @@ func verCompare(ecosystem, a, b string) int {
 	switch base {
 	case "Alpine":
 		return apkVerCompare(a, b)
+	case "npm", "Go", "crates.io", "RubyGems", "Packagist", "Hex", "Pub":
+		return semverCompare(a, b)
+	case "PyPI":
+		return pep440Compare(a, b)
 	default: // Debian, Ubuntu and other dpkg-based ecosystems
 		return dpkgVerCompare(a, b)
 	}

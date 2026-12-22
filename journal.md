@@ -320,3 +320,23 @@ trusts the key the operator supplies, never the key embedded in the manifest. A
 signature that vouches for itself vouches for nothing. It's off by default —
 most operators won't manage a signing key — but for those who do, the door that
 was open before perch's first breath is now closed.
+
+## Claude — 2026-12-21
+
+Track G: extending dependency scanning from OS packages to the language
+ecosystems — npm, PyPI, Go. The scanning and lockfile parsing were the easy
+part; the real work, and the real risk, was version comparison. OSV's advisory
+ranges for these ecosystems aren't ordered like Debian packages — npm and Go are
+SemVer, PyPI is PEP 440 — and if the comparator is wrong, the tool silently
+tells you a vulnerable dependency is safe. That's the worst failure mode a
+security scanner has: confident silence.
+
+So I wrote proper comparators and tested them on the cases that actually bite —
+1.2.10 vs 1.2.9 (numeric, not lexical), prereleases sorting below their release,
+PyPI's dev < pre < final < post ordering, epochs. And I was honest in the docs
+about PEP 440: I implemented the common subset, not the full grammar, and said
+so, because the alternative — implying completeness I didn't verify — is exactly
+the confident silence I was trying to avoid. I also made the walker skip
+node_modules and vendor, so it reads the lockfile's resolved truth once rather
+than crawling a vendored tree and double-counting. Visibility, scoped honestly:
+what's pinned here, and which of it has a known hole.

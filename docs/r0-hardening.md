@@ -239,6 +239,18 @@ upstream.
 
 ## Track G — dependency-scanning breadth (posture only)
 
+> **Status: implemented.** `verCompare` now dispatches npm/Go (and
+> crates.io/RubyGems/Packagist/Hex/Pub) to a SemVer comparator and PyPI to a
+> PEP 440 comparator (`internal/deps/langver.go`), so OSV's language-ecosystem
+> ranges match correctly. `internal/deps/lockfiles.go` parses
+> `package-lock.json` (v1/v2/v3), `requirements.txt` (exact `==` pins) and
+> `go.sum` into `(ecosystem,name,version)` tuples and matches them against the
+> offline OSV index, skipping vendored `node_modules`/`vendor` trees. CLI:
+> `perch deps -lockfiles DIR` (needs `perch vulndb sync -ecosystems npm,PyPI,Go`
+> first). Kept to visibility/supply-chain, not a runtime mechanism. Comparators
+> are tested; note the PEP 440 implementation is a pragmatic subset (epoch,
+> release, a/b/rc pre-releases, .post, .dev) rather than the full grammar.
+
 Kept narrow: visibility/supply-chain, not a runtime r0 mechanism.
 
 - **G1 · Extend OSV sync to npm / PyPI / Go ecosystems** (OSV-native).

@@ -960,6 +960,7 @@ func runDeps(args []string) error {
 	vulndbDir := fs.String("vulndb", filepath.Join(defaultStateDir, "vulndb"), "OSV index directory for -native")
 	trivyPath := fs.String("trivy-path", "", "path to the trivy binary (default: 'trivy' on PATH)")
 	allowPull := fs.Bool("pull", false, "with -vuln (trivy), allow pulling images from a remote registry when absent locally (default: scan only local images)")
+	lockfiles := fs.String("lockfiles", "", "also scan language dependency lockfiles (package-lock.json, requirements.txt, go.sum) under this directory against the offline OSV index")
 	fs.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: perch deps [-json] [-no-images] [-no-crictl] [-no-containerd] [-vuln [-vuln-host] [-native]]")
 		fmt.Fprintln(os.Stderr, "inventory installed system packages (dpkg/rpm/apk/pacman) and container images (docker/podman/containerd/cri)")
@@ -996,6 +997,31 @@ func runDeps(args []string) error {
 		}
 		rep := deps.Scan(ctx, inv, so)
 		inv.Vulns = &rep
+	}
+
+	if *lockfiles != "" {
+		idx, err := deps.LoadOSV(*vulndbDir)
+		if err != nil {
+			return fmt.Errorf("lockfile scan needs the offline OSV index — run 'perch vulndb sync -ecosystems npm,PyPI,Go': %w", err)
+		}
+		pkgs, err := deps.ScanLockfiles(*lockfiles)
+		if err != nil {
+			return err
+		}
+		reports := deps.MatchLockPackages(idx, pkgs)
+		if inv.Vulns == nil {
+			inv.Vulns = &deps.VulnReport{Scanner: "osv-lockfiles", Available: true, ScannedAt: time.Now()}
+		}
+		inv.Vulns.Targets = append(inv.Vulns.Targets, reports...)
+		// Recompute the top-level severity summary across all targets.
+		sum := map[string]int{}
+		for _, t := range inv.Vulns.Targets {
+			for sev, n := range t.Summary {
+				sum[sev] += n
+			}
+		}
+		inv.Vulns.Summary = sum
+		fmt.Fprintf(os.Stderr, "scanned %d lockfile dependency pin(s) under %s\n", len(pkgs), *lockfiles)
 	}
 
 	if *jsonOut {
