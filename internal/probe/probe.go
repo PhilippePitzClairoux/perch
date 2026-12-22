@@ -15,8 +15,6 @@ import (
 	"unsafe"
 
 	"github.com/cilium/ebpf"
-	"github.com/cilium/ebpf/asm"
-	"github.com/cilium/ebpf/btf"
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
 	"github.com/cilium/ebpf/rlimit"
@@ -94,6 +92,12 @@ var hookOps = map[perchFileHook]string{
 	perchFileHookFILE_MKNOD: "mknod", perchFileHookFILE_XATTR: "setxattr",
 }
 
+var securityOps = map[perchSecurityOp]string{
+	perchSecurityOpSEC_PROCESS_ACCESS: event.ProcessAccess, perchSecurityOpSEC_DEVICE_OPEN: event.DeviceOpen,
+	perchSecurityOpSEC_RAW_SOCKET: event.RawSocket, perchSecurityOpSEC_SOCKET_ACCESS: event.SocketAccess,
+	perchSecurityOpSEC_USERNS_CREATE: event.UsernsCreate,
+}
+
 func fop(kind perchFileOpKind, path, path2, flags, mode uint8) perchFileOp {
 	return perchFileOp{Kind: uint8(kind), PathArg: path, Path2Arg: path2, FlagsArg: flags, ModeArg: mode}
 }
@@ -109,6 +113,11 @@ type Config struct {
 	// SensitivePaths are path prefixes; opening anything under them
 	// produces an event.File.
 	SensitivePaths []SensitivePath
+	// Sockets are unix socket paths; connecting to one produces an
+	// event.Security.
+	Sockets []string
+	// LSM prefers BPF LSM programs where a hook has one.
+	LSM bool
 }
 
 // SensitivePath is a monitored path prefix.
@@ -120,10 +129,14 @@ type SensitivePath struct {
 
 // Probe owns the loaded eBPF objects and attached links.
 type Probe struct {
-	objs     perchObjects
+	objs     coreObjects
 	links    []link.Link
 	reader   *ringbuf.Reader
 	bootTime time.Time
+
+	// LSMHooks and TraceHooks count the hooks attached to the BPF LSM and,
+	// instead or for lack of an LSM hook, to fentry and kprobes.
+	LSMHooks, TraceHooks int
 }
 
 // Load loads and attaches all eBPF programs.
@@ -141,21 +154,31 @@ func Load(cfg Config) (*Probe, error) {
 		return nil, err
 	}
 
-	kernel, err := btf.LoadKernelSpec()
-	if err != nil {
-		return nil, fmt.Errorf("kernel BTF: %w", err)
-	}
-	stubMissing(spec, func(name string) bool {
-		var f *btf.Func
-		return kernel.TypeByName(name, &f) == nil
-	})
-
 	p := &Probe{bootTime: BootTime()}
-	if err := spec.LoadAndAssign(&p.objs, nil); err != nil {
+	core := spec.Copy()
+	for _, h := range hooks {
+		delete(core.Programs, h.lsm)
+		for _, name := range h.fallback {
+			delete(core.Programs, name)
+		}
+	}
+	delete(core.Programs, "lsm_check")
+	coll, err := ebpf.NewCollection(core)
+	if err != nil {
 		var ve *ebpf.VerifierError
 		if errors.As(err, &ve) {
 			return nil, fmt.Errorf("verifier: %+v", ve)
 		}
+		return nil, fmt.Errorf("load objects: %w", err)
+	}
+	defer coll.Close() // what Assign leaves
+	maps := map[string]*ebpf.Map{}
+	for name, m := range coll.Maps {
+		if !strings.HasPrefix(name, ".") { // .rodata is each collection's own
+			maps[name] = m
+		}
+	}
+	if err := coll.Assign(&p.objs); err != nil {
 		return nil, fmt.Errorf("load objects: %w", err)
 	}
 
@@ -167,6 +190,7 @@ func Load(cfg Config) (*Probe, error) {
 		p.Close()
 		return nil, err
 	}
+	p.attachHooks(spec, maps, cfg.LSM)
 
 	p.reader, err = ringbuf.NewReader(p.objs.Events)
 	if err != nil {
@@ -174,17 +198,6 @@ func Load(cfg Config) (*Probe, error) {
 		return nil, fmt.Errorf("ringbuf reader: %w", err)
 	}
 	return p, nil
-}
-
-// stubMissing replaces the programs whose kernel function does not exist, as
-// one of them would stop all from loading. Attaching a stub fails.
-func stubMissing(spec *ebpf.CollectionSpec, has func(string) bool) {
-	for name, prog := range spec.Programs {
-		if fn, ok := strings.CutPrefix(prog.SectionName, "fentry/"); ok && !has(fn) {
-			spec.Programs[name] = &ebpf.ProgramSpec{Name: name, Type: ebpf.SocketFilter, License: "GPL",
-				Instructions: asm.Instructions{asm.Mov.Imm(asm.R0, 0), asm.Return()}}
-		}
-	}
 }
 
 // setCommon sets the globals of bpf/common.h: our own tgid and, inside a
@@ -255,6 +268,10 @@ func (p *Probe) configure(cfg Config) error {
 			modes[sp.Prefix] = uint8(perchPathModePATH_WRITE)
 		}
 	}
+	for _, path := range cfg.Sockets {
+		modes[path] |= uint8(perchPathModePATH_SOCKET)
+	}
+	inheritModes(modes)
 	if len(modes) > maxSensitivePaths {
 		return fmt.Errorf("%d sensitive path prefixes, at most %d are supported "+
 			"(reduce -paths/-write-paths or the number of file-rule paths; are you loading a large third-party rule corpus?)",
@@ -277,6 +294,21 @@ func (p *Probe) configure(cfg Config) error {
 	return nil
 }
 
+// inheritModes adds to each prefix the modes of the shorter ones it is under,
+// because the kernel only finds the longest.
+func inheritModes(modes map[string]uint8) {
+	var above []string // the prefixes of the current one, shortest first
+	for _, path := range slices.Sorted(maps.Keys(modes)) {
+		for len(above) > 0 && !strings.HasPrefix(path, above[len(above)-1]) {
+			above = above[:len(above)-1]
+		}
+		if len(above) > 0 {
+			modes[path] |= modes[above[len(above)-1]]
+		}
+		above = append(above, path)
+	}
+}
+
 func (p *Probe) attach() error {
 	add := func(l link.Link, err error, what string) error {
 		if err != nil {
@@ -293,7 +325,7 @@ func (p *Probe) attach() error {
 		p.links = append(p.links, l)
 	}
 
-	o := &p.objs.perchPrograms
+	o := &p.objs
 	// BTF-enabled raw tracepoints: no tracefs/debugfs needed.
 	l, err := link.AttachTracing(link.TracingOptions{Program: o.HandleExec})
 	if err := add(l, err, "sched_process_exec"); err != nil {
@@ -319,19 +351,6 @@ func (p *Probe) attach() error {
 	l, err = link.AttachRawTracepoint(link.RawTracepointOptions{Name: "module_load", Program: o.HandleModuleLoad})
 	optional(l, err, "module_load") // absent from kernels without modules
 
-	// Without these, files are only recognised by the path the caller gave.
-	for what, prog := range map[string]*ebpf.Program{
-		"security_file_open": o.ResolvedOpen, "security_path_unlink": o.ResolvedUnlink,
-		"security_path_rename": o.ResolvedRename, "security_path_link": o.ResolvedLink,
-		"security_path_symlink": o.ResolvedSymlink, "security_path_mknod": o.ResolvedMknod,
-		"security_path_chmod": o.ResolvedChmod, "security_path_chown": o.ResolvedChown,
-		"security_path_truncate": o.ResolvedTruncate, "vfs_utimes": o.ResolvedUtimes,
-		"security_inode_setxattr": o.ResolvedSetxattr, "security_inode_set_acl": o.ResolvedSetAcl,
-	} {
-		l, err = link.AttachTracing(link.TracingOptions{Program: prog})
-		optional(l, err, what)
-	}
-
 	l, err = link.Kprobe("tcp_connect", o.HandleTcpConnect, nil)
 	if err := add(l, err, "tcp_connect"); err != nil {
 		return err
@@ -340,12 +359,6 @@ func (p *Probe) attach() error {
 	if err := add(l, err, "inet_csk_accept"); err != nil {
 		return err
 	}
-	l, err = link.Kprobe("inet_listen", o.HandleListen, nil)
-	optional(l, err, "inet_listen")
-	l, err = link.Kprobe("udp_sendmsg", o.HandleUdpSendmsg, nil)
-	optional(l, err, "udp_sendmsg")
-	l, err = link.Kprobe("udpv6_sendmsg", o.HandleUdpv6Sendmsg, nil)
-	optional(l, err, "udpv6_sendmsg")
 	return nil
 }
 
@@ -357,7 +370,10 @@ func (p *Probe) Close() error {
 	for _, l := range p.links {
 		l.Close()
 	}
-	return p.objs.Close()
+	for _, prog := range p.objs.programs() {
+		prog.Close()
+	}
+	return p.objs.perchMaps.Close()
 }
 
 // Run reads events from the ring buffer and sends them to out until Close
@@ -509,7 +525,31 @@ func (p *Probe) decode(raw []byte) (event.Event, error) {
 		if err := load(raw, &e); err != nil {
 			return nil, err
 		}
-		return &moduleLoad{Header: p.hdr(&e.Hdr), name: cstr(e.Name[:])}, nil
+		return &moduleLoad{Header: p.hdr(&e.Hdr), name: cstr(e.Name[:]), file: cstr(e.Path[:])}, nil
+
+	case event.Type(perchEventTypeEVENT_BPF):
+		var e perchBpfEvent
+		if err := load(raw, &e); err != nil {
+			return nil, err
+		}
+		return &bpfCall{Header: p.hdr(&e.Hdr), info: syscalls.BPF{Cmd: e.Cmd, Type: e.Type, Name: cstr(e.Name[:])}}, nil
+
+	case event.TypeSecurity:
+		var e perchSecurityEvent
+		if err := load(raw, &e); err != nil {
+			return nil, err
+		}
+		s := &event.Security{
+			Header: p.hdr(&e.Hdr), Op: securityOps[perchSecurityOp(e.Op)], Syscall: syscalls.Name(uint64(e.Nr)),
+			Target: e.Target, TargetComm: cstr(e.TargetComm[:]), Object: cstr(e.Object[:]), Flags: e.Flags,
+		}
+		switch s.Op {
+		case event.DeviceOpen:
+			s.Device, s.Disk = fmt.Sprintf("%d:%d", e.A, e.B), e.C != 0
+		case event.RawSocket:
+			s.Family, s.SockType, s.Protocol = e.A, e.B, e.C
+		}
+		return s, nil
 
 	case event.TypeNet:
 		var e perchNetEvent

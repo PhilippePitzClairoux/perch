@@ -35,15 +35,16 @@ var eventFields = map[string][]string{
 	"file": {"path", "path2", "paths", "nametype", "op", "syscall", "flags", "mode", "write",
 		"nr", "ret", "status", "success"},
 	"syscall": {"syscall", "nr", "arg0", "arg1", "arg2", "arg3", "arg4", "arg5", "str",
-		"arg0_hex", "arg1_hex", "arg2_hex", "arg3_hex", "ret", "status", "success", "module", "module_file"},
-	"enforce": {"action", "target", "object", "ino"},
-	"any":     {},
+		"arg0_hex", "arg1_hex", "arg2_hex", "arg3_hex", "ret", "status", "success", "module", "module_file", "bpf_type", "bpf_name"},
+	"security": {"op", "syscall", "target", "target_comm", "object", "device", "disk", "write", "flags", "family", "sock_type", "protocol"},
+	"enforce":  {"action", "target", "object", "ino"},
+	"any":      {},
 }
 
 var eventTypes = map[string]event.Type{
 	"exec": event.TypeExec, "exit": event.TypeExit, "fork": event.TypeFork,
 	"net": event.TypeNet, "file": event.TypeFile, "syscall": event.TypeSyscall,
-	"enforce": event.TypeEnforce,
+	"enforce": event.TypeEnforce, "security": event.TypeSecurity,
 }
 
 // FieldsFor lists the fields valid for an event kind.
@@ -303,12 +304,49 @@ func (r *resolver) get(f string) (any, bool) {
 			return strconv.FormatUint(e.Args[f[3]-'0'], 16), true
 		case "str":
 			return e.Str, e.Str != ""
+		case "bpf_type":
+			if e.BPF == nil {
+				return nil, false
+			}
+			return e.BPF.TypeName(), true
+		case "bpf_name":
+			if e.BPF == nil {
+				return nil, false
+			}
+			return e.BPF.Name, true
 		case "module":
 			return e.ModuleName(), e.ModuleName() != ""
 		case "module_file":
 			return e.ModuleFile, e.ModuleFile != ""
 		}
 		return result(f, e.Ret)
+	case *event.Security:
+		switch f {
+		case "op":
+			return e.Op, true
+		case "syscall":
+			return e.Syscall, true
+		case "target":
+			return int64(e.Target), e.Op == event.ProcessAccess
+		case "target_comm":
+			return e.TargetComm, e.Op == event.ProcessAccess
+		case "object":
+			return e.Object, e.Object != ""
+		case "device":
+			return e.Device, e.Device != ""
+		case "disk":
+			return e.Disk, true
+		case "write":
+			return e.Write(), true
+		case "flags":
+			return int64(e.Flags), true
+		case "family":
+			return e.FamilyName(), e.Op == event.RawSocket
+		case "sock_type":
+			return int64(e.SockType), e.Op == event.RawSocket
+		case "protocol":
+			return int64(e.Protocol), e.Op == event.RawSocket
+		}
 	case *event.Enforce:
 		switch f {
 		case "action":

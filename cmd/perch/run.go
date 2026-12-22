@@ -201,7 +201,8 @@ func runMonitor(args []string) error {
 	printer := output.New(printW, *cf.jsonOut)
 
 	// ---- telemetry configuration
-	cfg := probe.Config{WatchSyscalls: defaultWatch(), SensitivePaths: defaultPaths()}
+	cfg := probe.Config{WatchSyscalls: defaultWatch(), SensitivePaths: defaultPaths(),
+		Sockets: detect.ContainerSockets, LSM: *cf.lsm}
 	for name, mode := range integrity.WatchSyscalls {
 		if mode == "self0" {
 			if cfg.WatchSyscalls[name]&probe.WatchEmit == 0 {
@@ -561,7 +562,7 @@ func runMonitor(args []string) error {
 	}
 
 	slog.Info("perch running", "rules", len(engine.Rules()), "yaml_rules", len(ruleSet.Rules),
-		"sigma_skipped", len(ruleSet.Skipped), "processes", procs.Len(), "watched_syscalls", len(cfg.WatchSyscalls),
+		"sigma_skipped", len(ruleSet.Skipped), "processes", procs.Len(), "lsm_hooks", p.LSMHooks, "trace_hooks", p.TraceHooks, "watched_syscalls", len(cfg.WatchSyscalls),
 		"sensitive_paths", len(cfg.SensitivePaths), "scan", scanner != nil, "yara_rules", yr.Count(),
 		"intel_indicators", intelMgr.Store().Len(), "enforcer", enf != nil, "respond", *rsp.actions, "protect", enf != nil && *rsp.protect)
 

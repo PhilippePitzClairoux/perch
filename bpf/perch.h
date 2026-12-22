@@ -24,7 +24,9 @@ enum event_type {
 	EVENT_FILE    = 6,
 	EVENT_ENFORCE = 7, /* from enforce.bpf.c: an LSM hook denied something */
 	EVENT_SYSRET  = 8, /* return of a syscall reported before             */
-	EVENT_MODULE  = 9, /* the kernel accepted a module                    */
+	EVENT_MODULE  = 9, /* module file found, or module accepted           */
+	EVENT_SECURITY = 10, /* see enum security_op                          */
+	EVENT_BPF     = 11, /* what a reported bpf() call is about            */
 };
 
 enum net_dir {
@@ -92,6 +94,7 @@ enum file_hook {
 enum path_mode {
 	PATH_ANY   = 1 << 0, /* report any open           */
 	PATH_WRITE = 1 << 1, /* report opens for writing  */
+	PATH_SOCKET = 1 << 2, /* report connections to the unix socket */
 };
 
 struct event_hdr {
@@ -146,9 +149,37 @@ struct sysret_event {
 	struct arg_strs strs; /* those that could not be read on entry */
 };
 
+/* From the file being read (path) or the module being accepted (name). */
 struct module_event {
 	struct event_hdr hdr;
 	char name[MODULE_NAME_BUF];
+	char path[PATH_LEN];
+};
+
+struct bpf_event {
+	struct event_hdr hdr;
+	__u32 cmd;
+	__u32 type;     /* program or map type */
+	char  name[64]; /* of the program or map, or the path of a pin */
+};
+
+enum security_op {
+	SEC_PROCESS_ACCESS = 1, /* full access to the memory of another process */
+	SEC_DEVICE_OPEN    = 2, /* open of a disk or of physical memory */
+	SEC_RAW_SOCKET     = 3, /* packet or raw socket */
+	SEC_SOCKET_ACCESS  = 4, /* connection to a PATH_SOCKET */
+	SEC_USERNS_CREATE  = 5,
+};
+
+struct security_event {
+	struct event_hdr hdr;
+	__u32 op;
+	__u32 nr;       /* syscall */
+	__u32 target;   /* pid, for PROCESS_ACCESS */
+	__s32 flags;    /* open flags, for DEVICE_OPEN */
+	__u32 a, b, c;  /* device: major, minor, 1 if a disk; socket: family, type, protocol */
+	char  target_comm[TASK_COMM_LEN];
+	char  object[PATH_LEN]; /* device or socket path */
 };
 
 struct net_event {

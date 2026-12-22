@@ -24,7 +24,8 @@ An eBPF host monitor and lightweight EDR for Linux. Sensors written in C run in 
  │   └ sensitive opens (LPM)    │                  └───────────────────────────────┘
  │ kprobe tcp_connect           │
  │ kretprobe inet_csk_accept    │
- │ kprobe inet_listen           │
+ │ lsm files, listen, ptrace,   │
+ │   raw sockets, devices, bpf… │
  │ kprobe udp(v6)_sendmsg       │   ring buffer    │ scan    hashes, YARA, dpkg/rpm│
  ├──────────────────────────────┤ ───────────────▶ │ intel   OTX/STIX/MISP IoCs    │
  │ bpf/enforce.bpf.c (BPF LSM)  │                  │ response kill/quarantine/block│
@@ -114,7 +115,7 @@ dedup: 5m
 | **behavior** (`behaviorFlags`) | `-behavior` `-behavior-state` `-behavior-min-obs` `-behavior-min-age` `-behavior-stall-span` `-suggest-exclusions` `-suggest-threshold` |
 | **timeline** (`timelineFlags`) | `-timeline` `-gui` `-gui-auth` `-gui-user` `-timeline-addr` `-timeline-dir` `-timeline-file` `-timeline-compress` `-timeline-max` `-timeline-max-size` `-timeline-segment-size` `-timeline-keep-bytes` `-timeline-max-age` `-timeline-archive` |
 | **vuln** (`vulnFlags`) | `-vuln-scan` `-vuln-scan-host` `-vuln-native` `-vuln-interval` `-trivy-path` `-vuln-allow-pull` `-vuln-compose-root` |
-| **core** (`coreFlags`) | `-config` `-json` `-events` `-pid` `-min-severity` `-disable` `-dedup` `-stats` `-top` `-syscall-rate` `-watch` `-paths` `-list-rules` `-validate` `-list-fields` `-v` `-state-dir` `-control` `-exclusions` `-containers` `-show-excluded` `-resolve-hosts` `-browser` |
+| **core** (`coreFlags`) | `-config` `-json` `-events` `-pid` `-min-severity` `-disable` `-dedup` `-stats` `-top` `-syscall-rate` `-watch` `-paths` `-list-rules` `-validate` `-list-fields` `-v` `-lsm` `-state-dir` `-control` `-exclusions` `-containers` `-show-excluded` `-resolve-hosts` `-browser` |
 | rules / intel | `addRuleFlags` / `addIntelFlags` (`-rules` `-sigma` …, `-intel` `-intel-url` …) |
 
 Detailed per-flag reference:
@@ -122,12 +123,13 @@ Detailed per-flag reference:
 | flag | default | |
 |---|---|---|
 | `-config` | `/etc/perch/perch.yml` | configuration file, see above (`''` = none) |
-| `-events` | none | also print raw events: `exec,exit,fork,net,file,syscall,enforce` or `all` |
+| `-events` | none | also print raw events: `exec,exit,fork,net,file,syscall,security,enforce` or `all` |
 | `-pid` | 0 | only print raw events for this pid |
 | `-json` | false | JSON lines (`kind` = `alert` / `event` / `stats`) |
 | `-min-severity` | low | `info\|low\|medium\|high\|critical` |
 | `-disable` | | comma-separated rule IDs to turn off |
 | `-containers` | true | watch processes in containers too; `=false` ignores them entirely, including for the blocklist |
+| `-lsm` | true | observe through the BPF LSM where the kernel has it; `=false` uses fentry and kprobes (see [limitations](#design-notes--limitations)) |
 | `-exclusions` | `<state-dir>/exclusions.yml` | YAML allowlist that suppresses matching alerts and response (hot-reloaded) |
 | `-show-excluded` | false | print the full detail of excluded alerts (otherwise shown as a one-line INFO false-positive marker; never any response) |
 | `-dedup` | 1m | suppress repeats of the same (rule, key) |
@@ -455,7 +457,11 @@ sudo perch -rules rules/
 | `SETUID_ROOT_ATTEMPT` | MED | non-root process calls `set*uid/set*gid(0)` | T1548 |
 | `PTRACE_INJECTION` | HIGH | `PTRACE_ATTACH/SEIZE/POKE*/SETREGS` (LOW for debuggers, CRIT against sshd/sudo/agents) | T1055.008 |
 | `KERNEL_MODULE` | HIGH | `init_module`/`finit_module`/`delete_module` | T1547.006 |
-| `BPF_PROG_LOAD` | MED | eBPF program loaded by an unexpected process | T1014 |
+| `BPF_PROG_LOAD` | MED | eBPF program loaded by an unexpected process, with the program's name and type | T1014 |
+| `PROCESS_MEMORY_ACCESS` | HIGH | full access to another process by other means than `ptrace`, such as `/proc/PID/mem` or `pidfd_getfd` (LOW for debuggers and a parent's own child) | T1055.009, T1003.007 |
+| `RAW_DEVICE_ACCESS` | HIGH | a disk, `/dev/mem`, `/dev/kmem` or `/dev/port` opened by something other than a disk tool, whatever the device node is called | T1006, T1561 |
+| `RAW_SOCKET` | MED | packet or raw socket opened by an unexpected process (sniffing, forged packets) | T1040 |
+| `CONTAINER_SOCKET_ACCESS` | MED/HIGH | connection to the Docker, containerd, CRI-O or Podman socket by something other than their clients (HIGH for any program inside a container) | T1610, T1611 |
 | `CREDENTIAL_ACCESS` | HIGH | open of `/etc/shadow`, `gshadow`, SSH host keys or `~/.ssh/id_*` by unexpected processes | T1003.008 |
 | `PERSISTENCE_WRITE` | HIGH | write-open of cron, systemd units, `ld.so.preload` (CRIT), sudoers, PAM, shell rc files, `authorized_keys`, … | T1053, T1543, T1098.004, T1574.006 |
 | `SUSPICIOUS_LISTENER` | var | shell (CRIT), netcat/socat (HIGH) or ad-hoc `http.server` (LOW) listening | T1571 |
@@ -532,7 +538,7 @@ cmd/perch            CLI (run, scan, quarantine, block, intel, mitre, stop)
 
 ### Adding a rule
 
-Write a YAML rule if you can ([RULES.md](RULES.md)). For a Go rule, implement `detect.Rule` (`Meta()`) plus one or more of `ExecRule`, `NetRule`, `SyscallRule`, `FileRule` or `AnyRule`, then add it to `DefaultRules()` in `internal/detect/rules.go`. If a rule needs a syscall's arguments, add the syscall to `defaultWatch()` in `cmd/perch/run.go`. It is then sent to userspace as an `event.Syscall`.
+Write a YAML rule if you can ([RULES.md](RULES.md)). For a Go rule, implement `detect.Rule` (`Meta()`) plus one or more of `ExecRule`, `NetRule`, `SyscallRule`, `FileRule`, `SecurityRule` or `AnyRule`, then add it to `DefaultRules()` in `internal/detect/rules.go`. If a rule needs a syscall's arguments, add the syscall to `defaultWatch()` in `cmd/perch/run.go`. It is then sent to userspace as an `event.Syscall`.
 
 ## Design notes & limitations
 
@@ -540,7 +546,9 @@ Write a YAML rule if you can ([RULES.md](RULES.md)). For a Go rule, implement `d
 - **Containers.** When perch runs inside a non-init PID namespace, the BPF side translates every PID into that namespace so it matches `/proc`. Containers started below that namespace are included. Events from tasks outside it (host processes, kernel threads) are dropped. They can't be looked up in the monitor's `/proc`, and their global PIDs would collide with namespaced ones.
 - **Attempts count.** `ptrace`, `setuid(0)`, `finit_module` and `/etc/shadow` opens are reported even when they fail with `EPERM`. That is intentional for detection. The alert's `syscall` line shows the call's number, arguments and return value, so you can tell an attempt from a success. Flags, commands, signals and modes are shown by name, and string arguments as text, up to 127 bytes each. A string that cannot be read is shown as its address. Passwords in `mount` options are replaced by `***`. Calls are captured in `sys_enter` and completed in `sys_exit`; one that has not returned after 250 ms is reported with "result unknown", so a call that hangs, or a rootkit that disables perch while it loads, is still reported.
 - **Kernel module names.** The name of a module is known once the kernel accepts it. If it refuses the module, the alert names the file given to `finit_module`; `init_module` has no file, so the alert says "name unknown".
-- **Sensitive files are matched twice.** On entry to a syscall by the path the caller passed, which is how failed attempts are seen, and inside the kernel (`security_file_open`, `security_path_*`) by the file that was really reached. So relative paths, symlinks, `..`, `chroot`, bind mounts, `/proc/PID/root`, file handles, io_uring and 32-bit syscalls make no difference. `"resolved": true` marks a path that came from the kernel. A *failed* attempt is only seen if the caller passed the plain absolute path. This costs under 1 µs per open. Not seen: reading the raw disk, and use of a file that was opened before perch started. `sudo scripts/file-paths-test.sh` checks all of this on your kernel. Kernels without one of the hooks log a warning and fall back to the caller's path for that operation.
+- **LSM hooks where they fit.** Files, `listen`, `bpf`, module files and all `security` events are observed with BPF LSM programs. At startup perch checks that the kernel really runs them, because a kernel booted without `bpf` in its LSM list accepts them and then never calls them. If it does not, or if one hook cannot be attached, perch uses fentry on the function that calls the LSMs, or a kprobe. The log line `perch running` gives the counts (`lsm_hooks`, `trace_hooks`). The rest stays on tracepoints and kprobes because the LSM hook knows less: `socket_connect` and `socket_sendmsg` run before the socket has a source port, `socket_accept` before the peer is known, there is none for a process exit, and none that names the file in `utimes`.
+- **What LSM hooks cannot see.** The kernel asks its security modules in turn and stops at the first refusal. An access that SELinux, AppArmor or Yama has already denied never reaches perch's LSM program, but it does reach the fentry hook: use `-lsm=false` if you want those attempts too. Attempts by plain absolute path and watched syscalls are reported in both modes. What perch itself blocks is reported as `ENFORCEMENT_DENIED`. `sudo scripts/security-events-test.sh [-lsm=false]` checks these events on your kernel.
+- **Sensitive files are matched twice.** On entry to a syscall by the path the caller passed, which is how failed attempts are seen, and inside the kernel (`security_file_open`, `security_path_*`) by the file that was really reached. So relative paths, symlinks, `..`, `chroot`, bind mounts, `/proc/PID/root`, file handles, io_uring and 32-bit syscalls make no difference. `"resolved": true` marks a path that came from the kernel. A *failed* attempt is only seen if the caller passed the plain absolute path. This costs under 1 µs per open. Not seen: use of a file that was opened before perch started. Reading the raw disk gives `RAW_DEVICE_ACCESS`, but not which files were read. `sudo scripts/file-paths-test.sh` checks all of this on your kernel. Kernels without one of the hooks log a warning and fall back to the caller's path for that operation.
 - **x86_64 only.** This covers the syscall table and the `pt_regs` argument access. Porting to arm64 means a different `-target`/`__TARGET_ARCH_arm64` and another syscall table.
 - **Blocking is by inode.** A blocked file that is copied elsewhere is a new inode. Block by SHA-256 to catch copies; those are enforced when the copy is first executed (kill and then inode block). A blocked inode is only honoured while its size is unchanged, which guards against inode reuse.
 - **Self-protection is not a root-proof boundary.** A root attacker can still unload BPF programs through other means, reboot, or use kernel exploits. Enforcement-map deletions with `bpftool` are detected and self-healed within one integrity interval (`SELF_PROTECTION_MAP_TAMPERED`), so there is a window of up to `-integrity-interval` before an entry is restored; shorten the interval if that matters. The goal is that tampering is denied where possible and always loud: canary, program inventory, map reseal, alerts.

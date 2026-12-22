@@ -33,6 +33,10 @@ func DefaultRules() []Rule {
 		&bpfLoadRule{},
 		&credentialAccessRule{},
 		&persistenceWriteRule{},
+		&processMemoryRule{},
+		&rawDeviceRule{},
+		&rawSocketRule{},
+		&containerSocketRule{},
 		&masqueradeRule{},
 		&bindShellRule{},
 		&suspiciousPortRule{},
@@ -544,7 +548,11 @@ func (bpfLoadRule) OnSyscall(c *Ctx, e *event.Syscall) *Finding {
 	if bpfLoaders[imageName(e.Comm)] {
 		return nil
 	}
-	return &Finding{Message: "BPF_PROG_LOAD by " + e.Comm}
+	if e.BPF == nil {
+		return &Finding{Message: "BPF_PROG_LOAD by " + e.Comm}
+	}
+	return &Finding{Message: fmt.Sprintf("%s loaded eBPF program %q (%s): %s", e.Comm, e.BPF.Name, e.BPF.TypeName(), syscalls.Status(e.Ret)),
+		Key: fmt.Sprintf("%d|%s", e.PID, e.BPF.TypeName())}
 }
 
 // ------------------------------------------------------------ file access

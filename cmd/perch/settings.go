@@ -34,7 +34,7 @@ var settingGroups = []struct {
 	{"Alerts", []string{"min-severity", "dedup", "syscall-rate", "exclusions", "show-excluded", "suggest-exclusions", "suggest-threshold"}},
 	{"Active response", []string{"respond", "respond-severity", "respond-exclude", "kill-on", "enforce"}},
 	{"Self-protection", []string{"protect", "integrity", "integrity-interval", "ima"}},
-	{"What to watch", []string{"containers", "watch", "paths", "resolve-hosts", "browser"}},
+	{"What to watch", []string{"containers", "lsm", "watch", "paths", "resolve-hosts", "browser"}},
 	{"File scanning", []string{"scan", "sweep", "verify-packages", "scan-workers", "scan-max-size", "scan-exclude"}},
 	{"Threat intelligence", []string{"intel", "intel-url", "intel-refresh", "otx-key-file", "otx-days"}},
 	{"Vulnerabilities", []string{"vuln-scan", "vuln-scan-host", "vuln-interval", "vuln-native", "vuln-allow-pull", "vuln-compose-root", "trivy-path"}},
@@ -63,7 +63,7 @@ var severities = []string{"info", "low", "medium", "high", "critical"}
 var settingChoices = map[string][]string{
 	"min-severity": severities, "respond-severity": severities, "sigma-min-severity": severities,
 	"respond": {"kill", "quarantine", "block"},
-	"events":  {"all", "exec", "exit", "fork", "net", "file", "syscall", "enforce"},
+	"events":  {"all", "exec", "exit", "fork", "net", "file", "syscall", "security", "enforce"},
 }
 
 func settingKind(f *flag.Flag) config.Kind {

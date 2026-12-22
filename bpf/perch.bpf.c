@@ -13,15 +13,22 @@
  *   tp_btf     sys_enter                  -> syscall counters, EVENT_SYSCALL,
  *                                            EVENT_FILE (attempts, by the path
  *                                            the caller gave)
- *   fentry     security_file_open,        -> EVENT_FILE (by the path the kernel
- *              security_path_*, vfs_utimes,  resolved it to)
- *              security_inode_set*
  *   tp_btf     sys_exit                   -> EVENT_SYSRET, for reported calls
+ *   lsm        file_open, path_*,         -> EVENT_FILE (by the path the kernel
+ *              inode_set*                    resolved it to)
+ *   fentry     vfs_utimes                 -> EVENT_FILE
+ *   lsm        file_open (devices), ptrace_access_check, socket_create,
+ *              unix_stream_connect, userns_create -> EVENT_SECURITY
+ *   lsm        bpf                        -> EVENT_BPF, for reported calls
+ *   lsm        kernel_read_file           -> EVENT_MODULE
  *   raw_tp     module_load                -> EVENT_MODULE
  *   kprobe     tcp_connect                -> EVENT_NET (connect)
  *   kretprobe  inet_csk_accept            -> EVENT_NET (accept)
- *   kprobe     inet_listen                -> EVENT_NET (listen)
+ *   lsm        socket_listen              -> EVENT_NET (listen)
  *   kprobe     udp_sendmsg/udpv6_sendmsg  -> EVENT_NET (udp, deduped)
+ *
+ * Without the BPF LSM, the lsm hooks are replaced by fentry on the kernel
+ * functions that call the LSMs, and by a kprobe on inet_listen.
  */
 #include "common.h"
 #include <bpf/bpf_endian.h>
@@ -51,6 +58,9 @@ const enum path_mode *unused_path_mode __attribute__((unused));
 const enum file_op_kind *unused_file_op_kind __attribute__((unused));
 const struct file_op *unused_file_op __attribute__((unused));
 const enum file_hook *unused_file_hook __attribute__((unused));
+const enum security_op *unused_security_op __attribute__((unused));
+const struct security_event *unused_security_event __attribute__((unused));
+const struct bpf_event *unused_bpf_event __attribute__((unused));
 
 /* ------------------------------------------------------------------ maps */
 
@@ -403,6 +413,8 @@ static __always_inline __u8 path_mode_of(struct path_key *key)
 	return mode ? *mode : 0;
 }
 
+#define PATH_FILE (PATH_ANY | PATH_WRITE)
+
 /* Reads path argument i into scratch slot and returns its prefix mode, or 0
  * if it is not under a sensitive prefix. Sets *unread if it was not in memory. */
 static __always_inline __u8 match_path(struct pt_regs *regs, bool compat, __u8 i, __u32 slot,
@@ -423,7 +435,7 @@ static __always_inline __u8 match_path(struct pt_regs *regs, bool compat, __u8 i
 		*unread = true;
 		return 0;
 	}
-	return path_mode_of(key);
+	return path_mode_of(key) & PATH_FILE;
 }
 
 /* Reports path-taking syscalls (opens, unlink, rename, chmod, ...) on
@@ -595,6 +607,37 @@ int BPF_PROG(handle_sys_exit, struct pt_regs *regs, long ret)
 	return 0;
 }
 
+/* -------------------------------------------------------------- LSM hooks */
+
+/*
+ * Defines both forms of a hook: lsm_NAME for the BPF LSM, and trace_NAME for
+ * kernels where that is not enabled, on the function that calls the LSMs.
+ * Userspace attaches one of them. As LSM programs they only observe: 0 leaves
+ * the decision to others.
+ */
+#define OBSERVE(name, hook, func, call, args...)                                       \
+	SEC("lsm/" hook) int BPF_PROG(lsm_##name, args) { call; return 0; }            \
+	SEC("fentry/" func) int BPF_PROG(trace_##name, args) { call; return 0; }
+
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, __u32);
+} lsm_seen SEC(".maps");
+
+/* Attached for a moment at startup. A kernel accepts LSM programs even if it
+ * was booted without the BPF LSM, and then never runs them. */
+SEC("lsm/file_open")
+int BPF_PROG(lsm_check, struct file *file)
+{
+	__u32 k = 0, yes = 1;
+
+	if ((__u32)(current_pid_tgid() >> 32) == self_tgid)
+		bpf_map_update_elem(&lsm_seen, &k, &yes, BPF_ANY);
+	return 0;
+}
+
 /* ----------------------------------------------------------- resolved files */
 
 #define PF_IO_WORKER 0x00000010
@@ -721,14 +764,17 @@ static __always_inline __u32 walk_path(struct walk *w, struct dentry *d, struct 
 	w->dentry = (__u64)d;
 	w->vfs = (__u64)vfs;
 	res = walk_up(w);
-	if (res == WALK_FAILED)
+	if (res == WALK_FAILED) {
+		w->key.path[0] = 0;
 		return 0;
+	}
 	*bind = res == WALK_BIND;
 	return write_path(w);
 }
 
-/* Resolves a file into slot. Returns its prefix mode. */
-static __always_inline __u32 resolve(__u32 slot, struct dentry *d, struct vfsmount *vfs, struct walk **out)
+/* Resolves a file into slot. Returns its prefix mode, among wanted. */
+static __always_inline __u32 resolve_as(__u32 wanted, __u32 slot, struct dentry *d, struct vfsmount *vfs,
+					struct walk **out)
 {
 	struct walk *w = bpf_map_lookup_elem(&walks, &slot);
 	__u32 mode, bind = 0, unused;
@@ -736,14 +782,19 @@ static __always_inline __u32 resolve(__u32 slot, struct dentry *d, struct vfsmou
 	*out = w;
 	if (!w)
 		return 0;
-	mode = walk_path(w, d, vfs, &bind);
+	mode = walk_path(w, d, vfs, &bind) & wanted;
 	if (mode || !bind)
 		return mode;
 	/* A bind mount, or a detached one, gives files another path. */
-	mode = walk_path(w, d, 0, &unused);
+	mode = walk_path(w, d, 0, &unused) & wanted;
 	if (!mode)
 		walk_path(w, d, vfs, &unused); /* for the report, if the other path matches */
 	return mode;
+}
+
+static __always_inline __u32 resolve(__u32 slot, struct dentry *d, struct vfsmount *vfs, struct walk **out)
+{
+	return resolve_as(PATH_FILE, slot, d, vfs, out);
 }
 
 /* The syscall that current is in. */
@@ -836,9 +887,52 @@ static __always_inline bool is_layer(struct file *file)
 	       (void *)BPF_CORE_READ(m, mnt_ns) == MNT_NS_INTERNAL;
 }
 
+static __always_inline struct security_event *new_security_event(__u32 op)
+{
+	struct security_event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+	bool compat;
+
+	if (!e) {
+		bump_drop();
+		return 0;
+	}
+	__builtin_memset(e, 0, sizeof(*e));
+	fill_hdr(&e->hdr, EVENT_SECURITY);
+	e->op = op;
+	current_call(&e->nr, &compat);
+	return e;
+}
+
+#define S_IFCHR_ 0020000
+#define S_IFBLK_ 0060000
+#define MEM_MAJOR 1
+
+/* A disk, or /dev/mem, /dev/kmem or /dev/port, whatever the node is called. */
+static __always_inline void device_opened(struct inode *inode, struct walk *w, int flags)
+{
+	umode_t type = inode->i_mode & S_IFMT_;
+	struct security_event *e;
+	__u32 major, minor;
+
+	if (type != S_IFBLK_ && type != S_IFCHR_)
+		return;
+	major = inode->i_rdev >> 20;
+	minor = inode->i_rdev & 0xfffff;
+	if (type == S_IFCHR_ && !(major == MEM_MAJOR && (minor == 1 || minor == 2 || minor == 4)))
+		return;
+	e = new_security_event(SEC_DEVICE_OPEN);
+	if (!e)
+		return;
+	e->flags = flags;
+	e->a = major;
+	e->b = minor;
+	e->c = type == S_IFBLK_;
+	__builtin_memcpy(e->object, w->key.path, sizeof(e->object));
+	bpf_ringbuf_submit(e, 0);
+}
+
 /* Every open that passed the permission checks, by any syscall or io_uring. */
-SEC("fentry/security_file_open")
-int BPF_PROG(resolved_open, struct file *file)
+static __always_inline int on_open(struct file *file)
 {
 	int flags = file->f_flags & ~O_LARGEFILE_;
 	struct walk *w;
@@ -847,32 +941,42 @@ int BPF_PROG(resolved_open, struct file *file)
 	if (is_layer(file) || skip_file_hook())
 		return 0;
 	mode = resolve(FILE_OPEN * 2, file->f_path.dentry, file->f_path.mnt, &w);
+	if (w)
+		device_opened(file->f_inode, w, flags);
 	if (!mode || (!(mode & PATH_ANY) && !(flags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC))))
 		return 0;
 	return file_event_resolved(FILE_OPEN, w, 0, flags, 0);
 }
 
-SEC("fentry/security_path_unlink")
-int BPF_PROG(resolved_unlink, const struct path *dir, struct dentry *dentry)
+OBSERVE(open, "file_open", "security_file_open", on_open(file),
+	struct file *file)
+
+static __always_inline int on_unlink(const struct path *dir, struct dentry *dentry)
 {
 	return modified(FILE_UNLINK, dentry, dir->mnt, 0);
 }
 
-SEC("fentry/security_path_chmod")
-int BPF_PROG(resolved_chmod, const struct path *path, umode_t mode)
+OBSERVE(unlink, "path_unlink", "security_path_unlink", on_unlink(dir, dentry),
+	const struct path *dir, struct dentry *dentry)
+
+static __always_inline int on_chmod(const struct path *path, umode_t mode)
 {
 	return modified(FILE_CHMOD, path->dentry, path->mnt, mode);
 }
 
-SEC("fentry/security_path_chown")
-int BPF_PROG(resolved_chown, const struct path *path)
+OBSERVE(chmod, "path_chmod", "security_path_chmod", on_chmod(path, mode),
+	const struct path *path, umode_t mode)
+
+static __always_inline int on_chown(const struct path *path)
 {
 	return modified(FILE_CHOWN, path->dentry, path->mnt, 0);
 }
 
+OBSERVE(chown, "path_chown", "security_path_chown", on_chown(path),
+	const struct path *path)
+
 /* Also runs for O_TRUNC, which the open has reported. */
-SEC("fentry/security_path_truncate")
-int BPF_PROG(resolved_truncate, const struct path *path)
+static __always_inline int on_truncate(const struct path *path)
 {
 	struct file_op *op;
 	bool compat;
@@ -885,8 +989,12 @@ int BPF_PROG(resolved_truncate, const struct path *path)
 	return modified(FILE_TRUNCATE, path->dentry, path->mnt, 0);
 }
 
+OBSERVE(truncate, "path_truncate", "security_path_truncate", on_truncate(path),
+	const struct path *path)
+
+/* There is no LSM hook that has the mount. */
 SEC("fentry/vfs_utimes")
-int BPF_PROG(resolved_utimes, const struct path *path)
+int BPF_PROG(trace_utimes, const struct path *path)
 {
 	return modified(FILE_UTIMES, path->dentry, path->mnt, 0);
 }
@@ -906,21 +1014,24 @@ static __always_inline int xattr_set(struct dentry *d)
 	return modified(FILE_XATTR, d, vfs, 0);
 }
 
-SEC("fentry/security_inode_setxattr")
-int BPF_PROG(resolved_setxattr, struct mnt_idmap *idmap, struct dentry *dentry)
+static __always_inline int on_setxattr(struct dentry *dentry)
 {
 	return xattr_set(dentry);
 }
 
-SEC("fentry/security_inode_set_acl")
-int BPF_PROG(resolved_set_acl, struct mnt_idmap *idmap, struct dentry *dentry)
+OBSERVE(setxattr, "inode_setxattr", "security_inode_setxattr", on_setxattr(dentry),
+	struct mnt_idmap *idmap, struct dentry *dentry)
+
+static __always_inline int on_set_acl(struct dentry *dentry)
 {
 	return xattr_set(dentry);
 }
+
+OBSERVE(set_acl, "inode_set_acl", "security_inode_set_acl", on_set_acl(dentry),
+	struct mnt_idmap *idmap, struct dentry *dentry)
 
 /* Also runs for a file that an open creates, which the open reports. */
-SEC("fentry/security_path_mknod")
-int BPF_PROG(resolved_mknod, const struct path *dir, struct dentry *dentry, umode_t mode)
+static __always_inline int on_mknod(const struct path *dir, struct dentry *dentry, umode_t mode)
 {
 	struct file_op *op;
 	bool compat;
@@ -933,9 +1044,11 @@ int BPF_PROG(resolved_mknod, const struct path *dir, struct dentry *dentry, umod
 	return modified(FILE_MKNOD, dentry, dir->mnt, mode);
 }
 
+OBSERVE(mknod, "path_mknod", "security_path_mknod", on_mknod(dir, dentry, mode),
+	const struct path *dir, struct dentry *dentry, umode_t mode)
+
 /* path2 is the target, as in a FILE_CALL. */
-SEC("fentry/security_path_symlink")
-int BPF_PROG(resolved_symlink, const struct path *dir, struct dentry *dentry, const char *target)
+static __always_inline int on_symlink(const struct path *dir, struct dentry *dentry, const char *target)
 {
 	__u32 slot = FILE_SYMLINK * 2 + 1;
 	struct walk *w, *w2;
@@ -949,10 +1062,13 @@ int BPF_PROG(resolved_symlink, const struct path *dir, struct dentry *dentry, co
 		return 0;
 	w2->key.path[0] = 0;
 	bpf_probe_read_kernel_str(w2->key.path, sizeof(w2->key.path), target);
-	if (!mode && !path_mode_of(&w2->key))
+	if (!mode && !(path_mode_of(&w2->key) & PATH_FILE))
 		return 0;
 	return file_event_resolved(FILE_SYMLINK, w, w2, 0, 0);
 }
+
+OBSERVE(symlink, "path_symlink", "security_path_symlink", on_symlink(dir, dentry, target),
+	const struct path *dir, struct dentry *dentry, const char *target)
 
 static __always_inline int moved(__u32 hook, struct dentry *from, struct dentry *to, struct vfsmount *vfs)
 {
@@ -967,18 +1083,173 @@ static __always_inline int moved(__u32 hook, struct dentry *from, struct dentry 
 	return mode ? file_event_resolved(hook, w, w2, 0, 0) : 0;
 }
 
-SEC("fentry/security_path_rename")
-int BPF_PROG(resolved_rename, const struct path *old_dir, struct dentry *old_dentry,
-	     const struct path *new_dir, struct dentry *new_dentry)
+static __always_inline int on_rename(struct dentry *old_dentry, const struct path *new_dir, struct dentry *new_dentry)
 {
 	return moved(FILE_RENAME, old_dentry, new_dentry, new_dir->mnt);
 }
 
-SEC("fentry/security_path_link")
-int BPF_PROG(resolved_link, struct dentry *old_dentry, const struct path *new_dir, struct dentry *new_dentry)
+OBSERVE(rename, "path_rename", "security_path_rename", on_rename(old_dentry, new_dir, new_dentry),
+	const struct path *old_dir, struct dentry *old_dentry, const struct path *new_dir, struct dentry *new_dentry)
+
+static __always_inline int on_link(struct dentry *old_dentry, const struct path *new_dir, struct dentry *new_dentry)
 {
 	return moved(FILE_LINK, old_dentry, new_dentry, new_dir->mnt);
 }
+
+OBSERVE(link, "path_link", "security_path_link", on_link(old_dentry, new_dir, new_dentry),
+	struct dentry *old_dentry, const struct path *new_dir, struct dentry *new_dentry)
+
+/* -------------------------------------------------------- security events */
+
+#define PTRACE_MODE_ATTACH_ 0x02
+#define SOCK_RAW_    3
+#define SOCK_PACKET_ 10
+#define AF_PACKET_   17
+#define SLOT_SOCKET  24
+#define SLOT_MODULE  25
+#define NR_BPF       321
+
+/* ptrace, process_vm_*, /proc/PID/mem, pidfd_getfd, ... Reading less, as ps
+ * does, has no PTRACE_MODE_ATTACH. */
+static __always_inline int on_process_access(struct task_struct *child, unsigned int mode)
+{
+	struct security_event *e;
+
+	if (!(mode & PTRACE_MODE_ATTACH_) || skip_file_hook())
+		return 0;
+	e = new_security_event(SEC_PROCESS_ACCESS);
+	if (!e)
+		return 0;
+	e->target = task_tgid_ns(child);
+	BPF_CORE_READ_STR_INTO(&e->target_comm, child, group_leader, comm);
+	bpf_ringbuf_submit(e, 0);
+	return 0;
+}
+
+OBSERVE(process_access, "ptrace_access_check", "security_ptrace_access_check", on_process_access(child, mode),
+	struct task_struct *child, unsigned int mode)
+
+static __always_inline int on_raw_socket(int family, int type, int protocol, int kern)
+{
+	struct security_event *e;
+
+	if (kern || (family != AF_PACKET_ && type != SOCK_PACKET_ &&
+		     !(type == SOCK_RAW_ && (family == AF_INET || family == AF_INET6))))
+		return 0;
+	if (skip_file_hook())
+		return 0;
+	e = new_security_event(SEC_RAW_SOCKET);
+	if (!e)
+		return 0;
+	e->a = family;
+	e->b = type;
+	e->c = family == AF_PACKET_ ? bpf_ntohs((__u16)protocol) : protocol;
+	bpf_ringbuf_submit(e, 0);
+	return 0;
+}
+
+OBSERVE(raw_socket, "socket_create", "security_socket_create", on_raw_socket(family, type, protocol, kern),
+	int family, int type, int protocol, int kern)
+
+static __always_inline int on_unix_connect(struct sock *other)
+{
+	struct unix_sock *u = (struct unix_sock *)other;
+	struct dentry *d = BPF_CORE_READ(u, path.dentry);
+	struct security_event *e;
+	struct walk *w;
+
+	if (!d || skip_file_hook()) /* no path: an abstract socket */
+		return 0;
+	if (!resolve_as(PATH_SOCKET, SLOT_SOCKET, d, BPF_CORE_READ(u, path.mnt), &w))
+		return 0;
+	e = new_security_event(SEC_SOCKET_ACCESS);
+	if (!e)
+		return 0;
+	__builtin_memcpy(e->object, w->key.path, sizeof(e->object));
+	bpf_ringbuf_submit(e, 0);
+	return 0;
+}
+
+OBSERVE(unix_connect, "unix_stream_connect", "security_unix_stream_connect", on_unix_connect(other),
+	struct sock *sock, struct sock *other)
+
+/* Also sees clone() and clone3(), unlike a watch on unshare(). */
+static __always_inline int on_userns(void)
+{
+	struct security_event *e;
+
+	if (skip_file_hook())
+		return 0;
+	e = new_security_event(SEC_USERNS_CREATE);
+	if (e)
+		bpf_ringbuf_submit(e, 0);
+	return 0;
+}
+
+OBSERVE(userns, "userns_create", "security_create_user_ns", on_userns(), const struct cred *cred)
+
+/* Completes a reported bpf() call with what its attributes say. */
+static __always_inline int on_bpf(int cmd, union bpf_attr *attr)
+{
+	__u64 id = bpf_get_current_pid_tgid();
+	struct reported_call *call = bpf_map_lookup_elem(&reported_calls, &id);
+	struct bpf_event *e;
+
+	if (!call || call->nr != NR_BPF)
+		return 0;
+	if (cmd != BPF_PROG_LOAD && cmd != BPF_MAP_CREATE && cmd != BPF_OBJ_PIN && cmd != BPF_OBJ_GET)
+		return 0;
+	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+	if (!e) {
+		bump_drop();
+		return 0;
+	}
+	fill_hdr(&e->hdr, EVENT_BPF);
+	e->cmd = cmd;
+	e->type = 0;
+	e->name[0] = 0;
+	if (cmd == BPF_PROG_LOAD) {
+		e->type = BPF_CORE_READ(attr, prog_type);
+		bpf_core_read_str(e->name, sizeof(e->name), &attr->prog_name);
+	} else if (cmd == BPF_MAP_CREATE) {
+		e->type = BPF_CORE_READ(attr, map_type);
+		bpf_core_read_str(e->name, sizeof(e->name), &attr->map_name);
+	} else {
+		bpf_probe_read_user_str(e->name, sizeof(e->name), (void *)BPF_CORE_READ(attr, pathname));
+	}
+	bpf_ringbuf_submit(e, 0);
+	return 0;
+}
+
+OBSERVE(bpf, "bpf", "security_bpf", on_bpf(cmd, attr), int cmd, union bpf_attr *attr)
+
+/* The file of finit_module, while the caller cannot change it any more. */
+static __always_inline int on_read_file(struct file *file, enum kernel_read_file_id id)
+{
+	struct module_event *e;
+	struct walk *w;
+
+	if (id != READING_MODULE && id != READING_MODULE_COMPRESSED)
+		return 0;
+	if (!file || skip_file_hook())
+		return 0;
+	resolve(SLOT_MODULE, BPF_CORE_READ(file, f_path.dentry), BPF_CORE_READ(file, f_path.mnt), &w);
+	if (!w)
+		return 0;
+	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+	if (!e) {
+		bump_drop();
+		return 0;
+	}
+	fill_hdr(&e->hdr, EVENT_MODULE);
+	e->name[0] = 0;
+	__builtin_memcpy(e->path, w->key.path, sizeof(e->path));
+	bpf_ringbuf_submit(e, 0);
+	return 0;
+}
+
+OBSERVE(read_file, "kernel_read_file", "security_kernel_read_file", on_read_file(file, id),
+	struct file *file, enum kernel_read_file_id id)
 
 /* Runs inside init_module/finit_module once the kernel has accepted the
  * module, and before any code of the module does. */
@@ -997,6 +1268,7 @@ int handle_module_load(struct bpf_raw_tracepoint_args *ctx)
 	}
 	fill_hdr(&e->hdr, EVENT_MODULE);
 	e->name[0] = 0;
+	e->path[0] = 0;
 	bpf_core_read_str(e->name, sizeof(e->name), &mod->name);
 	bpf_ringbuf_submit(e, 0);
 	return 0;
@@ -1016,6 +1288,18 @@ int BPF_KRETPROBE(handle_accept, struct sock *sk)
 	return emit_sock(sk, NET_ACCEPT, IPPROTO_TCP);
 }
 
+SEC("lsm/socket_listen")
+int BPF_PROG(lsm_listen, struct socket *sock)
+{
+	struct sock *sk = sock->sk;
+	__u16 proto = sk ? BPF_CORE_READ(sk, sk_protocol) : 0;
+
+	if (proto == IPPROTO_TCP || proto == IPPROTO_MPTCP)
+		emit_sock(sk, NET_LISTEN, IPPROTO_TCP);
+	return 0;
+}
+
+/* Without the BPF LSM. */
 SEC("kprobe/inet_listen")
 int BPF_KPROBE(handle_listen, struct socket *sock, int backlog)
 {
@@ -1064,6 +1348,9 @@ static __always_inline int handle_udp(struct sock *sk, struct msghdr *msg, __u16
 
 	if (e.dport == 0)
 		return 0;
+	/* ::ffff:a.b.c.d: udpv6_sendmsg goes on to call udp_sendmsg. */
+	if (want_family == AF_INET6 && !*(__u64 *)e.daddr && *(__u32 *)&e.daddr[8] == bpf_htonl(0xffff))
+		return 0;
 
 	key.tgid   = current_pid_tgid() >> 32;
 	key.dport  = e.dport;
@@ -1084,6 +1371,8 @@ static __always_inline int handle_udp(struct sock *sk, struct msghdr *msg, __u16
 	return 0;
 }
 
+/* Not on the LSM hook socket_sendmsg: it runs before an unbound socket gets
+ * its source port. */
 SEC("kprobe/udp_sendmsg")
 int BPF_KPROBE(handle_udp_sendmsg, struct sock *sk, struct msghdr *msg)
 {

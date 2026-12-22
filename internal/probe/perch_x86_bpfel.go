@@ -20,6 +20,14 @@ type perchArgStrs struct {
 	Str  [4][128]int8
 }
 
+type perchBpfEvent struct {
+	_    structs.HostLayout
+	Hdr  perchEventHdr
+	Cmd  uint32
+	Type uint32
+	Name [64]int8
+}
+
 type perchEventHdr struct {
 	_        structs.HostLayout
 	Type     uint32
@@ -36,15 +44,17 @@ type perchEventHdr struct {
 type perchEventType uint32
 
 const (
-	perchEventTypeEVENT_EXEC    perchEventType = 1
-	perchEventTypeEVENT_EXIT    perchEventType = 2
-	perchEventTypeEVENT_FORK    perchEventType = 3
-	perchEventTypeEVENT_SYSCALL perchEventType = 4
-	perchEventTypeEVENT_NET     perchEventType = 5
-	perchEventTypeEVENT_FILE    perchEventType = 6
-	perchEventTypeEVENT_ENFORCE perchEventType = 7
-	perchEventTypeEVENT_SYSRET  perchEventType = 8
-	perchEventTypeEVENT_MODULE  perchEventType = 9
+	perchEventTypeEVENT_EXEC     perchEventType = 1
+	perchEventTypeEVENT_EXIT     perchEventType = 2
+	perchEventTypeEVENT_FORK     perchEventType = 3
+	perchEventTypeEVENT_SYSCALL  perchEventType = 4
+	perchEventTypeEVENT_NET      perchEventType = 5
+	perchEventTypeEVENT_FILE     perchEventType = 6
+	perchEventTypeEVENT_ENFORCE  perchEventType = 7
+	perchEventTypeEVENT_SYSRET   perchEventType = 8
+	perchEventTypeEVENT_MODULE   perchEventType = 9
+	perchEventTypeEVENT_SECURITY perchEventType = 10
+	perchEventTypeEVENT_BPF      perchEventType = 11
 )
 
 type perchExecEvent struct {
@@ -121,6 +131,7 @@ type perchModuleEvent struct {
 	_    structs.HostLayout
 	Hdr  perchEventHdr
 	Name [64]int8
+	Path [256]int8
 }
 
 type perchNetDir uint32
@@ -154,8 +165,9 @@ type perchPathKey struct {
 type perchPathMode uint32
 
 const (
-	perchPathModePATH_ANY   perchPathMode = 1
-	perchPathModePATH_WRITE perchPathMode = 2
+	perchPathModePATH_ANY    perchPathMode = 1
+	perchPathModePATH_WRITE  perchPathMode = 2
+	perchPathModePATH_SOCKET perchPathMode = 4
 )
 
 type perchReportedCall struct {
@@ -163,6 +175,31 @@ type perchReportedCall struct {
 	Nr      uint32
 	Missing uint32
 }
+
+type perchSecurityEvent struct {
+	_          structs.HostLayout
+	Hdr        perchEventHdr
+	Op         uint32
+	Nr         uint32
+	Target     uint32
+	Flags      int32
+	A          uint32
+	B          uint32
+	C          uint32
+	TargetComm [16]int8
+	Object     [256]int8
+	_          [4]byte
+}
+
+type perchSecurityOp uint32
+
+const (
+	perchSecurityOpSEC_PROCESS_ACCESS perchSecurityOp = 1
+	perchSecurityOpSEC_DEVICE_OPEN    perchSecurityOp = 2
+	perchSecurityOpSEC_RAW_SOCKET     perchSecurityOp = 3
+	perchSecurityOpSEC_SOCKET_ACCESS  perchSecurityOp = 4
+	perchSecurityOpSEC_USERNS_CREATE  perchSecurityOp = 5
+)
 
 type perchSyscallEvent struct {
 	_    structs.HostLayout
@@ -219,6 +256,7 @@ const (
 	perchMapCompatNr            = "compat_nr"
 	perchMapEvents              = "events"
 	perchMapFileOps             = "file_ops"
+	perchMapLsmSeen             = "lsm_seen"
 	perchMapPathScratch         = "path_scratch"
 	perchMapProcSyscalls        = "proc_syscalls"
 	perchMapReportedCalls       = "reported_calls"
@@ -239,21 +277,47 @@ const (
 	perchProgHandleTcpConnect   = "handle_tcp_connect"
 	perchProgHandleUdpSendmsg   = "handle_udp_sendmsg"
 	perchProgHandleUdpv6Sendmsg = "handle_udpv6_sendmsg"
-	perchProgResolvedChmod      = "resolved_chmod"
-	perchProgResolvedChown      = "resolved_chown"
-	perchProgResolvedLink       = "resolved_link"
-	perchProgResolvedMknod      = "resolved_mknod"
-	perchProgResolvedOpen       = "resolved_open"
-	perchProgResolvedRename     = "resolved_rename"
-	perchProgResolvedSetAcl     = "resolved_set_acl"
-	perchProgResolvedSetxattr   = "resolved_setxattr"
-	perchProgResolvedSymlink    = "resolved_symlink"
-	perchProgResolvedTruncate   = "resolved_truncate"
-	perchProgResolvedUnlink     = "resolved_unlink"
-	perchProgResolvedUtimes     = "resolved_utimes"
+	perchProgLsmBpf             = "lsm_bpf"
+	perchProgLsmCheck           = "lsm_check"
+	perchProgLsmChmod           = "lsm_chmod"
+	perchProgLsmChown           = "lsm_chown"
+	perchProgLsmLink            = "lsm_link"
+	perchProgLsmListen          = "lsm_listen"
+	perchProgLsmMknod           = "lsm_mknod"
+	perchProgLsmOpen            = "lsm_open"
+	perchProgLsmProcessAccess   = "lsm_process_access"
+	perchProgLsmRawSocket       = "lsm_raw_socket"
+	perchProgLsmReadFile        = "lsm_read_file"
+	perchProgLsmRename          = "lsm_rename"
+	perchProgLsmSetAcl          = "lsm_set_acl"
+	perchProgLsmSetxattr        = "lsm_setxattr"
+	perchProgLsmSymlink         = "lsm_symlink"
+	perchProgLsmTruncate        = "lsm_truncate"
+	perchProgLsmUnixConnect     = "lsm_unix_connect"
+	perchProgLsmUnlink          = "lsm_unlink"
+	perchProgLsmUserns          = "lsm_userns"
+	perchProgTraceBpf           = "trace_bpf"
+	perchProgTraceChmod         = "trace_chmod"
+	perchProgTraceChown         = "trace_chown"
+	perchProgTraceLink          = "trace_link"
+	perchProgTraceMknod         = "trace_mknod"
+	perchProgTraceOpen          = "trace_open"
+	perchProgTraceProcessAccess = "trace_process_access"
+	perchProgTraceRawSocket     = "trace_raw_socket"
+	perchProgTraceReadFile      = "trace_read_file"
+	perchProgTraceRename        = "trace_rename"
+	perchProgTraceSetAcl        = "trace_set_acl"
+	perchProgTraceSetxattr      = "trace_setxattr"
+	perchProgTraceSymlink       = "trace_symlink"
+	perchProgTraceTruncate      = "trace_truncate"
+	perchProgTraceUnixConnect   = "trace_unix_connect"
+	perchProgTraceUnlink        = "trace_unlink"
+	perchProgTraceUserns        = "trace_userns"
+	perchProgTraceUtimes        = "trace_utimes"
 	perchVarPidnsDev            = "pidns_dev"
 	perchVarPidnsIno            = "pidns_ino"
 	perchVarSelfTgid            = "self_tgid"
+	perchVarUnusedBpfEvent      = "unused_bpf_event"
 	perchVarUnusedEventType     = "unused_event_type"
 	perchVarUnusedExec          = "unused_exec"
 	perchVarUnusedExit          = "unused_exit"
@@ -266,6 +330,8 @@ const (
 	perchVarUnusedNet           = "unused_net"
 	perchVarUnusedNetDir        = "unused_net_dir"
 	perchVarUnusedPathMode      = "unused_path_mode"
+	perchVarUnusedSecurityEvent = "unused_security_event"
+	perchVarUnusedSecurityOp    = "unused_security_op"
 	perchVarUnusedSyscall       = "unused_syscall"
 	perchVarUnusedSysret        = "unused_sysret"
 	perchVarUnusedWatchFlags    = "unused_watch_flags"
@@ -324,18 +390,43 @@ type perchProgramSpecs struct {
 	HandleTcpConnect   *ebpf.ProgramSpec `ebpf:"handle_tcp_connect"`
 	HandleUdpSendmsg   *ebpf.ProgramSpec `ebpf:"handle_udp_sendmsg"`
 	HandleUdpv6Sendmsg *ebpf.ProgramSpec `ebpf:"handle_udpv6_sendmsg"`
-	ResolvedChmod      *ebpf.ProgramSpec `ebpf:"resolved_chmod"`
-	ResolvedChown      *ebpf.ProgramSpec `ebpf:"resolved_chown"`
-	ResolvedLink       *ebpf.ProgramSpec `ebpf:"resolved_link"`
-	ResolvedMknod      *ebpf.ProgramSpec `ebpf:"resolved_mknod"`
-	ResolvedOpen       *ebpf.ProgramSpec `ebpf:"resolved_open"`
-	ResolvedRename     *ebpf.ProgramSpec `ebpf:"resolved_rename"`
-	ResolvedSetAcl     *ebpf.ProgramSpec `ebpf:"resolved_set_acl"`
-	ResolvedSetxattr   *ebpf.ProgramSpec `ebpf:"resolved_setxattr"`
-	ResolvedSymlink    *ebpf.ProgramSpec `ebpf:"resolved_symlink"`
-	ResolvedTruncate   *ebpf.ProgramSpec `ebpf:"resolved_truncate"`
-	ResolvedUnlink     *ebpf.ProgramSpec `ebpf:"resolved_unlink"`
-	ResolvedUtimes     *ebpf.ProgramSpec `ebpf:"resolved_utimes"`
+	LsmBpf             *ebpf.ProgramSpec `ebpf:"lsm_bpf"`
+	LsmCheck           *ebpf.ProgramSpec `ebpf:"lsm_check"`
+	LsmChmod           *ebpf.ProgramSpec `ebpf:"lsm_chmod"`
+	LsmChown           *ebpf.ProgramSpec `ebpf:"lsm_chown"`
+	LsmLink            *ebpf.ProgramSpec `ebpf:"lsm_link"`
+	LsmListen          *ebpf.ProgramSpec `ebpf:"lsm_listen"`
+	LsmMknod           *ebpf.ProgramSpec `ebpf:"lsm_mknod"`
+	LsmOpen            *ebpf.ProgramSpec `ebpf:"lsm_open"`
+	LsmProcessAccess   *ebpf.ProgramSpec `ebpf:"lsm_process_access"`
+	LsmRawSocket       *ebpf.ProgramSpec `ebpf:"lsm_raw_socket"`
+	LsmReadFile        *ebpf.ProgramSpec `ebpf:"lsm_read_file"`
+	LsmRename          *ebpf.ProgramSpec `ebpf:"lsm_rename"`
+	LsmSetAcl          *ebpf.ProgramSpec `ebpf:"lsm_set_acl"`
+	LsmSetxattr        *ebpf.ProgramSpec `ebpf:"lsm_setxattr"`
+	LsmSymlink         *ebpf.ProgramSpec `ebpf:"lsm_symlink"`
+	LsmTruncate        *ebpf.ProgramSpec `ebpf:"lsm_truncate"`
+	LsmUnixConnect     *ebpf.ProgramSpec `ebpf:"lsm_unix_connect"`
+	LsmUnlink          *ebpf.ProgramSpec `ebpf:"lsm_unlink"`
+	LsmUserns          *ebpf.ProgramSpec `ebpf:"lsm_userns"`
+	TraceBpf           *ebpf.ProgramSpec `ebpf:"trace_bpf"`
+	TraceChmod         *ebpf.ProgramSpec `ebpf:"trace_chmod"`
+	TraceChown         *ebpf.ProgramSpec `ebpf:"trace_chown"`
+	TraceLink          *ebpf.ProgramSpec `ebpf:"trace_link"`
+	TraceMknod         *ebpf.ProgramSpec `ebpf:"trace_mknod"`
+	TraceOpen          *ebpf.ProgramSpec `ebpf:"trace_open"`
+	TraceProcessAccess *ebpf.ProgramSpec `ebpf:"trace_process_access"`
+	TraceRawSocket     *ebpf.ProgramSpec `ebpf:"trace_raw_socket"`
+	TraceReadFile      *ebpf.ProgramSpec `ebpf:"trace_read_file"`
+	TraceRename        *ebpf.ProgramSpec `ebpf:"trace_rename"`
+	TraceSetAcl        *ebpf.ProgramSpec `ebpf:"trace_set_acl"`
+	TraceSetxattr      *ebpf.ProgramSpec `ebpf:"trace_setxattr"`
+	TraceSymlink       *ebpf.ProgramSpec `ebpf:"trace_symlink"`
+	TraceTruncate      *ebpf.ProgramSpec `ebpf:"trace_truncate"`
+	TraceUnixConnect   *ebpf.ProgramSpec `ebpf:"trace_unix_connect"`
+	TraceUnlink        *ebpf.ProgramSpec `ebpf:"trace_unlink"`
+	TraceUserns        *ebpf.ProgramSpec `ebpf:"trace_userns"`
+	TraceUtimes        *ebpf.ProgramSpec `ebpf:"trace_utimes"`
 }
 
 // perchMapSpecs contains maps before they are loaded into the kernel.
@@ -345,6 +436,7 @@ type perchMapSpecs struct {
 	CompatNr       *ebpf.MapSpec `ebpf:"compat_nr"`
 	Events         *ebpf.MapSpec `ebpf:"events"`
 	FileOps        *ebpf.MapSpec `ebpf:"file_ops"`
+	LsmSeen        *ebpf.MapSpec `ebpf:"lsm_seen"`
 	PathScratch    *ebpf.MapSpec `ebpf:"path_scratch"`
 	ProcSyscalls   *ebpf.MapSpec `ebpf:"proc_syscalls"`
 	ReportedCalls  *ebpf.MapSpec `ebpf:"reported_calls"`
@@ -360,24 +452,27 @@ type perchMapSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type perchVariableSpecs struct {
-	PidnsDev         *ebpf.VariableSpec `ebpf:"pidns_dev"`
-	PidnsIno         *ebpf.VariableSpec `ebpf:"pidns_ino"`
-	SelfTgid         *ebpf.VariableSpec `ebpf:"self_tgid"`
-	UnusedEventType  *ebpf.VariableSpec `ebpf:"unused_event_type"`
-	UnusedExec       *ebpf.VariableSpec `ebpf:"unused_exec"`
-	UnusedExit       *ebpf.VariableSpec `ebpf:"unused_exit"`
-	UnusedFile       *ebpf.VariableSpec `ebpf:"unused_file"`
-	UnusedFileHook   *ebpf.VariableSpec `ebpf:"unused_file_hook"`
-	UnusedFileOp     *ebpf.VariableSpec `ebpf:"unused_file_op"`
-	UnusedFileOpKind *ebpf.VariableSpec `ebpf:"unused_file_op_kind"`
-	UnusedFork       *ebpf.VariableSpec `ebpf:"unused_fork"`
-	UnusedModule     *ebpf.VariableSpec `ebpf:"unused_module"`
-	UnusedNet        *ebpf.VariableSpec `ebpf:"unused_net"`
-	UnusedNetDir     *ebpf.VariableSpec `ebpf:"unused_net_dir"`
-	UnusedPathMode   *ebpf.VariableSpec `ebpf:"unused_path_mode"`
-	UnusedSyscall    *ebpf.VariableSpec `ebpf:"unused_syscall"`
-	UnusedSysret     *ebpf.VariableSpec `ebpf:"unused_sysret"`
-	UnusedWatchFlags *ebpf.VariableSpec `ebpf:"unused_watch_flags"`
+	PidnsDev            *ebpf.VariableSpec `ebpf:"pidns_dev"`
+	PidnsIno            *ebpf.VariableSpec `ebpf:"pidns_ino"`
+	SelfTgid            *ebpf.VariableSpec `ebpf:"self_tgid"`
+	UnusedBpfEvent      *ebpf.VariableSpec `ebpf:"unused_bpf_event"`
+	UnusedEventType     *ebpf.VariableSpec `ebpf:"unused_event_type"`
+	UnusedExec          *ebpf.VariableSpec `ebpf:"unused_exec"`
+	UnusedExit          *ebpf.VariableSpec `ebpf:"unused_exit"`
+	UnusedFile          *ebpf.VariableSpec `ebpf:"unused_file"`
+	UnusedFileHook      *ebpf.VariableSpec `ebpf:"unused_file_hook"`
+	UnusedFileOp        *ebpf.VariableSpec `ebpf:"unused_file_op"`
+	UnusedFileOpKind    *ebpf.VariableSpec `ebpf:"unused_file_op_kind"`
+	UnusedFork          *ebpf.VariableSpec `ebpf:"unused_fork"`
+	UnusedModule        *ebpf.VariableSpec `ebpf:"unused_module"`
+	UnusedNet           *ebpf.VariableSpec `ebpf:"unused_net"`
+	UnusedNetDir        *ebpf.VariableSpec `ebpf:"unused_net_dir"`
+	UnusedPathMode      *ebpf.VariableSpec `ebpf:"unused_path_mode"`
+	UnusedSecurityEvent *ebpf.VariableSpec `ebpf:"unused_security_event"`
+	UnusedSecurityOp    *ebpf.VariableSpec `ebpf:"unused_security_op"`
+	UnusedSyscall       *ebpf.VariableSpec `ebpf:"unused_syscall"`
+	UnusedSysret        *ebpf.VariableSpec `ebpf:"unused_sysret"`
+	UnusedWatchFlags    *ebpf.VariableSpec `ebpf:"unused_watch_flags"`
 }
 
 // perchObjects contains all objects after they have been loaded into the kernel.
@@ -403,6 +498,7 @@ type perchMaps struct {
 	CompatNr       *ebpf.Map `ebpf:"compat_nr"`
 	Events         *ebpf.Map `ebpf:"events"`
 	FileOps        *ebpf.Map `ebpf:"file_ops"`
+	LsmSeen        *ebpf.Map `ebpf:"lsm_seen"`
 	PathScratch    *ebpf.Map `ebpf:"path_scratch"`
 	ProcSyscalls   *ebpf.Map `ebpf:"proc_syscalls"`
 	ReportedCalls  *ebpf.Map `ebpf:"reported_calls"`
@@ -419,6 +515,7 @@ func (m *perchMaps) Close() error {
 		m.CompatNr,
 		m.Events,
 		m.FileOps,
+		m.LsmSeen,
 		m.PathScratch,
 		m.ProcSyscalls,
 		m.ReportedCalls,
@@ -435,24 +532,27 @@ func (m *perchMaps) Close() error {
 //
 // It can be passed to loadPerchObjects or ebpf.CollectionSpec.LoadAndAssign.
 type perchVariables struct {
-	PidnsDev         *ebpf.Variable `ebpf:"pidns_dev"`
-	PidnsIno         *ebpf.Variable `ebpf:"pidns_ino"`
-	SelfTgid         *ebpf.Variable `ebpf:"self_tgid"`
-	UnusedEventType  *ebpf.Variable `ebpf:"unused_event_type"`
-	UnusedExec       *ebpf.Variable `ebpf:"unused_exec"`
-	UnusedExit       *ebpf.Variable `ebpf:"unused_exit"`
-	UnusedFile       *ebpf.Variable `ebpf:"unused_file"`
-	UnusedFileHook   *ebpf.Variable `ebpf:"unused_file_hook"`
-	UnusedFileOp     *ebpf.Variable `ebpf:"unused_file_op"`
-	UnusedFileOpKind *ebpf.Variable `ebpf:"unused_file_op_kind"`
-	UnusedFork       *ebpf.Variable `ebpf:"unused_fork"`
-	UnusedModule     *ebpf.Variable `ebpf:"unused_module"`
-	UnusedNet        *ebpf.Variable `ebpf:"unused_net"`
-	UnusedNetDir     *ebpf.Variable `ebpf:"unused_net_dir"`
-	UnusedPathMode   *ebpf.Variable `ebpf:"unused_path_mode"`
-	UnusedSyscall    *ebpf.Variable `ebpf:"unused_syscall"`
-	UnusedSysret     *ebpf.Variable `ebpf:"unused_sysret"`
-	UnusedWatchFlags *ebpf.Variable `ebpf:"unused_watch_flags"`
+	PidnsDev            *ebpf.Variable `ebpf:"pidns_dev"`
+	PidnsIno            *ebpf.Variable `ebpf:"pidns_ino"`
+	SelfTgid            *ebpf.Variable `ebpf:"self_tgid"`
+	UnusedBpfEvent      *ebpf.Variable `ebpf:"unused_bpf_event"`
+	UnusedEventType     *ebpf.Variable `ebpf:"unused_event_type"`
+	UnusedExec          *ebpf.Variable `ebpf:"unused_exec"`
+	UnusedExit          *ebpf.Variable `ebpf:"unused_exit"`
+	UnusedFile          *ebpf.Variable `ebpf:"unused_file"`
+	UnusedFileHook      *ebpf.Variable `ebpf:"unused_file_hook"`
+	UnusedFileOp        *ebpf.Variable `ebpf:"unused_file_op"`
+	UnusedFileOpKind    *ebpf.Variable `ebpf:"unused_file_op_kind"`
+	UnusedFork          *ebpf.Variable `ebpf:"unused_fork"`
+	UnusedModule        *ebpf.Variable `ebpf:"unused_module"`
+	UnusedNet           *ebpf.Variable `ebpf:"unused_net"`
+	UnusedNetDir        *ebpf.Variable `ebpf:"unused_net_dir"`
+	UnusedPathMode      *ebpf.Variable `ebpf:"unused_path_mode"`
+	UnusedSecurityEvent *ebpf.Variable `ebpf:"unused_security_event"`
+	UnusedSecurityOp    *ebpf.Variable `ebpf:"unused_security_op"`
+	UnusedSyscall       *ebpf.Variable `ebpf:"unused_syscall"`
+	UnusedSysret        *ebpf.Variable `ebpf:"unused_sysret"`
+	UnusedWatchFlags    *ebpf.Variable `ebpf:"unused_watch_flags"`
 }
 
 // perchPrograms contains all programs after they have been loaded into the kernel.
@@ -470,18 +570,43 @@ type perchPrograms struct {
 	HandleTcpConnect   *ebpf.Program `ebpf:"handle_tcp_connect"`
 	HandleUdpSendmsg   *ebpf.Program `ebpf:"handle_udp_sendmsg"`
 	HandleUdpv6Sendmsg *ebpf.Program `ebpf:"handle_udpv6_sendmsg"`
-	ResolvedChmod      *ebpf.Program `ebpf:"resolved_chmod"`
-	ResolvedChown      *ebpf.Program `ebpf:"resolved_chown"`
-	ResolvedLink       *ebpf.Program `ebpf:"resolved_link"`
-	ResolvedMknod      *ebpf.Program `ebpf:"resolved_mknod"`
-	ResolvedOpen       *ebpf.Program `ebpf:"resolved_open"`
-	ResolvedRename     *ebpf.Program `ebpf:"resolved_rename"`
-	ResolvedSetAcl     *ebpf.Program `ebpf:"resolved_set_acl"`
-	ResolvedSetxattr   *ebpf.Program `ebpf:"resolved_setxattr"`
-	ResolvedSymlink    *ebpf.Program `ebpf:"resolved_symlink"`
-	ResolvedTruncate   *ebpf.Program `ebpf:"resolved_truncate"`
-	ResolvedUnlink     *ebpf.Program `ebpf:"resolved_unlink"`
-	ResolvedUtimes     *ebpf.Program `ebpf:"resolved_utimes"`
+	LsmBpf             *ebpf.Program `ebpf:"lsm_bpf"`
+	LsmCheck           *ebpf.Program `ebpf:"lsm_check"`
+	LsmChmod           *ebpf.Program `ebpf:"lsm_chmod"`
+	LsmChown           *ebpf.Program `ebpf:"lsm_chown"`
+	LsmLink            *ebpf.Program `ebpf:"lsm_link"`
+	LsmListen          *ebpf.Program `ebpf:"lsm_listen"`
+	LsmMknod           *ebpf.Program `ebpf:"lsm_mknod"`
+	LsmOpen            *ebpf.Program `ebpf:"lsm_open"`
+	LsmProcessAccess   *ebpf.Program `ebpf:"lsm_process_access"`
+	LsmRawSocket       *ebpf.Program `ebpf:"lsm_raw_socket"`
+	LsmReadFile        *ebpf.Program `ebpf:"lsm_read_file"`
+	LsmRename          *ebpf.Program `ebpf:"lsm_rename"`
+	LsmSetAcl          *ebpf.Program `ebpf:"lsm_set_acl"`
+	LsmSetxattr        *ebpf.Program `ebpf:"lsm_setxattr"`
+	LsmSymlink         *ebpf.Program `ebpf:"lsm_symlink"`
+	LsmTruncate        *ebpf.Program `ebpf:"lsm_truncate"`
+	LsmUnixConnect     *ebpf.Program `ebpf:"lsm_unix_connect"`
+	LsmUnlink          *ebpf.Program `ebpf:"lsm_unlink"`
+	LsmUserns          *ebpf.Program `ebpf:"lsm_userns"`
+	TraceBpf           *ebpf.Program `ebpf:"trace_bpf"`
+	TraceChmod         *ebpf.Program `ebpf:"trace_chmod"`
+	TraceChown         *ebpf.Program `ebpf:"trace_chown"`
+	TraceLink          *ebpf.Program `ebpf:"trace_link"`
+	TraceMknod         *ebpf.Program `ebpf:"trace_mknod"`
+	TraceOpen          *ebpf.Program `ebpf:"trace_open"`
+	TraceProcessAccess *ebpf.Program `ebpf:"trace_process_access"`
+	TraceRawSocket     *ebpf.Program `ebpf:"trace_raw_socket"`
+	TraceReadFile      *ebpf.Program `ebpf:"trace_read_file"`
+	TraceRename        *ebpf.Program `ebpf:"trace_rename"`
+	TraceSetAcl        *ebpf.Program `ebpf:"trace_set_acl"`
+	TraceSetxattr      *ebpf.Program `ebpf:"trace_setxattr"`
+	TraceSymlink       *ebpf.Program `ebpf:"trace_symlink"`
+	TraceTruncate      *ebpf.Program `ebpf:"trace_truncate"`
+	TraceUnixConnect   *ebpf.Program `ebpf:"trace_unix_connect"`
+	TraceUnlink        *ebpf.Program `ebpf:"trace_unlink"`
+	TraceUserns        *ebpf.Program `ebpf:"trace_userns"`
+	TraceUtimes        *ebpf.Program `ebpf:"trace_utimes"`
 }
 
 func (p *perchPrograms) Close() error {
@@ -497,18 +622,43 @@ func (p *perchPrograms) Close() error {
 		p.HandleTcpConnect,
 		p.HandleUdpSendmsg,
 		p.HandleUdpv6Sendmsg,
-		p.ResolvedChmod,
-		p.ResolvedChown,
-		p.ResolvedLink,
-		p.ResolvedMknod,
-		p.ResolvedOpen,
-		p.ResolvedRename,
-		p.ResolvedSetAcl,
-		p.ResolvedSetxattr,
-		p.ResolvedSymlink,
-		p.ResolvedTruncate,
-		p.ResolvedUnlink,
-		p.ResolvedUtimes,
+		p.LsmBpf,
+		p.LsmCheck,
+		p.LsmChmod,
+		p.LsmChown,
+		p.LsmLink,
+		p.LsmListen,
+		p.LsmMknod,
+		p.LsmOpen,
+		p.LsmProcessAccess,
+		p.LsmRawSocket,
+		p.LsmReadFile,
+		p.LsmRename,
+		p.LsmSetAcl,
+		p.LsmSetxattr,
+		p.LsmSymlink,
+		p.LsmTruncate,
+		p.LsmUnixConnect,
+		p.LsmUnlink,
+		p.LsmUserns,
+		p.TraceBpf,
+		p.TraceChmod,
+		p.TraceChown,
+		p.TraceLink,
+		p.TraceMknod,
+		p.TraceOpen,
+		p.TraceProcessAccess,
+		p.TraceRawSocket,
+		p.TraceReadFile,
+		p.TraceRename,
+		p.TraceSetAcl,
+		p.TraceSetxattr,
+		p.TraceSymlink,
+		p.TraceTruncate,
+		p.TraceUnixConnect,
+		p.TraceUnlink,
+		p.TraceUserns,
+		p.TraceUtimes,
 	)
 }
 

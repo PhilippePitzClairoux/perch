@@ -404,3 +404,48 @@ func (c *Call) String() string {
 	}
 	return s + ", " + c.Status
 }
+
+// BPF is what the attributes of a bpf() call say.
+type BPF struct {
+	Cmd  uint32 `json:"cmd"`
+	Type uint32 `json:"type"`           // of the program or map
+	Name string `json:"name,omitempty"` // of the program or map, or the path of a pin
+}
+
+var bpfProgTypes = []string{"unspec", "socket_filter", "kprobe", "sched_cls", "sched_act", "tracepoint", "xdp", "perf_event",
+	"cgroup_skb", "cgroup_sock", "lwt_in", "lwt_out", "lwt_xmit", "sock_ops", "sk_skb", "cgroup_device", "sk_msg",
+	"raw_tracepoint", "cgroup_sock_addr", "lwt_seg6local", "lirc_mode2", "sk_reuseport", "flow_dissector", "cgroup_sysctl",
+	"raw_tracepoint_writable", "cgroup_sockopt", "tracing", "struct_ops", "ext", "lsm", "sk_lookup", "syscall", "netfilter"}
+
+var bpfMapTypes = []string{"unspec", "hash", "array", "prog_array", "perf_event_array", "percpu_hash", "percpu_array",
+	"stack_trace", "cgroup_array", "lru_hash", "lru_percpu_hash", "lpm_trie", "array_of_maps", "hash_of_maps", "devmap",
+	"sockmap", "cpumap", "xskmap", "sockhash", "cgroup_storage", "reuseport_sockarray", "percpu_cgroup_storage", "queue",
+	"stack", "sk_storage", "devmap_hash", "struct_ops", "ringbuf", "inode_storage", "task_storage", "bloom_filter",
+	"user_ringbuf", "cgrp_storage", "arena"}
+
+// TypeName names the type of the program or map, "" for other commands.
+func (b *BPF) TypeName() string {
+	var names []string
+	switch b.Cmd {
+	case unix.BPF_PROG_LOAD:
+		names = bpfProgTypes
+	case unix.BPF_MAP_CREATE:
+		names = bpfMapTypes
+	default:
+		return ""
+	}
+	if int(b.Type) < len(names) {
+		return names[b.Type]
+	}
+	return fmt.Sprint(b.Type)
+}
+
+func (b *BPF) String() string {
+	switch b.Cmd {
+	case unix.BPF_PROG_LOAD:
+		return fmt.Sprintf("{prog_type=%s, prog_name=%q}", b.TypeName(), b.Name)
+	case unix.BPF_MAP_CREATE:
+		return fmt.Sprintf("{map_type=%s, map_name=%q}", b.TypeName(), b.Name)
+	}
+	return fmt.Sprintf("{pathname=%q}", b.Name)
+}

@@ -158,9 +158,15 @@ go generate ./internal/probe/...   # BPF objects regenerated
   ways to read `/etc/shadow`, 13 went unseen (relative paths,
   links, `//`, `chroot`, bind mounts, io_uring, `int 0x80`, ...). Fixed on
   2026-12-22 by also hooking the kernel after it has resolved the path;
-  `scripts/file-paths-test.sh` repeats the test. Still unseen: raw disk reads,
+  `scripts/file-paths-test.sh` repeats the test. Still unseen:
   files opened before perch started, and failed attempts through a path that
   does not name the file plainly.
+- Raw disk and `/dev/mem` opens are reported since 2026-12-22
+  (`RAW_DEVICE_ACCESS`). The test machine does not allow opening such devices,
+  so this was only run with `/dev/null` standing in for one. The other
+  `security` events were triggered for real, with LSM hooks and with the
+  fallback (`scripts/security-events-test.sh`). Not tested: a kernel that was
+  booted without the BPF LSM, and one with SELinux or AppArmor active.
 - A process that execs and exits before its image scan completes evades an
   active kill, but is still logged (inherent to async response).
 - Forcing a real ring-buffer overflow to observe `SENSOR_EVENTS_DROPPED` in the

@@ -21,7 +21,7 @@ description: optional free text
 severity: high                        # info|low|medium (default)|high|critical
 mitre: [T1548.003]
 enabled: true                         # set false to keep a rule on disk but off
-event: exec                           # exec|exit|fork|net|file|syscall|any
+event: exec                           # exec|exit|fork|net|file|syscall|security|any
 
 detection:
   root_shell:                         # a selection: every key must match (AND)
@@ -114,7 +114,7 @@ Every event type has these:
 
 | field | type | notes |
 |---|---|---|
-| `event` | string | exec, exit, fork, net, file, syscall, enforce |
+| `event` | string | exec, exit, fork, net, file, syscall, security, enforce |
 | `pid` `tid` `ppid` `uid` `euid` `cgroup_id` | int | uid = real uid, euid = effective uid |
 | `container_id` `container_name` `container_image` | string | absent on the host; name and image only if the engine could be asked |
 | `comm` | string | kernel task name (15 chars) |
@@ -133,7 +133,8 @@ Per event type:
 | `fork` | common fields only (the child; `ppid` is the forking process) |
 | `net` | `dir` (connect, accept, listen, udp_send), `initiated` (bool: connect or udp_send), `protocol` (tcp, udp), `src` `src_port` `dst` `dst_port`, `dst_loopback` `dst_private` `src_loopback` (bool) |
 | `file` | `path`, `path2` (rename/link destination, symlink target), `op` (open, unlink, rename, link, symlink, chmod, chown, utimes, truncate, mknod, setxattr; ACLs count as setxattr), `syscall`, `flags` (open flags, int), `mode` (chmod/creat mode, int), `write` (bool: any modification, or an open for write/create/truncate) |
-| `syscall` | `syscall` (name), `nr`, `arg0`–`arg5` (raw integers), `str` (first string argument, where captured, e.g. the source of a `mount`), `ret` `status` `success` (see below), `module` (kernel module being loaded or unloaded: its name, or else its file), `module_file` (file given to `finit_module`) |
+| `syscall` | `syscall` (name), `nr`, `arg0`–`arg5` (raw integers), `str` (first string argument, where captured, e.g. the source of a `mount`), `ret` `status` `success` (see below), `module` (kernel module being loaded or unloaded: its name, or else its file), `module_file` (file given to `finit_module`), `bpf_type` `bpf_name` (for `bpf`: type and name of the program or map; for a pin, its path is the name) |
+| `security` | `op` and `syscall` (the call it happened in), and per `op`:<br>`process_access` (full access to another process): `target` (pid), `target_comm`<br>`device_open` (disk or physical memory): `object` (path), `device` (major:minor), `disk` `write` (bool), `flags`<br>`raw_socket`: `family` (packet, inet, inet6), `sock_type`, `protocol`<br>`socket_access` (container runtime socket): `object` (path)<br>`userns_create`: nothing more. Has no built-in alert, as browsers and container tools do it all the time |
 | `enforce` | `action` (deny_exec, deny_mmap, deny_open, deny_signal, deny_ptrace, deny_write), `object` (file name), `ino`, `target` (pid for signals/ptrace) |
 
 `file` and `syscall` events also have the result of the call: `ret` (int, `-errno` on failure), `success` (bool) and `status` (text such as `failed: EPERM (operation not permitted)`). `ret` and `success` are absent if the call had not returned after 250 ms. `file` events have `nr` too. One call can give two `file` events, with the path the caller passed and the one it led to, if both are sensitive.

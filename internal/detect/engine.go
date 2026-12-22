@@ -83,6 +83,10 @@ type SyscallRule interface {
 type FileRule interface {
 	OnFile(c *Ctx, e *event.File) *Finding
 }
+type SecurityRule interface {
+	OnSecurity(c *Ctx, e *event.Security) *Finding
+}
+
 type EnforceRule interface {
 	OnEnforce(c *Ctx, e *event.Enforce) *Finding
 }
@@ -145,7 +149,7 @@ type Engine struct {
 	minSev Severity
 	dedup  time.Duration
 	// byType lists, per event type, the rules that handle it.
-	byType [event.TypeEnforce + 1][]handler
+	byType [event.TypeSecurity + 1][]handler
 
 	mu   sync.Mutex
 	seen map[string]time.Time
@@ -243,6 +247,10 @@ func bind(r Rule, t event.Type) handler {
 	case event.TypeFile:
 		if rr, ok := r.(FileRule); ok {
 			typed = func(c *Ctx, ev event.Event) *Finding { return rr.OnFile(c, ev.(*event.File)) }
+		}
+	case event.TypeSecurity:
+		if rr, ok := r.(SecurityRule); ok {
+			typed = func(c *Ctx, ev event.Event) *Finding { return rr.OnSecurity(c, ev.(*event.Security)) }
 		}
 	case event.TypeEnforce:
 		if rr, ok := r.(EnforceRule); ok {

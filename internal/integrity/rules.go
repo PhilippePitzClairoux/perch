@@ -41,6 +41,20 @@ type sysRule struct {
 
 func (r *sysRule) Meta() detect.Meta { return r.meta }
 
+// OnSecurity reports access to the monitor's memory by other means than the
+// syscalls that traceFinding knows, such as /proc/PID/mem.
+func (r *sysRule) OnSecurity(c *detect.Ctx, e *event.Security) *detect.Finding {
+	if r.meta.ID != MetaTrace.ID || e.Op != event.ProcessAccess || e.Target != r.self || e.PID == r.self {
+		return nil
+	}
+	switch e.Syscall {
+	case "ptrace", "process_vm_readv", "process_vm_writev":
+		return nil
+	}
+	return &detect.Finding{Message: fmt.Sprintf("%s(%d) got access to the memory of perch through %s", e.Comm, e.PID, e.Syscall),
+		Key: fmt.Sprintf("%d|%s", e.PID, e.Syscall)}
+}
+
 func (r *sysRule) OnSyscall(c *detect.Ctx, e *event.Syscall) *detect.Finding {
 	if e.PID == r.self {
 		return nil

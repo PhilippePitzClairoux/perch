@@ -8,6 +8,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/perch/perch/internal/event"
+	"github.com/perch/perch/internal/syscalls"
 )
 
 // resultWait is how long a call is held back for its result. Some never
@@ -25,13 +26,22 @@ type sysRet struct {
 
 func (r *sysRet) String() string { return fmt.Sprintf("SYSRET nr=%d ret=%d", r.nr, r.ret) }
 
-// moduleLoad is the kernel accepting a module, before its init code runs.
+// moduleLoad is the kernel reading a module (file) or accepting it (name),
+// before its init code runs.
 type moduleLoad struct {
 	event.Header
-	name string
+	name, file string
 }
 
-func (m *moduleLoad) String() string { return "MODULE " + m.name }
+// bpfCall is what a bpf() call reported before is about.
+type bpfCall struct {
+	event.Header
+	info syscalls.BPF
+}
+
+func (b *bpfCall) String() string { return "BPF " + b.info.Name }
+
+func (m *moduleLoad) String() string { return "MODULE " + m.name + m.file }
 
 // joiner completes the calls the kernel reports on entry with what is learnt
 // until they return. Events of other threads are not held up.
@@ -87,9 +97,21 @@ func (j *joiner) push(ev event.Event, now time.Time) []event.Event {
 		return j.release(tid)
 	case *moduleLoad:
 		if h != nil && h.sys != nil {
-			h.sys.Module = e.name
+			if e.name != "" {
+				h.sys.Module = e.name
+			}
+			if e.file != "" {
+				h.sys.ModuleFile = e.file
+			}
 		}
 		return nil
+	case *bpfCall:
+		if h != nil && h.sys != nil && h.sys.Name == "bpf" {
+			h.sys.BPF = &e.info
+		}
+		return nil
+	case *event.Security: // may be part of the held call, which goes on
+		return []event.Event{ev}
 	case *event.Syscall:
 		var out []event.Event
 		if h != nil && (h.nr != e.Nr || h.sys != nil) {

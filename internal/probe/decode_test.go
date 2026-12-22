@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cilium/ebpf"
 	"golang.org/x/sys/unix"
 
 	"github.com/perch/perch/internal/event"
@@ -122,16 +121,31 @@ func BenchmarkDecodeExec(b *testing.B) {
 	}
 }
 
-func TestStubMissing(t *testing.T) {
+func TestHookProgramsExist(t *testing.T) {
 	spec, err := loadPerch()
 	if err != nil {
 		t.Fatal(err)
 	}
-	stubMissing(spec, func(fn string) bool { return fn != "vfs_utimes" })
-	if got := spec.Programs["resolved_utimes"].Type; got != ebpf.SocketFilter {
-		t.Errorf("missing function not stubbed: %v", got)
+	used := map[string]bool{"lsm_check": true}
+	for _, h := range hooks {
+		for _, name := range append(h.fallback, h.lsm) {
+			if name != "" && spec.Programs[name] == nil {
+				t.Errorf("%s: no program %s", h.name, name)
+			}
+			used[name] = true
+		}
 	}
-	if got := spec.Programs["resolved_open"].Type; got != ebpf.Tracing {
-		t.Errorf("existing function stubbed: %v", got)
+	for name := range spec.Programs {
+		if (strings.HasPrefix(name, "lsm_") || strings.HasPrefix(name, "trace_")) && !used[name] {
+			t.Errorf("program %s is never attached", name)
+		}
+	}
+}
+
+func TestInheritModes(t *testing.T) {
+	m := map[string]uint8{"/a": 1, "/a/b": 2, "/a/b/c": 4, "/a/d": 2, "/b": 2}
+	inheritModes(m)
+	if m["/a"] != 1 || m["/a/b"] != 3 || m["/a/b/c"] != 7 || m["/a/d"] != 3 || m["/b"] != 2 {
+		t.Error(m)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/perch/perch/internal/event"
+	"github.com/perch/perch/internal/syscalls"
 )
 
 func TestJoiner(t *testing.T) {
@@ -24,10 +25,20 @@ func TestJoiner(t *testing.T) {
 	s := &event.Syscall{Header: hd(1, 1), Nr: 313, Name: "finit_module"}
 	push(s, 0)
 	push(&event.Net{Header: hd(2, 2)}, 1)
-	push(&moduleLoad{hd(1, 1), "evil"}, 0)
+	push(&moduleLoad{hd(1, 1), "evil", "/tmp/evil.ko"}, 0)
 	push(&sysRet{hd(1, 1), 313, 0, nil}, 1)
-	if s.Module != "evil" || s.Ret == nil || *s.Ret != 0 {
+	if s.Module != "evil" || s.ModuleFile != "/tmp/evil.ko" || s.Ret == nil || *s.Ret != 0 {
 		t.Fatalf("not completed: %+v", s)
+	}
+
+	// A bpf call is completed, and a security event does not end the wait.
+	s = &event.Syscall{Header: hd(1, 1), Nr: 321, Name: "bpf"}
+	push(s, 0)
+	push(&bpfCall{hd(1, 1), syscalls.BPF{Cmd: 5, Type: 2, Name: "spy"}}, 0)
+	push(&event.Security{Header: hd(1, 1), Op: event.RawSocket}, 1)
+	push(&sysRet{hd(1, 1), 321, 4, nil}, 1)
+	if s.BPF == nil || s.BPF.Name != "spy" || s.Ret == nil {
+		t.Fatalf("bpf call not completed: %+v", s)
 	}
 
 	// Strings that were not in memory on entry come with the result.
