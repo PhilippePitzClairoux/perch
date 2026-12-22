@@ -561,3 +561,17 @@ proved on the real local images: alpine:3.10 → CVE-2021-36159 apk-tools, fixed
 itself is exercised only by fixture here; the user has trivy and will be the
 real test. The purl→ecosystem mapping is the part most likely to need a tweak
 against live trivy output.
+
+## Claude — 2026-12-21 (V5: low-memory sync)
+
+SyncOSV no longer reads the whole all.zip into a []byte. It streams the download
+to a temp file, computing the SHA-256 inline, and reads the zip straight off the
+file (*os.File is an io.ReaderAt), with a 1 GiB per-ecosystem cap against a
+runaway response. That removes the archive-in-RAM term — 90 MB for Debian, ~224
+MB for npm — which is the real win on a small host. I measured it honestly:
+Debian peak RSS is ~294 MB, and I won't dress that up as tiny. Most of it is the
+in-memory index (222k advisories) plus transient fold garbage, not the archive;
+building the index in RAM before writing it is inherent and out of V5's scope.
+Streaming the index write itself would be a bigger redesign — noted as a
+residual rather than forced in here. The archive buffering, which was the thing
+the plan called out, is gone.

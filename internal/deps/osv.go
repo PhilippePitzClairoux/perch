@@ -2,7 +2,6 @@ package deps
 
 import (
 	"archive/zip"
-	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -197,21 +196,11 @@ func SyncOSV(ctx context.Context, cacheDir string, ecosystems []string, get HTTP
 			return nil, err
 		}
 		url := fmt.Sprintf("%s/%s/all.zip", osvBucket, base)
-		rc, err := get(ctx, url)
+		src, err := foldEcosystem(ctx, get, url, idx)
 		if err != nil {
 			return nil, fmt.Errorf("syncing %s: %w", base, err)
 		}
-		data, err := io.ReadAll(rc)
-		rc.Close()
-		if err != nil {
-			return nil, fmt.Errorf("reading %s: %w", base, err)
-		}
-		sum := sha256.Sum256(data)
-		added, err := foldZip(data, idx)
-		if err != nil {
-			return nil, fmt.Errorf("indexing %s: %w", base, err)
-		}
-		idx.Sources[base] = OSVSource{SHA256: hex.EncodeToString(sum[:]), Bytes: int64(len(data)), Count: added}
+		idx.Sources[base] = src
 	}
 	for k := range idx.Entries {
 		idx.Count += len(idx.Entries[k])
@@ -256,13 +245,55 @@ func regressionAgainst(prev, next *OSVIndex) *OSVRegressionError {
 	return &OSVRegressionError{Drops: drops}
 }
 
-// foldZip reads every advisory JSON in an OSV all.zip into the index and returns
-// the number of (package-affecting) entries it added.
-func foldZip(data []byte, idx *OSVIndex) (int, error) {
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+// maxZipBytes caps a single ecosystem download so a runaway or hostile response
+// cannot exhaust disk. The largest real export (npm) is ~250 MB, so 1 GiB is
+// generous headroom.
+const maxZipBytes = 1 << 30
+
+// foldEcosystem streams one ecosystem's all.zip to a temp file — computing its
+// SHA-256 as it goes, rather than buffering the whole archive (90–250 MB) in
+// memory — then folds every advisory into the index. The temp file is removed
+// before returning.
+func foldEcosystem(ctx context.Context, get HTTPGetter, url string, idx *OSVIndex) (OSVSource, error) {
+	rc, err := get(ctx, url)
 	if err != nil {
-		return 0, err
+		return OSVSource{}, err
 	}
+	defer rc.Close()
+
+	tmp, err := os.CreateTemp("", "perch-osv-*.zip")
+	if err != nil {
+		return OSVSource{}, err
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+
+	h := sha256.New()
+	// LimitReader one past the cap so we can tell "exactly at cap" from "over".
+	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(rc, maxZipBytes+1))
+	if err != nil {
+		return OSVSource{}, err
+	}
+	if n > maxZipBytes {
+		return OSVSource{}, fmt.Errorf("download exceeds %d-byte cap", int64(maxZipBytes))
+	}
+
+	// *os.File is an io.ReaderAt, so the zip reader works straight off the file
+	// without reading it back into memory.
+	zr, err := zip.NewReader(tmp, n)
+	if err != nil {
+		return OSVSource{}, err
+	}
+	added, err := foldZipReader(zr, idx)
+	if err != nil {
+		return OSVSource{}, err
+	}
+	return OSVSource{SHA256: hex.EncodeToString(h.Sum(nil)), Bytes: n, Count: added}, nil
+}
+
+// foldZipReader reads every advisory JSON in an OSV all.zip into the index and
+// returns the number of (package-affecting) entries it added.
+func foldZipReader(zr *zip.Reader, idx *OSVIndex) (int, error) {
 	before := countEntries(idx)
 	for _, f := range zr.File {
 		if !strings.HasSuffix(f.Name, ".json") {
