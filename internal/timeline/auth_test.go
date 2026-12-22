@@ -11,23 +11,23 @@ import (
 	"github.com/perch/perch/internal/localauth"
 )
 
-type fakeAuth struct{ admin bool }
+type fakeAuth struct{ gone bool }
 
 func (f *fakeAuth) Authenticate(n, p string) (string, error) {
+	if n != "boss" {
+		return "", localauth.ErrNotOwner
+	}
 	if p != "good" {
 		return "", localauth.ErrCredentials
 	}
-	if n != "boss" {
-		return "", localauth.ErrNotAdmin
-	}
 	return n, nil
 }
-func (f *fakeAuth) IsAdmin(string) bool  { return f.admin }
-func (f *fakeAuth) Exists(n string) bool { return n == "boss" || n == "bob" }
+func (f *fakeAuth) Allowed(n string) bool { return n == "boss" && !f.gone }
+func (f *fakeAuth) Exists(n string) bool  { return n == "boss" || n == "bob" }
 
 func TestConsoleAuth(t *testing.T) {
 	st, _ := New(Config{Max: 100})
-	fa := &fakeAuth{admin: true}
+	fa := &fakeAuth{}
 	g := newAuthGate(fa, st)
 	now := time.Now()
 	g.now = func() time.Time { return now }
@@ -73,7 +73,7 @@ func TestConsoleAuth(t *testing.T) {
 	}
 
 	if c, _ := login("bob", "good"); c != http.StatusForbidden {
-		t.Errorf("non-admin = %d", c)
+		t.Errorf("other user = %d", c)
 	}
 	code, tok := login("boss", "good")
 	if code != 200 || len(tok) < 20 {
@@ -105,22 +105,33 @@ func TestConsoleAuth(t *testing.T) {
 		t.Fatal("session outlived its maximum")
 	}
 
-	// Logout, and losing admin rights.
+	// Logout, and losing access.
 	_, tok = login("boss", "good")
 	do(gate, "POST", "/api/logout", tok, "")
 	if ok(tok) {
 		t.Fatal("session alive after logout")
 	}
 	_, tok = login("boss", "good")
-	fa.admin = false
-	now = now.Add(adminRecheck)
+	fa.gone = true
+	now = now.Add(accessRecheck)
 	if ok(tok) {
-		t.Fatal("session alive without admin rights")
+		t.Fatal("session alive without access")
+	}
+	fa.gone = false
+
+	// Attempts with other accounts are paused, but do not lock the owner out.
+	for i := range maxFailures + 1 {
+		if c, _ := login("user"+string(rune('a'+i)), "bad"); (c == http.StatusTooManyRequests) != (i == maxFailures) {
+			t.Fatalf("attempt %d with another account = %d", i, c)
+		}
+	}
+	if c, _ := login("boss", "good"); c != 200 {
+		t.Fatalf("owner locked out: %d", c)
 	}
 
 	// Repeated failures pause the account, even with the right password.
 	for range maxFailures {
-		if c, _ := login("Boss", "bad"); c != http.StatusForbidden {
+		if c, _ := login("boss", "bad"); c != http.StatusForbidden {
 			t.Fatalf("failure = %d", c)
 		}
 	}
@@ -145,7 +156,7 @@ func TestConsoleAuth(t *testing.T) {
 }
 
 func TestSessionCap(t *testing.T) {
-	g := newAuthGate(&fakeAuth{admin: true}, nil)
+	g := newAuthGate(&fakeAuth{}, nil)
 	for range maxSessions + 10 {
 		g.open("boss")
 	}

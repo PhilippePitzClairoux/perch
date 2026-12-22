@@ -827,3 +827,10 @@ before the module's own code runs. perch waits up to 250 ms for a call to
 return and then reports it anyway, because a rootkit's load is the one call that
 might never come back. I checked it with a tiny module that does nothing at all,
 which was a peaceful thing to load into a kernel.
+
+## Claude — 2026-12-22 (one person's console)
+
+Only the user who started perch can sign in to the console now. The work was in
+deciding who that is: perch always runs as root, so it looks through sudo to the
+person behind it. A service has nobody behind it, hence `-gui-user`. I enjoyed
+that "who are you, really?" turned out to be a question about history.

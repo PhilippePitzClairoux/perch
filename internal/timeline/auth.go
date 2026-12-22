@@ -3,11 +3,9 @@ package timeline
 import (
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"log/slog"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -19,8 +17,9 @@ import (
 type Authenticator interface {
 	// Authenticate returns the account name, or one of localauth's errors.
 	Authenticate(name, password string) (string, error)
-	// IsAdmin is rechecked during a session.
-	IsAdmin(name string) bool
+	// Allowed reports whether the account may sign in. It is rechecked during
+	// a session.
+	Allowed(name string) bool
 	Exists(name string) bool
 }
 
@@ -32,12 +31,11 @@ const sessionHeader = "X-Perch-Session"
 const (
 	sessionIdle   = 30 * time.Minute
 	sessionMax    = 12 * time.Hour
-	adminRecheck  = time.Minute
+	accessRecheck = time.Minute
 	maxSessions   = 64
-	maxFailures   = 5 // per account name, before a pause
+	maxFailures   = 5 // before a pause
 	failurePause  = 30 * time.Second
-	maxTracked    = 1024 // account names with recent failures
-	maxConcurrent = 4    // password checks at once
+	maxConcurrent = 4 // password checks at once
 )
 
 // publicPaths are served without a session: the page itself, which holds no
@@ -48,7 +46,7 @@ var publicPaths = map[string]bool{
 }
 
 var (
-	metaLogin = detect.Meta{ID: "CONSOLE_LOGIN", Name: "Administrator signed in to the perch console",
+	metaLogin = detect.Meta{ID: "CONSOLE_LOGIN", Name: "Sign-in to the perch console",
 		Severity: detect.SevInfo}
 	metaLoginFailed = detect.Meta{ID: "CONSOLE_LOGIN_FAILED", Name: "Failed sign-in to the perch console",
 		Severity: detect.SevMedium, MITRE: []string{"T1110"}}
@@ -72,12 +70,12 @@ type authGate struct {
 
 	mu       sync.Mutex
 	sessions map[[sha256.Size]byte]*session // by token hash
-	failed   map[string]failures            // by lowercased account name
+	failed   map[bool]failures              // by whether the account is allowed
 }
 
 func newAuthGate(a Authenticator, store *Store) *authGate {
 	return &authGate{auth: a, store: store, now: time.Now, slots: make(chan struct{}, maxConcurrent),
-		sessions: map[[sha256.Size]byte]*session{}, failed: map[string]failures{}}
+		sessions: map[[sha256.Size]byte]*session{}, failed: map[bool]failures{}}
 }
 
 // require lets only public paths and requests with a live session through.
@@ -107,13 +105,13 @@ func (g *authGate) valid(token string) bool {
 		return false
 	}
 	s.used = now
-	name, recheck := s.user, now.Sub(s.checked) >= adminRecheck
+	name, recheck := s.user, now.Sub(s.checked) >= accessRecheck
 	if recheck {
 		s.checked = now
 	}
 	g.mu.Unlock()
 	// Looked up without the lock: it may ask a directory server.
-	if recheck && !g.auth.IsAdmin(name) {
+	if recheck && !g.auth.Allowed(name) {
 		g.mu.Lock()
 		delete(g.sessions, key)
 		g.mu.Unlock()
@@ -147,34 +145,24 @@ func (g *authGate) open(name string) string {
 	return token
 }
 
-// paused reports whether name has failed too often recently.
-func (g *authGate) paused(name string) bool {
+// paused reports whether there were too many failures recently. Attempts with
+// other accounts are counted apart, so they do not lock the owner out.
+func (g *authGate) paused(allowed bool) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	f := g.failed[name]
+	f := g.failed[allowed]
 	return f.n >= maxFailures && g.now().Sub(f.last) < failurePause
 }
 
-func (g *authGate) fail(name string) {
+func (g *authGate) fail(allowed bool) {
 	now := g.now()
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	f := g.failed[name]
+	f := g.failed[allowed]
 	if now.Sub(f.last) >= failurePause {
 		f.n = 0
 	}
-	f.n, f.last = f.n+1, now
-	if len(g.failed) >= maxTracked {
-		for k, v := range g.failed {
-			if now.Sub(v.last) >= failurePause {
-				delete(g.failed, k)
-			}
-		}
-		if len(g.failed) >= maxTracked {
-			return
-		}
-	}
-	g.failed[name] = f
+	g.failed[allowed] = failures{f.n + 1, now}
 }
 
 func (g *authGate) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -190,10 +178,8 @@ func (g *authGate) handleLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	// Hashed names keep an oversized or secret-looking entry out of memory.
-	sum := sha256.Sum256([]byte(strings.ToLower(req.Username)))
-	key := hex.EncodeToString(sum[:])
-	if g.paused(key) {
+	allowed := g.auth.Allowed(req.Username)
+	if g.paused(allowed) {
 		http.Error(w, "too many failed attempts; try again in 30 seconds", http.StatusTooManyRequests)
 		return
 	}
@@ -206,7 +192,7 @@ func (g *authGate) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	name, err := g.auth.Authenticate(req.Username, req.Password)
 	if err != nil {
-		g.fail(key)
+		g.fail(allowed)
 		// People type passwords into the username field: only name real accounts.
 		who := "an unknown account"
 		if g.auth.Exists(req.Username) {
@@ -222,7 +208,7 @@ func (g *authGate) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.mu.Lock()
-	delete(g.failed, key)
+	delete(g.failed, allowed)
 	g.mu.Unlock()
 	g.record(metaLogin, name+" signed in to the console")
 	slog.Info("console sign-in", "account", name)

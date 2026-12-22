@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -630,7 +631,7 @@ func runMonitor(args []string) error {
 		if guiOn && *tf.addr != "" {
 			if host, _, e := net.SplitHostPort(*tf.addr); e == nil {
 				if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
-					msg := "web console is not bound to loopback: administrator passwords and host telemetry cross the network unencrypted"
+					msg := "web console is not bound to loopback: your system password and host telemetry cross the network unencrypted"
 					if !*tf.guiAuth {
 						msg = "web console is not bound to loopback; it exposes sensitive host telemetry with no authentication"
 					}
@@ -639,10 +640,18 @@ func runMonitor(args []string) error {
 			}
 			var auth timeline.Authenticator
 			if *tf.guiAuth {
-				pam, err := localauth.New(splitList(*tf.guiGroups))
+				owner, err := localauth.Starter()
+				if *tf.guiUser != "" {
+					owner, err = user.Lookup(*tf.guiUser)
+				}
+				if err != nil {
+					return fmt.Errorf("find the account that can sign in to the web console (see -gui-user): %w", err)
+				}
+				pam, err := localauth.New(owner)
 				if err != nil {
 					slog.Error("web console sign-in is unavailable; every login will be refused", "err", err)
 				}
+				slog.Info("web console sign-in", "account", owner.Username)
 				auth = pam
 			} else {
 				slog.Warn("web console authentication is off (-gui-auth=false): any local user can read it and change exclusions")

@@ -2,10 +2,7 @@ package main
 
 import (
 	"flag"
-	"strings"
 	"time"
-
-	"github.com/perch/perch/internal/localauth"
 )
 
 // This file groups the many `perch run` flags into cohesive clusters, each with
@@ -121,7 +118,7 @@ type timelineFlags struct {
 	enabled     *bool
 	gui         *bool
 	guiAuth     *bool
-	guiGroups   *string
+	guiUser     *string
 	addr        *string
 	dir         *string
 	file        *string
@@ -138,8 +135,8 @@ func addTimelineFlags(fs *flag.FlagSet) *timelineFlags {
 	return &timelineFlags{
 		enabled:     fs.Bool("timeline", false, "record every event, alert and response to the durable timeline database (headless; use -gui to also serve the web console)"),
 		gui:         fs.Bool("gui", false, "serve the local web console (implies -timeline recording); in GUI mode stdout carries application logs, and the live detection feed goes to the console instead of the terminal"),
-		guiAuth:     fs.Bool("gui-auth", true, "require a local administrator's system password to use the web console"),
-		guiGroups:   fs.String("gui-admin-groups", strings.Join(localauth.DefaultAdminGroups, ","), "groups whose members count as administrators for -gui-auth (root always does)"),
+		guiAuth:     fs.Bool("gui-auth", true, "require the system password of the user who started perch to use the web console"),
+		guiUser:     fs.String("gui-user", "", "the one account that can sign in to the web console (default: the user who started perch, also through sudo; root for a system service)"),
 		addr:        fs.String("timeline-addr", "127.0.0.1:7117", "web console bind address (requires -gui; '' = do not serve); bind to loopback only"),
 		dir:         fs.String("timeline-dir", "", "embedded database directory for the timeline (default <state-dir>/db/timeline); segments are gzip-compressed and rotated"),
 		file:        fs.String("timeline-file", "", "legacy single-file NDJSON path instead of the database ('-' disables disk persistence); overrides -timeline-dir"),

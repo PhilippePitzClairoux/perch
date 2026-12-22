@@ -1,4 +1,4 @@
-// Package localauth authenticates local administrators with their system
+// Package localauth authenticates the user who started perch with their system
 // password, through PAM.
 package localauth
 
@@ -7,21 +7,18 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
-	"slices"
+	"strconv"
 	"strings"
 )
 
 var (
 	ErrCredentials = errors.New("wrong username or password")
-	ErrNotAdmin    = errors.New("this account is not an administrator")
+	ErrNotOwner    = errors.New("only the user who started perch can sign in")
 	ErrUnavailable = errors.New("password checking is unavailable on this system")
 )
 
-// DefaultAdminGroups are the groups distributions give sudo rights to.
-var DefaultAdminGroups = []string{"sudo", "wheel", "admin"}
-
 // services are the PAM configurations tried, first existing one wins. "perch"
-// lets an administrator choose a policy. "su" must never be listed: it lets
+// lets the operator choose a policy. "su" must never be listed: it lets
 // root, which perch runs as, through without a password. "other" is PAM's
 // fallback policy: the normal password check on Debian without sudo, and a
 // refusal on most other systems.
@@ -29,16 +26,16 @@ var services = []string{"perch", "password-auth", "sudo", "system-auth", "other"
 
 var pamDirs = []string{"/etc/pam.d", "/usr/lib/pam.d", "/usr/etc/pam.d"}
 
-// PAM authenticates members of the admin groups, and root.
+// PAM authenticates one account.
 type PAM struct {
 	service string
-	groups  []string
+	uid     string
 }
 
-// New prepares PAM authentication. It fails if libpam or a usable service
+// New prepares PAM authentication of owner. It fails if libpam or a usable service
 // configuration is missing; the returned value then rejects every login.
-func New(groups []string) (*PAM, error) {
-	p := &PAM{groups: groups}
+func New(owner *user.User) (*PAM, error) {
+	p := &PAM{uid: owner.Uid}
 	if !loadPAM() {
 		return p, errors.New("cannot load libpam.so.0")
 	}
@@ -62,8 +59,8 @@ func findService(dirs []string) string {
 // Service is the PAM service in use.
 func (p *PAM) Service() string { return p.service }
 
-// Authenticate checks the password and that the account is an administrator,
-// and returns the account's name.
+// Authenticate checks the password and returns the account's name. Passwords
+// of other accounts are not checked, so perch cannot be used to guess them.
 func (p *PAM) Authenticate(name, password string) (string, error) {
 	if p.service == "" {
 		return "", ErrUnavailable
@@ -71,12 +68,15 @@ func (p *PAM) Authenticate(name, password string) (string, error) {
 	if !plausible(name, 256) || password == "" || len(password) > 1024 || strings.ContainsRune(password, 0) {
 		return "", ErrCredentials
 	}
+	if !p.Allowed(name) {
+		return "", ErrNotOwner
+	}
 	account, ok := pamCheck(p.service, name, password)
 	if !ok {
 		return "", ErrCredentials
 	}
-	if !p.IsAdmin(account) {
-		return "", ErrNotAdmin
+	if !p.Allowed(account) { // PAM may have mapped the name
+		return "", ErrNotOwner
 	}
 	return account, nil
 }
@@ -85,25 +85,39 @@ func plausible(name string, limit int) bool {
 	return name != "" && len(name) <= limit && !strings.ContainsFunc(name, func(r rune) bool { return r < ' ' || r == 0x7f })
 }
 
-// IsAdmin reports whether the account is root or in an admin group.
-func (p *PAM) IsAdmin(name string) bool {
+// Allowed reports whether name is the account that may sign in.
+func (p *PAM) Allowed(name string) bool {
+	if !plausible(name, 256) {
+		return false
+	}
 	u, err := user.Lookup(name)
-	if err != nil {
-		return false
+	return err == nil && u.Uid == p.uid
+}
+
+// Starter finds the person who started this process, looking through sudo and
+// the like. It is root if nobody did, as for a system service.
+func Starter() (*user.User, error) {
+	login, _ := os.ReadFile("/proc/self/loginuid")
+	return starter(os.Getuid(), os.Getenv, strings.TrimSpace(string(login)))
+}
+
+func starter(uid int, env func(string) string, loginUID string) (*user.User, error) {
+	if uid != 0 {
+		return user.LookupId(strconv.Itoa(uid)) // the environment is not to be trusted
 	}
-	if u.Uid == "0" {
-		return true
-	}
-	gids, err := u.GroupIds()
-	if err != nil {
-		return false
-	}
-	for _, g := range p.groups {
-		if gr, err := user.LookupGroup(g); err == nil && slices.Contains(gids, gr.Gid) {
-			return true
+	for _, id := range []string{env("SUDO_UID"), env("PKEXEC_UID")} {
+		if id != "" && id != "0" {
+			return user.LookupId(id)
 		}
 	}
-	return false
+	if name := env("DOAS_USER"); name != "" && name != "root" {
+		return user.Lookup(name)
+	}
+	// Set at login and kept by su. All ones means no login.
+	if loginUID != "" && loginUID != "0" && loginUID != "4294967295" {
+		return user.LookupId(loginUID)
+	}
+	return user.LookupId("0")
 }
 
 // Exists reports whether name is a local account.

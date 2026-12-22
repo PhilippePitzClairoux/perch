@@ -199,13 +199,14 @@ regression coverage in `TestSecurityHardening`.
 ### Accepted residual risk
 
 - **Local trust boundary (closed 2026-12-22).** Any local client could read
-  telemetry or add a catch-all exclusion. The console now requires a local
-  administrator's password (`-gui-auth`, on by default). The session token is a
+  telemetry or add a catch-all exclusion. The console now requires the
+  password of the user who started perch (`-gui-auth`, on by default); other
+  accounts are refused without checking their password. The session token is a
   request header kept in `sessionStorage`, not a cookie: browsers send cookies
   to every port of a host, so another local user's web server could collect one.
 - **Still open.** `-gui-auth=false` restores the old exposure. The console has no
   TLS. A local user who binds the port before perch starts can show a fake
-  sign-in page. Knowing an account name is enough to keep it paused with failed
+  sign-in page. Knowing the account name is enough to keep it paused with failed
   attempts (30 seconds at a time).
 
 ## 6. Browser URL tracking — privacy & safety review (2026-12-21)
