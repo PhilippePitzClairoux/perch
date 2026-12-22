@@ -128,6 +128,9 @@ func (p *Printer) Alert(a detect.Alert) {
 		fmt.Fprintf(p.w, " mitre=%s", strings.Join(a.Rule.MITRE, ","))
 	}
 	fmt.Fprintln(p.w)
+	if c := a.Container; c != nil {
+		fmt.Fprintf(p.w, "    container: %s\n", sanitize(strings.Join(strings.Fields(c.Runtime+" "+c.Name+" "+c.Image+" "+c.ID), " ")))
+	}
 	if a.Cmdline != "" {
 		fmt.Fprintf(p.w, "    cmd: %s\n", sanitize(a.Cmdline))
 	}

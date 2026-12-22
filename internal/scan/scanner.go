@@ -12,9 +12,12 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 
 	"github.com/perch/perch/internal/clamav"
+	"github.com/perch/perch/internal/container"
 	"github.com/perch/perch/internal/detect"
+	"github.com/perch/perch/internal/event"
 	"github.com/perch/perch/internal/intel"
 	"github.com/perch/perch/internal/pathclass"
 )
@@ -46,6 +49,9 @@ type Result struct {
 	ModuleSigned *bool  `json:"module_signed,omitempty"`
 	Deleted      bool   `json:"deleted,omitempty"` // image unlinked or memfd
 	Err          string `json:"error,omitempty"`
+	// Container is where the process ran. Path is then the path it sees, which
+	// names another file, or none, on the host.
+	Container *event.Containment `json:"container,omitempty"`
 }
 
 // Malicious reports whether the file matched an indicator, YARA rule or
@@ -67,6 +73,10 @@ type Config struct {
 	Packages bool
 	// Exclude path prefixes from scanning.
 	Exclude []string
+	// Containers finds files of containers (may be nil).
+	Containers *container.Resolver
+	// SkipContainers leaves them out of Sweep.
+	SkipContainers bool
 }
 
 // Scanner scans files asynchronously; results go to the handler passed to
@@ -87,6 +97,7 @@ type Scanner struct {
 
 type cached struct {
 	gen uint64
+	pkg bool // the package check was made
 	res Result
 }
 
@@ -191,20 +202,20 @@ func (s *Scanner) excluded(path string) bool {
 // skip reports whether an event-path scan of this image should be dropped
 // before any I/O: either it lives on a pseudo-filesystem where whole-file
 // hashing is pointless (/proc, /sys, device nodes) or it matches an operator
-// exclude prefix. A deleted or memory-backed image is always inspected — those
+// exclude prefix, which is about the host. A deleted or memory-backed image is always inspected — those
 // are inherently suspicious — so it is never skipped for being on a pseudo-fs.
-func (s *Scanner) skip(path string, deleted bool) bool {
+func (s *Scanner) skip(path string, deleted bool, c *event.Containment) bool {
 	if !deleted && pathclass.SkipScan(path) {
 		return true
 	}
-	return s.excluded(path)
+	return c == nil && s.excluded(path)
 }
 
 // SubmitExec queues the image of a just-executed process. It opens
 // /proc/<pid>/exe immediately, so the file is scanned even if the process
 // exits or unlinks it; filename is the fallback if the process is gone.
 // It never blocks: when the queue is full the scan is dropped.
-func (s *Scanner) SubmitExec(pid uint32, comm, filename string) {
+func (s *Scanner) SubmitExec(pid uint32, comm, filename string, c *event.Containment) {
 	exe := "/proc/" + strconv.FormatUint(uint64(pid), 10) + "/exe"
 	path, _ := os.Readlink(exe)
 	f, err := os.Open(exe)
@@ -213,7 +224,7 @@ func (s *Scanner) SubmitExec(pid uint32, comm, filename string) {
 			return
 		}
 		path = filename
-		if f, err = os.Open(filename); err != nil {
+		if f, err = s.open(c, pid, filename); err != nil {
 			return
 		}
 	}
@@ -222,11 +233,11 @@ func (s *Scanner) SubmitExec(pid uint32, comm, filename string) {
 	}
 	del, memfd := deletedOrMemfd(path)
 	path = strings.TrimSuffix(path, " (deleted)")
-	if s.skip(path, del || memfd) {
+	if s.skip(path, del || memfd, c) {
 		f.Close()
 		return
 	}
-	s.submit(f, Result{Path: path, PID: pid, Comm: comm, Reason: "exec", Deleted: del || memfd})
+	s.submit(f, Result{Path: path, PID: pid, Comm: comm, Reason: "exec", Deleted: del || memfd, Container: c})
 
 	// A script run through its shebang: the image is the interpreter, the
 	// payload is the script itself. Skip kernel "magic" paths such as
@@ -243,7 +254,15 @@ func (s *Scanner) SubmitExec(pid uint32, comm, filename string) {
 			}
 			script = filepath.Join(cwd, script)
 		}
-		if real, err := filepath.EvalSymlinks(script); err == nil && real != path && !s.skip(real, false) {
+		if c != nil {
+			if !s.skip(script, false, c) {
+				if sf, err := s.open(c, pid, script); err == nil {
+					s.submit(sf, Result{Path: script, PID: pid, Comm: comm, Reason: "script", Container: c})
+				}
+			}
+			return
+		}
+		if real, err := filepath.EvalSymlinks(script); err == nil && real != path && !s.skip(real, false, nil) {
 			if sf, err := os.Open(real); err == nil {
 				s.submit(sf, Result{Path: real, PID: pid, Comm: comm, Reason: "script"})
 			}
@@ -251,16 +270,24 @@ func (s *Scanner) SubmitExec(pid uint32, comm, filename string) {
 	}
 }
 
+// open opens a file by the path a process uses for it.
+func (s *Scanner) open(c *event.Containment, pid uint32, path string) (*os.File, error) {
+	if c == nil {
+		return os.Open(path)
+	}
+	return s.cfg.Containers.Open(c, pid, path)
+}
+
 // SubmitFD queues the file behind a process' file descriptor (e.g. the fd
 // passed to finit_module).
-func (s *Scanner) SubmitFD(pid uint32, comm string, fd int, reason string) {
+func (s *Scanner) SubmitFD(pid uint32, comm string, fd int, reason string, c *event.Containment) {
 	link := fmt.Sprintf("/proc/%d/fd/%d", pid, fd)
 	path, _ := os.Readlink(link)
 	f, err := os.Open(link)
 	if err != nil {
 		return
 	}
-	s.submit(f, Result{Path: path, PID: pid, Comm: comm, Reason: reason})
+	s.submit(f, Result{Path: path, PID: pid, Comm: comm, Reason: reason, Container: c})
 }
 
 func (s *Scanner) submit(f *os.File, r Result) {
@@ -298,13 +325,19 @@ func (s *Scanner) scanOpen(f *os.File, r Result) Result {
 	}
 	r.Key, r.Size, r.Class = key, st.Size(), pathclass.Of(r.Path).String()
 	gen := s.gen.Load()
+	// The package database describes the host. A container that a user could
+	// have faked does not get out of the check.
+	pkg := s.pkgs != nil && !r.Deleted && (r.Container == nil || !r.Container.Verified)
 	s.mu.Lock()
 	c, hit := s.cache[key]
 	s.mu.Unlock()
-	if hit && c.gen == gen && r.Reason != "module" {
+	if hit && c.gen == gen && r.Reason != "module" && (c.pkg || !pkg) {
 		out := c.res
 		out.Path, out.PID, out.Comm, out.Reason, out.Deleted = r.Path, r.PID, r.Comm, r.Reason, r.Deleted
-		out.Class = r.Class
+		out.Class, out.Container = r.Class, r.Container
+		if !pkg {
+			out.Pkg = PkgResult{}
+		}
 		out.Intel = s.lookup(out.Hashes)
 		return out
 	}
@@ -331,7 +364,7 @@ func (s *Scanner) scanOpen(f *os.File, r Result) Result {
 			r.Clam = name
 		}
 	}
-	if s.pkgs != nil && r.Hashes != nil && !r.Deleted {
+	if pkg && r.Hashes != nil {
 		r.Pkg = s.pkgs.Check(r.Path, r.Hashes.MD5)
 	}
 	if r.Reason == "module" {
@@ -346,7 +379,7 @@ func (s *Scanner) scanOpen(f *os.File, r Result) Result {
 	if len(s.cache) >= 16384 {
 		clear(s.cache)
 	}
-	s.cache[key] = cached{gen: gen, res: r}
+	s.cache[key] = cached{gen: gen, pkg: pkg, res: r}
 	s.mu.Unlock()
 	return r
 }
@@ -375,17 +408,26 @@ func (s *Scanner) Sweep(ctx context.Context, self int) int {
 		return 0
 	}
 	n := 0
-	seen := map[string]bool{}
+	type image struct {
+		path     string
+		dev, ino uint64
+	}
+	seen := map[image]bool{} // by file too: containers reuse paths
 	for _, e := range ents {
 		pid, err := strconv.Atoi(e.Name())
 		if err != nil || pid == self {
 			continue
 		}
 		link, err := os.Readlink("/proc/" + e.Name() + "/exe")
-		if err != nil || seen[link] {
+		var st syscall.Stat_t
+		if err != nil || syscall.Stat("/proc/"+e.Name()+"/exe", &st) != nil {
 			continue // kernel thread or gone
 		}
-		seen[link] = true
+		img := image{link, st.Dev, st.Ino}
+		if seen[img] {
+			continue
+		}
+		seen[img] = true
 		comm, _ := os.ReadFile("/proc/" + e.Name() + "/comm")
 		// Block (with the context) rather than drop: the sweep is not on
 		// the event path.
@@ -395,8 +437,9 @@ func (s *Scanner) Sweep(ctx context.Context, self int) int {
 		}
 		del, memfd := deletedOrMemfd(link)
 		r := Result{Path: strings.TrimSuffix(link, " (deleted)"), PID: uint32(pid),
-			Comm: strings.TrimSpace(string(comm)), Reason: "sweep", Deleted: del || memfd}
-		if s.skip(r.Path, del || memfd) {
+			Comm: strings.TrimSpace(string(comm)), Reason: "sweep", Deleted: del || memfd,
+			Container: s.cfg.Containers.Of(uint32(pid))}
+		if s.cfg.SkipContainers && r.Container != nil || s.skip(r.Path, del || memfd, r.Container) {
 			f.Close()
 			continue
 		}

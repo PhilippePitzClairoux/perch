@@ -22,7 +22,6 @@ import (
 
 	"github.com/perch/perch/internal/detect"
 	"github.com/perch/perch/internal/event"
-	"github.com/perch/perch/internal/proc"
 	"github.com/perch/perch/internal/store"
 )
 
@@ -49,10 +48,9 @@ type Record struct {
 	Summary  string    `json:"summary"`
 	MITRE    []string  `json:"mitre,omitempty"`
 	Excluded bool      `json:"excluded,omitempty"` // alert suppressed by an operator exclusion
-	// Container marks a record whose process ran inside a container, inferred
-	// from its ancestry; nil for host processes.
-	Container *proc.Containment `json:"container,omitempty"`
-	Raw       json.RawMessage   `json:"raw,omitempty"`
+	// Container is where the process ran; nil on the host.
+	Container *event.Containment `json:"container,omitempty"`
+	Raw       json.RawMessage    `json:"raw,omitempty"`
 
 	search string // lowercased haystack, not serialised
 }
@@ -79,11 +77,6 @@ type Config struct {
 	// Archive folds pruned segments into monthly .tar.gz archives instead of
 	// deleting them (store mode).
 	Archive bool
-
-	// Procs is the live process table, used to tag container-run commands on
-	// raw events by walking their ancestry. Optional; nil disables event tagging
-	// (alerts are tagged in the detect engine regardless).
-	Procs *proc.Table
 
 	// File is the legacy single-NDJSON path (used only when Dir is empty).
 	// Empty disables disk persistence.
@@ -114,7 +107,6 @@ type Store struct {
 	gz       *gzip.Writer // non-nil when compressing
 	cw       *countWriter // counts compressed bytes written to f
 	compress bool
-	procs    *proc.Table // optional, for tagging container-run commands on events
 	path     string
 	written  int64
 	maxFile  int64
@@ -148,7 +140,6 @@ func New(cfg Config) (*Store, error) {
 		counts: map[string]uint64{}, kinds: map[string]uint64{},
 		path: cfg.File, maxFile: cfg.MaxFileBytes,
 		compress: cfg.Compress || strings.HasSuffix(cfg.File, ".gz"),
-		procs:    cfg.Procs,
 	}
 	if cfg.Dir != "" {
 		// Preferred mode: the embedded segmented, rotating, gzip-compressed
@@ -308,6 +299,9 @@ func (r *Record) index() {
 	if r.Excluded {
 		b.WriteString(" excluded")
 	}
+	if c := r.Container; c != nil {
+		b.WriteString(" " + c.Name + " " + c.Image + " " + c.ID)
+	}
 	b.WriteByte(' ')
 	b.Write(r.Raw)
 	r.search = strings.ToLower(b.String())
@@ -454,15 +448,7 @@ func (s *Store) AppendEvent(ev event.Event) {
 	r := Record{
 		Time: h.Time, Kind: KindEvent, Type: h.Type.String(),
 		PID: h.PID, PPID: h.PPID, UID: h.UID, Comm: h.Comm,
-		Summary: ev.String(), Raw: raw,
-	}
-	// Tag commands (exec) that ran inside a container, by ancestry. Only exec is
-	// worth the walk: it is the "a command ran" record, and the parent chain is
-	// already in the table by the time we see it.
-	if _, isExec := ev.(*event.Exec); isExec && s.procs != nil {
-		if c, ok := proc.ContainerOf(s.procs, h.PID); ok {
-			r.Container = &c
-		}
+		Summary: ev.String(), Container: h.Container, Raw: raw,
 	}
 	s.append(r)
 }
@@ -481,14 +467,14 @@ func (s *Store) AppendAlert(a detect.Alert) {
 }
 
 // AppendResponse records an active-response action (kill, quarantine, block …).
-func (s *Store) AppendResponse(typ, summary string, pid uint32, raw any) {
+func (s *Store) AppendResponse(typ, summary string, pid uint32, c *event.Containment, raw any) {
 	if s == nil {
 		return
 	}
 	b, _ := json.Marshal(raw)
 	s.append(Record{
 		Time: time.Now(), Kind: KindResponse, Type: typ, PID: pid,
-		Summary: summary, Raw: b,
+		Summary: summary, Container: c, Raw: b,
 	})
 }
 
@@ -500,6 +486,7 @@ type Filter struct {
 	Text        string
 	PID         uint32
 	HasPID      bool
+	Container   string // "host", "any", or a container's ID, name or image
 	Since       time.Time
 	Until       time.Time
 	Limit       int
@@ -536,6 +523,21 @@ func (f *Filter) match(r *Record) bool {
 	}
 	if f.HasPID && r.PID != f.PID {
 		return false
+	}
+	switch f.Container {
+	case "":
+	case "host":
+		if r.Container != nil {
+			return false
+		}
+	case "any":
+		if r.Container == nil {
+			return false
+		}
+	default:
+		if !r.Container.Matches(f.Container) {
+			return false
+		}
 	}
 	if !f.Since.IsZero() && r.Time.Before(f.Since) {
 		return false
@@ -591,6 +593,8 @@ type Stats struct {
 	Types      []TypeCount       `json:"types"`
 	Oldest     *time.Time        `json:"oldest,omitempty"`
 	Newest     *time.Time        `json:"newest,omitempty"`
+	// Containers seen in memory, most recent first.
+	Containers []event.Containment `json:"containers,omitempty"`
 }
 
 // TypeCount is a (type, count) pair for the stats view.
@@ -741,6 +745,19 @@ func (s *Store) Stats() Stats {
 		o := s.buf[s.start].Time
 		nw := s.buf[(s.start+s.n-1)%s.max].Time
 		st.Oldest, st.Newest = &o, &nw
+	}
+	seen := map[string]int{} // ID to index
+	for i := s.n - 1; i >= 0 && len(seen) < 200; i-- {
+		c := s.buf[(s.start+i)%s.max].Container
+		if c == nil || c.ID == "" {
+			continue
+		}
+		if j, ok := seen[c.ID]; !ok {
+			seen[c.ID] = len(st.Containers)
+			st.Containers = append(st.Containers, *c)
+		} else if st.Containers[j].Name == "" {
+			st.Containers[j] = *c
+		}
 	}
 	return st
 }

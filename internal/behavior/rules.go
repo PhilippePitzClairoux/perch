@@ -34,7 +34,16 @@ func Rules(p *Profiler) []detect.Rule {
 	return []detect.Rule{childRule{p}, connRule{p}, ev}
 }
 
+// profKey names the baseline a process belongs to, or "" for none. In a
+// container that is per image: the same path is another program there. The
+// host's baseline is only spared containers that no user can fake.
 func profKey(p proc.Process) string {
+	if c := p.Container; c != nil && c.Verified {
+		if c.Image == "" || p.Exe == "" {
+			return ""
+		}
+		return "image:" + c.Image + ":" + p.Exe
+	}
 	if p.Exe != "" {
 		return p.Exe
 	}
@@ -59,8 +68,8 @@ func (childRule) Meta() detect.Meta { return MetaChild }
 
 func (r childRule) OnExec(c *detect.Ctx, e *event.Exec) *detect.Finding {
 	parent, ok := c.Procs.Get(e.PPID)
-	if !ok {
-		return nil
+	if !ok || parent.Container == nil && e.Container != nil && e.Container.Verified {
+		return nil // or a runtime starting a container, which runs anything
 	}
 	key := profKey(parent)
 	if key == "" {
@@ -161,7 +170,7 @@ func (r *evasionRule) finding(s Stalled, what string) *detect.Finding {
 
 func (r *evasionRule) OnExec(c *detect.Ctx, e *event.Exec) *detect.Finding {
 	parent, ok := c.Procs.Get(e.PPID)
-	if !ok {
+	if !ok || parent.Container == nil && e.Container != nil && e.Container.Verified {
 		return nil
 	}
 	key := profKey(parent)

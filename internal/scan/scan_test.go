@@ -92,7 +92,7 @@ func TestSweepAndWorkers(t *testing.T) {
 	var mu sync.Mutex
 	var got []Result
 	s.Start(ctx, func(r Result) { mu.Lock(); got = append(got, r); mu.Unlock() })
-	s.SubmitExec(uint32(os.Getpid()), "test", "")
+	s.SubmitExec(uint32(os.Getpid()), "test", "", nil)
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		mu.Lock()
@@ -128,7 +128,7 @@ func TestSkipFastPath(t *testing.T) {
 		{"/dev/shm/x", true, false},        // deleted: scan
 	}
 	for _, c := range cases {
-		if got := s.skip(c.path, c.deleted); got != c.want {
+		if got := s.skip(c.path, c.deleted, nil); got != c.want {
 			t.Errorf("skip(%q, deleted=%v) = %v, want %v", c.path, c.deleted, got, c.want)
 		}
 	}

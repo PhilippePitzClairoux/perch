@@ -6,6 +6,7 @@ package detect
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -117,9 +118,8 @@ type Alert struct {
 	AncestryInfo []ProcInfo     `json:"ancestry_info,omitempty"`
 	Details      map[string]any `json:"details,omitempty"`
 	Event        event.Event    `json:"event,omitempty"`
-	// Container is set when the alerting process ran inside a container, as
-	// inferred from its ancestry (a runtime supervisor above it in the tree).
-	Container *proc.Containment `json:"container,omitempty"`
+	// Container is where the alerting process ran; nil on the host.
+	Container *event.Containment `json:"container,omitempty"`
 	// Excluded is set when an operator exclusion matched this alert. Such
 	// alerts are suppressed from output and never drive active response, but
 	// are still recorded (e.g. on the timeline) for audit.
@@ -148,15 +148,18 @@ type Engine struct {
 
 	// exclude, if set, marks an alert as an operator exclusion. It must be
 	// safe for concurrent use (it is read on the event path).
-	exclude func(ruleID, comm, exe, cmdline string, pid, uid uint32) (bool, string)
+	exclude func(*Alert) (bool, string)
+	private func(pid uint32, paths ...string) bool
 
 	hostnames func(netip.Addr) []string
 }
 
 // SetExclude installs the exclusion predicate (hot-swappable via the closure).
-func (e *Engine) SetExclude(fn func(ruleID, comm, exe, cmdline string, pid, uid uint32) (bool, string)) {
-	e.exclude = fn
-}
+func (e *Engine) SetExclude(fn func(*Alert) (bool, string)) { e.exclude = fn }
+
+// SetPrivate installs the check whether files belong to a container alone, as
+// opposed to the host. Call it before the first Handle.
+func (e *Engine) SetPrivate(fn func(pid uint32, paths ...string) bool) { e.private = fn }
 
 // SetHostnames installs the source of remote host names. Call it before the
 // first Handle.
@@ -314,7 +317,14 @@ func (e *Engine) fire(m Meta, f *Finding, h *event.Header, ev event.Event) {
 	if key == "" {
 		key = strconv.FormatUint(uint64(h.PID), 10)
 	}
+	ct := h.Container
+	if p, ok := e.procs.Get(h.PID); ok && ct == nil && ev == nil {
+		ct = p.Container // raised outside the event path
+	}
 	dk := m.ID + "|" + key
+	if ct != nil {
+		dk += "|" + ct.ID // the same path or name is another thing there
+	}
 	now := time.Now()
 	e.mu.Lock()
 	if t, ok := e.seen[dk]; ok && now.Sub(t) < e.dedup {
@@ -336,6 +346,18 @@ func (e *Engine) fire(m Meta, f *Finding, h *event.Header, ev event.Event) {
 		Comm:     h.Comm,
 		Details:  f.Details,
 		Event:    ev,
+
+		Container: ct,
+	}
+	if sev > SevLow && e.containerOnly(ct, ev) {
+		// Rules on files are about the host. Containers replace their own
+		// password files and the like all the time.
+		a.Severity = SevLow
+		a.Details = maps.Clone(f.Details)
+		if a.Details == nil {
+			a.Details = map[string]any{}
+		}
+		a.Details["lowered"] = "from " + sev.String() + ": the file belongs to the container, not the host"
 	}
 	if a.Time.IsZero() {
 		a.Time = now
@@ -347,17 +369,9 @@ func (e *Engine) fire(m Meta, f *Finding, h *event.Header, ev event.Event) {
 	// Capture the full launch chain (up to init) for the UI, not just the
 	// nearest few — an alert's whole process tree is what an analyst wants.
 	a.AncestryInfo = LineageDetail(e.procs, h.PID, maxLineage)
-	// Flag container-run commands from the captured ancestry (skip self, which
-	// is the alerting process itself, not a supervisor).
-	for i := 1; i < len(a.AncestryInfo); i++ {
-		if c, ok := proc.MatchContainer(a.AncestryInfo[i].Comm, a.AncestryInfo[i].Cmdline); ok {
-			a.Container = &c
-			break
-		}
-	}
 
 	if e.exclude != nil {
-		if ok, by := e.exclude(a.Rule.ID, a.Comm, a.Exe, a.Cmdline, a.PID, a.UID); ok {
+		if ok, by := e.exclude(&a); ok {
 			a.Excluded, a.ExcludedBy = true, by
 		}
 	}
@@ -366,6 +380,18 @@ func (e *Engine) fire(m Meta, f *Finding, h *event.Header, ev event.Event) {
 	case e.alerts <- a:
 	default: // never block the event pipeline on a slow consumer
 	}
+}
+
+// containerOnly reports whether ev touches only files of container ct itself.
+func (e *Engine) containerOnly(ct *event.Containment, ev event.Event) bool {
+	f, ok := ev.(*event.File)
+	if !ok || ct == nil || e.private == nil {
+		return false
+	}
+	if f.Path2 != "" && f.Op != "symlink" {
+		return e.private(f.PID, f.Path, f.Path2)
+	}
+	return e.private(f.PID, f.Path)
 }
 
 // GC prunes dedup and process state.

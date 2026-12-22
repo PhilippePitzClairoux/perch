@@ -13,35 +13,43 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/perch/perch/internal/event"
 )
 
 // Exclusion is one allowlist entry. All matchers that are set must match.
 type Exclusion struct {
-	ID      string    `yaml:"id,omitempty" json:"id,omitempty"`
-	Reason  string    `yaml:"reason,omitempty" json:"reason,omitempty"`
-	Rules   []string  `yaml:"rules,omitempty" json:"rules,omitempty"`     // rule IDs, glob (case-insensitive)
-	Comm    []string  `yaml:"comm,omitempty" json:"comm,omitempty"`       // process comm, glob
-	Exe     []string  `yaml:"exe,omitempty" json:"exe,omitempty"`         // executable/image path, glob
-	Cmdline []string  `yaml:"cmdline,omitempty" json:"cmdline,omitempty"` // substring of the full command line
-	UID     []uint32  `yaml:"uid,omitempty" json:"uid,omitempty"`
-	Added   time.Time `yaml:"added,omitempty" json:"added,omitempty"`
+	ID      string   `yaml:"id,omitempty" json:"id,omitempty"`
+	Reason  string   `yaml:"reason,omitempty" json:"reason,omitempty"`
+	Rules   []string `yaml:"rules,omitempty" json:"rules,omitempty"`     // rule IDs, glob (case-insensitive)
+	Comm    []string `yaml:"comm,omitempty" json:"comm,omitempty"`       // process comm, glob
+	Exe     []string `yaml:"exe,omitempty" json:"exe,omitempty"`         // executable/image path, glob
+	Cmdline []string `yaml:"cmdline,omitempty" json:"cmdline,omitempty"` // substring of the full command line
+	UID     []uint32 `yaml:"uid,omitempty" json:"uid,omitempty"`
+	// Container limits the exclusion to containers, by ID, name or image (glob).
+	// Without it, an exclusion on exe covers only the host: a path means a
+	// different file in every container.
+	Container []string  `yaml:"container,omitempty" json:"container,omitempty"`
+	Added     time.Time `yaml:"added,omitempty" json:"added,omitempty"`
 }
 
 // empty reports whether the exclusion constrains nothing (matches everything),
 // which is never allowed.
 func (e Exclusion) empty() bool {
 	return len(e.Rules) == 0 && len(e.Comm) == 0 && len(e.Exe) == 0 &&
-		len(e.Cmdline) == 0 && len(e.UID) == 0
+		len(e.Cmdline) == 0 && len(e.UID) == 0 &&
+		(len(e.Container) == 0 || slices.Contains(e.Container, "*"))
 }
 
 // Validate rejects an exclusion that would match everything.
 func (e Exclusion) Validate() error {
 	if e.empty() {
-		return fmt.Errorf("exclusion must set at least one of rules/comm/exe/cmdline/uid")
+		return fmt.Errorf("exclusion must set at least one of rules/comm/exe/cmdline/uid, or name a container")
 	}
 	return nil
 }
@@ -64,30 +72,45 @@ func (e Exclusion) label() string {
 	add("comm", e.Comm)
 	add("exe", e.Exe)
 	add("cmdline", e.Cmdline)
+	add("container", e.Container)
 	if len(parts) == 0 {
 		return "exclusion"
 	}
 	return strings.Join(parts, " ")
 }
 
+// Subject is what exclusions are matched against.
+type Subject struct {
+	Rule, Comm, Exe, Cmdline string
+	UID                      uint32
+	Container                *event.Containment // nil on the host
+}
+
 // matches reports whether the alert fields satisfy every set criterion.
-func (e Exclusion) matches(ruleID, comm, exe, cmdline string, uid uint32) bool {
+func (e Exclusion) matches(a Subject) bool {
 	if e.empty() {
 		return false
 	}
-	if len(e.Rules) > 0 && !anyGlobFold(e.Rules, ruleID) {
+	if len(e.Container) > 0 {
+		if a.Container == nil || !a.Container.Verified || !slices.ContainsFunc(e.Container, a.Container.Matches) {
+			return false
+		}
+	} else if len(e.Exe) > 0 && a.Container != nil {
 		return false
 	}
-	if len(e.Comm) > 0 && !anyGlob(e.Comm, comm) {
+	if len(e.Rules) > 0 && !anyGlobFold(e.Rules, a.Rule) {
 		return false
 	}
-	if len(e.Exe) > 0 && !anyGlob(e.Exe, exe) {
+	if len(e.Comm) > 0 && !anyGlob(e.Comm, a.Comm) {
 		return false
 	}
-	if len(e.Cmdline) > 0 && !anySubstr(e.Cmdline, cmdline) {
+	if len(e.Exe) > 0 && !anyGlob(e.Exe, a.Exe) {
 		return false
 	}
-	if len(e.UID) > 0 && !anyU32(e.UID, uid) {
+	if len(e.Cmdline) > 0 && !anySubstr(e.Cmdline, a.Cmdline) {
+		return false
+	}
+	if len(e.UID) > 0 && !anyU32(e.UID, a.UID) {
 		return false
 	}
 	return true
@@ -110,12 +133,12 @@ func NewSet(items []Exclusion) *Set {
 }
 
 // Match returns whether the alert is excluded and, if so, a reason. Nil-safe.
-func (s *Set) Match(ruleID, comm, exe, cmdline string, uid uint32) (bool, string) {
+func (s *Set) Match(a Subject) (bool, string) {
 	if s == nil {
 		return false, ""
 	}
 	for _, e := range s.items {
-		if e.matches(ruleID, comm, exe, cmdline, uid) {
+		if e.matches(a) {
 			return true, e.label()
 		}
 	}
@@ -199,7 +222,7 @@ func anySubstr(pats []string, s string) bool {
 
 func anyGlob(pats []string, s string) bool {
 	for _, p := range pats {
-		if glob(p, s) {
+		if event.Glob(p, s) {
 			return true
 		}
 	}
@@ -209,45 +232,9 @@ func anyGlob(pats []string, s string) bool {
 func anyGlobFold(pats []string, s string) bool {
 	s = strings.ToUpper(s)
 	for _, p := range pats {
-		if glob(strings.ToUpper(p), s) {
+		if event.Glob(strings.ToUpper(p), s) {
 			return true
 		}
 	}
 	return false
-}
-
-// glob matches a pattern with '*' wildcards (each '*' matches any run of any
-// characters, including '/'). Without a '*' it is an exact match.
-func glob(pat, s string) bool {
-	if !strings.Contains(pat, "*") {
-		return pat == s
-	}
-	parts := strings.Split(pat, "*")
-	// Leading segment must be a prefix.
-	if parts[0] != "" {
-		if !strings.HasPrefix(s, parts[0]) {
-			return false
-		}
-		s = s[len(parts[0]):]
-	}
-	// Trailing segment must be a suffix.
-	last := parts[len(parts)-1]
-	if last != "" {
-		if !strings.HasSuffix(s, last) {
-			return false
-		}
-		s = s[:len(s)-len(last)]
-	}
-	// Middle segments must appear in order.
-	for _, mid := range parts[1 : len(parts)-1] {
-		if mid == "" {
-			continue
-		}
-		i := strings.Index(s, mid)
-		if i < 0 {
-			return false
-		}
-		s = s[i+len(mid):]
-	}
-	return true
 }

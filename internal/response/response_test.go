@@ -94,10 +94,10 @@ func TestKillOnMaliciousScan(t *testing.T) {
 	if acts := r.OnScan(res, []scan.Alert{{Meta: scan.MetaYara, Finding: &detect.Finding{Severity: detect.SevLow}}}); len(acts) != 0 {
 		t.Errorf("low severity acted: %+v", acts)
 	}
-	if a := r.kill(uint32(os.Getpid()), scan.FileKey{}, "t"); a.Err == "" {
+	if a := r.kill(uint32(os.Getpid()), scan.FileKey{}, "t", nil); a.Err == "" {
 		t.Error("killed self")
 	}
-	if a := r.kill(1, scan.FileKey{}, "t"); a.Err == "" {
+	if a := r.kill(1, scan.FileKey{}, "t", nil); a.Err == "" {
 		t.Error("killed init")
 	}
 }

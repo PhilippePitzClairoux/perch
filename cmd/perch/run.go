@@ -25,6 +25,7 @@ import (
 
 	"github.com/perch/perch/internal/attest"
 	"github.com/perch/perch/internal/behavior"
+	"github.com/perch/perch/internal/container"
 	"github.com/perch/perch/internal/detect"
 	"github.com/perch/perch/internal/dnsnames"
 	"github.com/perch/perch/internal/event"
@@ -70,6 +71,7 @@ func runMonitor(args []string) error {
 		showExcluded = fs.Bool("show-excluded", false, "print the full detail of excluded alerts (they are otherwise shown as a one-line INFO false-positive marker)")
 		resolveHosts = fs.Bool("resolve-hosts", true, "resolve contacted remote IPs to hostnames via reverse DNS for the Hosts/Trends views (best-effort)")
 		trackBrowser = fs.Bool("browser", false, "track URLs visited from browsers: read the users' browser history (Chrome/Chromium/Edge/Brave/Vivaldi/Opera, Firefox) and serve them in the GUI (sensitive personal data; off by default)")
+		inContainers = fs.Bool("containers", true, "watch processes in containers too; =false ignores them entirely, blocklist included")
 	)
 	// Cohesive flag clusters (see runflags.go), mirroring addRuleFlags below.
 	rf := addRuleFlags(fs)
@@ -250,6 +252,9 @@ func runMonitor(args []string) error {
 	if err := procs.Seed(); err != nil {
 		slog.Warn("seeding process table from /proc failed", "err", err)
 	}
+	containers := container.NewResolver(procs)
+	containers.Seed()
+	engine.SetPrivate(containers.Private)
 	p, err := probe.Load(cfg)
 	if err != nil {
 		return err
@@ -336,11 +341,12 @@ func runMonitor(args []string) error {
 		slog.Info("exclusions loaded", "file", exclPath, "count", set.Len())
 	}
 	loadExclusions()
-	engine.SetExclude(func(ruleID, comm, exe, cmdline string, _, uid uint32) (bool, string) {
-		return exclSet.Load().Match(ruleID, comm, exe, cmdline, uid)
+	engine.SetExclude(func(a *detect.Alert) (bool, string) {
+		return exclSet.Load().Match(exclude.Subject{Rule: a.Rule.ID, Comm: a.Comm, Exe: a.Exe,
+			Cmdline: a.Cmdline, UID: a.UID, Container: a.Container})
 	})
-	resp.SetExcluded(func(exe, comm string, _, uid uint32) bool {
-		ok, _ := exclSet.Load().Match("", comm, exe, "", uid)
+	resp.SetExcluded(func(exe, comm string, c *event.Containment) bool {
+		ok, _ := exclSet.Load().Match(exclude.Subject{Comm: comm, Exe: exe, Container: c})
 		return ok
 	})
 
@@ -397,10 +403,11 @@ func runMonitor(args []string) error {
 		scanner = scan.New(scan.Config{
 			Workers: *sf.workers, MaxSize: *sf.maxSize, Intel: intelMgr.Store, Yara: yr, Clam: clamDB,
 			Packages: *sf.verifyPkgs, Exclude: splitList(*sf.exclude),
+			Containers: containers, SkipContainers: !*inContainers,
 		})
 		scanner.Start(ctx, func(r scan.Result) {
 			alerts := scan.Findings(r)
-			h := &event.Header{PID: r.PID, Comm: r.Comm, Time: time.Now()}
+			h := &event.Header{PID: r.PID, Comm: r.Comm, Time: time.Now(), Container: r.Container}
 			if pr, ok := procs.Get(r.PID); ok {
 				h.PPID, h.UID, h.EUID = pr.PPID, pr.UID, pr.EUID
 			}
@@ -409,7 +416,7 @@ func runMonitor(args []string) error {
 			}
 			for _, a := range resp.OnScan(r, alerts) {
 				printer.Record("response", a.String(), a)
-				tlStore.AppendResponse(a.Kind, a.String(), a.PID, a)
+				tlStore.AppendResponse(a.Kind, a.String(), a.PID, a.Container, a)
 			}
 		})
 	}
@@ -609,7 +616,6 @@ func runMonitor(args []string) error {
 			}
 			recordInfo = dir + " (database)"
 		}
-		cfg.Procs = procs // tag container-run commands on the timeline, by ancestry
 		tlStore, err = timeline.New(cfg)
 		if err != nil {
 			return fmt.Errorf("timeline: %w", err)
@@ -692,19 +698,22 @@ func runMonitor(args []string) error {
 				continue // suppressed: no response
 			}
 			printer.Alert(a)
-			if c, ok := sugg.Observe(a.Rule.ID, a.Exe, a.Comm, a.Time); ok {
+			if c, ok := sugg.Observe(a.Rule.ID, a.Exe, a.Comm, a.Container, a.Time); ok {
 				hint := "perch exclude add -rule " + c.Rule
 				if c.Exe != "" {
 					hint += " -exe " + c.Exe
 				} else {
 					hint += " -comm " + c.Comm
 				}
+				if c.Container != "" {
+					hint += " -container " + c.Container
+				}
 				slog.Info("exclusion suggestion: rule keeps firing for one program; review and run the hint if benign",
 					"rule", c.Rule, "exe", c.Exe, "comm", c.Comm, "count", c.Count, "hint", hint)
 			}
 			for _, act := range resp.OnAlert(a) {
 				printer.Record("response", act.String(), act)
-				tlStore.AppendResponse(act.Kind, act.String(), act.PID, act)
+				tlStore.AppendResponse(act.Kind, act.String(), act.PID, act.Container, act)
 			}
 		}
 	}()
@@ -796,6 +805,11 @@ loop:
 				continue
 			}
 			h := ev.Hdr()
+			containers.Observe(ev)
+			if h.Container != nil && !*inContainers {
+				procs.Observe(ev)
+				continue
+			}
 			if printEv[h.Type] && (*pidFilter == 0 || h.PID == uint32(*pidFilter)) {
 				printer.Event(ev)
 			}
@@ -807,10 +821,10 @@ loop:
 			if scanner != nil && !closing {
 				switch x := ev.(type) {
 				case *event.Exec:
-					scanner.SubmitExec(x.PID, x.Comm, x.Filename)
+					scanner.SubmitExec(x.PID, x.Comm, x.Filename, x.Container)
 				case *event.Syscall:
 					if x.Name == "finit_module" {
-						scanner.SubmitFD(x.PID, x.Comm, int(int32(x.Args[0])), "module")
+						scanner.SubmitFD(x.PID, x.Comm, int(int32(x.Args[0])), "module", x.Container)
 					}
 				}
 			}
@@ -837,7 +851,7 @@ loop:
 			if !closing {
 				for _, a := range resp.ReloadIfChanged() {
 					printer.Record("response", a.String(), a)
-					tlStore.AppendResponse(a.Kind, a.String(), a.PID, a)
+					tlStore.AppendResponse(a.Kind, a.String(), a.PID, a.Container, a)
 				}
 				loadExclusions()
 				if err := profiler.Save(); err != nil {
@@ -907,6 +921,9 @@ func defaultWatch() map[string]uint32 {
 		"bpf":               e,
 		"mount":             e,
 		"umount2":           e,
+		"move_mount":        e,
+		"chroot":            e,
+		"pivot_root":        e,
 		"unshare":           e,
 		"setns":             e,
 		"kexec_load":        e,

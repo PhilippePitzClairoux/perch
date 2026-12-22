@@ -42,6 +42,8 @@ type Action struct {
 	PID    uint32 `json:"pid,omitempty"`
 	Detail string `json:"detail,omitempty"`
 	Err    string `json:"error,omitempty"`
+	// Container the process ran in; Target is then the path it sees.
+	Container *event.Containment `json:"container,omitempty"`
 }
 
 func (a Action) String() string {
@@ -73,19 +75,19 @@ type Responder struct {
 
 	// Excluded, if set, reports that an operator exclusion covers this image,
 	// so it must not be killed, quarantined or blocked. Set via SetExcluded.
-	exclHook func(exe, comm string, pid, uid uint32) bool
+	exclHook func(exe, comm string, c *event.Containment) bool
 }
 
 // SetExcluded installs the exclusion predicate (hot-swappable via the closure).
-func (r *Responder) SetExcluded(fn func(exe, comm string, pid, uid uint32) bool) {
+func (r *Responder) SetExcluded(fn func(exe, comm string, c *event.Containment) bool) {
 	if r != nil {
 		r.exclHook = fn
 	}
 }
 
 // isExcluded consults the operator exclusion set, if any.
-func (r *Responder) isExcluded(exe, comm string, pid, uid uint32) bool {
-	return r.exclHook != nil && r.exclHook(exe, comm, pid, uid)
+func (r *Responder) isExcluded(exe, comm string, c *event.Containment) bool {
+	return r.exclHook != nil && r.exclHook(exe, comm, c)
 }
 
 // New prepares a responder; enf may be nil.
@@ -205,7 +207,11 @@ func (r *Responder) Reseal() int {
 	return restored
 }
 
-func (r *Responder) excluded(path string) bool {
+// excluded applies the configured path prefixes, which are about the host.
+func (r *Responder) excluded(path string, c *event.Containment) bool {
+	if c != nil {
+		return false
+	}
 	for _, p := range r.cfg.Exclude {
 		if strings.HasPrefix(path, p) {
 			return true
@@ -218,8 +224,8 @@ func (r *Responder) excluded(path string) bool {
 // enforced; malicious verdicts at or above MinSeverity trigger the
 // configured responses. Package-verified files are never quarantined.
 func (r *Responder) OnScan(res scan.Result, alerts []scan.Alert) []Action {
-	if r == nil || res.Path == "" || r.excluded(res.Path) ||
-		r.isExcluded(res.Path, res.Comm, res.PID, 0) {
+	if r == nil || res.Path == "" || r.excluded(res.Path, res.Container) ||
+		r.isExcluded(res.Path, res.Comm, res.Container) {
 		return nil
 	}
 	r.mu.Lock()
@@ -247,29 +253,36 @@ func (r *Responder) OnScan(res scan.Result, alerts []scan.Alert) []Action {
 	reason := strings.Join(why, ",")
 	var out []Action
 	if (r.cfg.Kill || blocked) && res.PID != 0 && (res.Reason == "exec" || res.Reason == "sweep" || res.Reason == "script") {
-		out = append(out, r.kill(res.PID, res.Key, reason))
+		out = append(out, r.kill(res.PID, res.Key, reason, res.Container))
 	}
 	if r.cfg.Block || blocked {
 		out = append(out, r.blockInode(res.Path, res.Key, reason))
 	}
 	if r.cfg.Quarantine && !res.Deleted && res.Pkg.State != scan.PkgVerified && !strings.HasPrefix(res.Path, "/proc/") {
 		a := Action{Kind: "quarantine", Target: res.Path}
-		if e, err := r.q.AddScanned(res.Path, res.Key, reason, "scanner"); err != nil {
+		if res.Container != nil {
+			a.Err = "files in containers cannot be quarantined"
+		} else if e, err := r.q.AddScanned(res.Path, res.Key, reason, "scanner"); err != nil {
 			a.Err = err.Error()
 		} else {
 			a.Detail = "id " + e.ID
 		}
 		out = append(out, a)
 	}
+	for i := range out {
+		out[i].Container = res.Container
+	}
 	return out
 }
 
 // OnAlert kills the process behind alerts from KillRules.
 func (r *Responder) OnAlert(a detect.Alert) []Action {
-	if r == nil || a.Excluded || !r.cfg.Kill || !r.killRules[a.Rule.ID] || r.excluded(a.Exe) {
+	if r == nil || a.Excluded || !r.cfg.Kill || !r.killRules[a.Rule.ID] || r.excluded(a.Exe, a.Container) {
 		return nil
 	}
-	return []Action{r.kill(a.PID, scan.FileKey{}, a.Rule.ID)}
+	act := r.kill(a.PID, scan.FileKey{}, a.Rule.ID, a.Container)
+	act.Container = a.Container
+	return []Action{act}
 }
 
 // OnEnforce is called for kernel denials (nothing to do yet beyond the
@@ -327,7 +340,7 @@ func (r *Responder) blockInode(path string, k scan.FileKey, reason string) Actio
 
 // kill sends SIGKILL through a pidfd after re-checking that pid still runs
 // the scanned image (guards against pid reuse) and is not protected.
-func (r *Responder) kill(pid uint32, img scan.FileKey, reason string) Action {
+func (r *Responder) kill(pid uint32, img scan.FileKey, reason string, c *event.Containment) Action {
 	a := Action{Kind: "kill", PID: pid, Detail: reason}
 	p := int(pid)
 	exe, _ := os.Readlink("/proc/" + strconv.Itoa(p) + "/exe")
@@ -339,7 +352,7 @@ func (r *Responder) kill(pid uint32, img scan.FileKey, reason string) Action {
 	case exe == "":
 		a.Err = "process gone or kernel thread"
 		return a
-	case r.excluded(strings.TrimSuffix(exe, " (deleted)")):
+	case r.excluded(strings.TrimSuffix(exe, " (deleted)"), c):
 		a.Err = "excluded path"
 		return a
 	}

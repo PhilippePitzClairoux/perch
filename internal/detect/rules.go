@@ -316,6 +316,9 @@ func (filelessExecRule) OnExec(c *Ctx, e *event.Exec) *Finding {
 	f := e.Filename
 	if strings.HasPrefix(f, "/dev/fd/") || strings.HasPrefix(f, "memfd:") ||
 		(strings.HasPrefix(f, "/proc/") && strings.Contains(f, "/fd/")) {
+		if e.RuncInit {
+			return nil
+		}
 		msg := "executed from file descriptor " + f
 		if exe != "" {
 			msg += " (" + exe + ")"

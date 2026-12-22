@@ -1,6 +1,7 @@
 package timeline
 
 import (
+	"cmp"
 	"context"
 	"embed"
 	"encoding/csv"
@@ -432,6 +433,7 @@ func filterFromQuery(q url.Values, defLimit int) Filter {
 		Types:       splitCSV(q.Get("type")),
 		MinSeverity: strings.ToLower(q.Get("min_severity")),
 		Text:        q.Get("q"),
+		Container:   q.Get("container"),
 	}
 	if v := q.Get("pid"); v != "" {
 		if n, err := strconv.ParseUint(v, 10, 32); err == nil {
@@ -499,12 +501,16 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=perch-timeline-%s.csv", stamp))
 	cw := csv.NewWriter(w)
 	defer cw.Flush()
-	cw.Write([]string{"seq", "time", "kind", "type", "severity", "pid", "ppid", "uid", "comm", "mitre", "excluded", "summary"})
+	cw.Write([]string{"seq", "time", "kind", "type", "severity", "pid", "ppid", "uid", "comm", "mitre", "excluded", "summary", "container", "container_image"})
 	for i := range res.Records {
 		rec := &res.Records[i]
 		excl := ""
 		if rec.Excluded {
 			excl = "true"
+		}
+		ct, image := "", ""
+		if c := rec.Container; c != nil {
+			ct, image = cmp.Or(c.Name, c.ID), c.Image
 		}
 		if cw.Write([]string{
 			strconv.FormatUint(rec.Seq, 10),
@@ -512,6 +518,7 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 			rec.Kind, csvSafe(rec.Type), rec.Severity,
 			u32(rec.PID), u32(rec.PPID), strconv.FormatUint(uint64(rec.UID), 10),
 			csvSafe(rec.Comm), csvSafe(strings.Join(rec.MITRE, " ")), excl, csvSafe(rec.Summary),
+			csvSafe(ct), csvSafe(image),
 		}) != nil {
 			return
 		}
@@ -1041,11 +1048,12 @@ func (s *Server) handleSuggestionDismiss(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req struct {
-		Rule  string `json:"rule"`
-		Exe   string `json:"exe"`
-		Comm  string `json:"comm"`
-		All   bool   `json:"all"`
-		Reset bool   `json:"reset"`
+		Rule      string `json:"rule"`
+		Exe       string `json:"exe"`
+		Comm      string `json:"comm"`
+		Container string `json:"container"`
+		All       bool   `json:"all"`
+		Reset     bool   `json:"reset"`
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -1083,7 +1091,7 @@ func (s *Server) handleSuggestionDismiss(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	case req.Rule != "":
-		if dis.Add(suggest.Candidate{Rule: req.Rule, Exe: req.Exe, Comm: req.Comm}) {
+		if dis.Add(suggest.Candidate{Rule: req.Rule, Exe: req.Exe, Comm: req.Comm, Container: req.Container}) {
 			added++
 		}
 	default:

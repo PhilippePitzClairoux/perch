@@ -1,6 +1,8 @@
 package exclude
 
 import (
+	"github.com/perch/perch/internal/event"
+
 	"path/filepath"
 	"testing"
 )
@@ -21,8 +23,8 @@ func TestGlob(t *testing.T) {
 		{"/a/*/c", "/a/b/d", false},
 	}
 	for _, c := range cases {
-		if got := glob(c.pat, c.s); got != c.want {
-			t.Errorf("glob(%q,%q)=%v want %v", c.pat, c.s, got, c.want)
+		if got := event.Glob(c.pat, c.s); got != c.want {
+			t.Errorf("event.Glob(%q,%q)=%v want %v", c.pat, c.s, got, c.want)
 		}
 	}
 }
@@ -30,35 +32,35 @@ func TestGlob(t *testing.T) {
 func TestMatchAllCriteria(t *testing.T) {
 	e := Exclusion{Rules: []string{"EXEC_FROM_TMP"}, Exe: []string{"/opt/app/*"}}
 	// Both rule and exe must match.
-	if !e.matches("EXEC_FROM_TMP", "worker", "/opt/app/bin/worker", "", 0) {
+	if !e.matches(Subject{Rule: "EXEC_FROM_TMP", Comm: "worker", Exe: "/opt/app/bin/worker", Cmdline: "", UID: 0}) {
 		t.Fatal("should match when all criteria satisfied")
 	}
-	if e.matches("EXEC_FROM_TMP", "worker", "/usr/bin/evil", "", 0) {
+	if e.matches(Subject{Rule: "EXEC_FROM_TMP", Comm: "worker", Exe: "/usr/bin/evil", Cmdline: "", UID: 0}) {
 		t.Fatal("must not match when exe differs")
 	}
-	if e.matches("CREDENTIAL_ACCESS", "worker", "/opt/app/bin/worker", "", 0) {
+	if e.matches(Subject{Rule: "CREDENTIAL_ACCESS", Comm: "worker", Exe: "/opt/app/bin/worker", Cmdline: "", UID: 0}) {
 		t.Fatal("must not match when rule differs")
 	}
 }
 
 func TestRuleMatchCaseInsensitive(t *testing.T) {
 	e := Exclusion{Rules: []string{"self_*"}}
-	if !e.matches("SELF_SIGNAL", "", "", "", 0) {
+	if !e.matches(Subject{Rule: "SELF_SIGNAL", Comm: "", Exe: "", Cmdline: "", UID: 0}) {
 		t.Fatal("rule glob should be case-insensitive")
 	}
 }
 
 func TestCmdlineSubstringAndIDsAndWildcardGuard(t *testing.T) {
 	e := Exclusion{Cmdline: []string{"--health-check"}, UID: []uint32{1000}}
-	if !e.matches("", "", "", "/opt/app --health-check now", 1000) {
+	if !e.matches(Subject{Rule: "", Comm: "", Exe: "", Cmdline: "/opt/app --health-check now", UID: 1000}) {
 		t.Fatal("cmdline substring + uid should match")
 	}
-	if e.matches("", "", "", "no match here", 1000) {
+	if e.matches(Subject{Rule: "", Comm: "", Exe: "", Cmdline: "no match here", UID: 1000}) {
 		t.Fatal("cmdline must be required")
 	}
 	// Empty exclusion matches nothing and is rejected.
 	var empty Exclusion
-	if empty.matches("ANY", "x", "/x", "x", 1) {
+	if empty.matches(Subject{Rule: "ANY", Comm: "x", Exe: "/x", Cmdline: "x", UID: 1}) {
 		t.Fatal("empty exclusion must match nothing")
 	}
 	if empty.Validate() == nil {
@@ -75,13 +77,13 @@ func TestSetMatchAndReason(t *testing.T) {
 	if s.Len() != 2 {
 		t.Fatalf("empty exclusion not dropped: len=%d", s.Len())
 	}
-	if ok, by := s.Match("X", "runner", "/usr/bin/runner", "", 0); !ok || by != "CI runner" {
+	if ok, by := s.Match(Subject{Rule: "X", Comm: "runner", Exe: "/usr/bin/runner", Cmdline: "", UID: 0}); !ok || by != "CI runner" {
 		t.Fatalf("expected CI runner reason, got ok=%v by=%q", ok, by)
 	}
-	if ok, _ := s.Match("X", "other", "/opt/app/x", "", 0); !ok {
+	if ok, _ := s.Match(Subject{Rule: "X", Comm: "other", Exe: "/opt/app/x", Cmdline: "", UID: 0}); !ok {
 		t.Fatal("exe exclusion should match")
 	}
-	if ok, _ := s.Match("X", "other", "/usr/bin/x", "", 0); ok {
+	if ok, _ := s.Match(Subject{Rule: "X", Comm: "other", Exe: "/usr/bin/x", Cmdline: "", UID: 0}); ok {
 		t.Fatal("unrelated should not match")
 	}
 }
@@ -109,10 +111,42 @@ func TestLoadSaveRoundTrip(t *testing.T) {
 
 func TestNilSetSafe(t *testing.T) {
 	var s *Set
-	if ok, _ := s.Match("X", "c", "/e", "cmd", 1); ok {
+	if ok, _ := s.Match(Subject{Rule: "X", Comm: "c", Exe: "/e", Cmdline: "cmd", UID: 1}); ok {
 		t.Fatal("nil set should not match")
 	}
 	if s.Len() != 0 || s.List() != nil {
 		t.Fatal("nil set accessors")
+	}
+}
+
+func TestContainerScope(t *testing.T) {
+	web := &event.Containment{ID: "0123456789abcdef", Name: "web-1", Image: "reg.io:5000/app/nginx:1.27", Verified: true}
+	fake := *web
+	fake.Verified = false
+	at := func(c *event.Containment) Subject {
+		return Subject{Rule: "R", Comm: "x", Exe: "/usr/bin/x", Container: c}
+	}
+	for _, c := range []struct {
+		name string
+		e    Exclusion
+		s    Subject
+		want bool
+	}{
+		{"path covers the host", Exclusion{Exe: []string{"/usr/bin/x"}}, at(nil), true},
+		{"path does not reach into containers", Exclusion{Exe: []string{"/usr/bin/x"}}, at(web), false},
+		{"nor into fake ones", Exclusion{Exe: []string{"/usr/bin/x"}}, at(&fake), false},
+		{"no path covers both", Exclusion{Comm: []string{"x"}}, at(web), true},
+		{"any container", Exclusion{Exe: []string{"/usr/bin/x"}, Container: []string{"*"}}, at(web), true},
+		{"but not the host", Exclusion{Exe: []string{"/usr/bin/x"}, Container: []string{"*"}}, at(nil), false},
+		{"by name", Exclusion{Comm: []string{"x"}, Container: []string{"web-*"}}, at(web), true},
+		{"by image", Exclusion{Comm: []string{"x"}, Container: []string{"reg.io:5000/app/nginx"}}, at(web), true},
+		{"by short ID", Exclusion{Comm: []string{"x"}, Container: []string{"0123456789ab"}}, at(web), true},
+		{"other name", Exclusion{Comm: []string{"x"}, Container: []string{"db"}}, at(web), false},
+		{"fake never matches", Exclusion{Comm: []string{"x"}, Container: []string{"web-1"}}, at(&fake), false},
+		{"every container is too much", Exclusion{Container: []string{"*"}}, at(web), false},
+	} {
+		if got := c.e.matches(c.s); got != c.want {
+			t.Errorf("%s: %v", c.name, got)
+		}
 	}
 }

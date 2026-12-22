@@ -237,8 +237,8 @@ func TestCmdPatternPrefilter(t *testing.T) {
 
 func TestExcludeHook(t *testing.T) {
 	e := NewEngine(proc.NewTable(), Options{Dedup: time.Minute})
-	e.SetExclude(func(ruleID, comm, exe, cmdline string, pid, uid uint32) (bool, string) {
-		if comm == "trusted" {
+	e.SetExclude(func(a *Alert) (bool, string) {
+		if a.Comm == "trusted" {
 			return true, "trusted proc"
 		}
 		return false, ""

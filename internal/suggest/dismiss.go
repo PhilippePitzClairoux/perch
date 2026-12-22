@@ -10,9 +10,10 @@ import (
 // DismissedEntry identifies one exclusion suggestion the operator has cleared.
 // It mirrors the fields that give a Candidate its identity.
 type DismissedEntry struct {
-	Rule string `json:"rule"`
-	Exe  string `json:"exe,omitempty"`
-	Comm string `json:"comm,omitempty"`
+	Rule      string `json:"rule"`
+	Exe       string `json:"exe,omitempty"`
+	Comm      string `json:"comm,omitempty"`
+	Container string `json:"container,omitempty"`
 }
 
 // Dismissed is a persisted set of cleared suggestion identities. FromTimeline
@@ -33,18 +34,18 @@ func newDismissed(es []DismissedEntry) *Dismissed {
 }
 
 func (d *Dismissed) add(e DismissedEntry) bool {
-	k, kexe, kcomm := groupKey(e.Rule, e.Exe, e.Comm)
+	k, kexe, kcomm := groupKey(e.Rule, e.Exe, e.Comm, e.Container)
 	if d.keys[k] {
 		return false
 	}
 	d.keys[k] = true
-	d.entries = append(d.entries, DismissedEntry{Rule: e.Rule, Exe: kexe, Comm: kcomm})
+	d.entries = append(d.entries, DismissedEntry{Rule: e.Rule, Exe: kexe, Comm: kcomm, Container: e.Container})
 	return true
 }
 
 // Add records a candidate as cleared and reports whether it was newly added.
 func (d *Dismissed) Add(c Candidate) bool {
-	return d.add(DismissedEntry{Rule: c.Rule, Exe: c.Exe, Comm: c.Comm})
+	return d.add(DismissedEntry{Rule: c.Rule, Exe: c.Exe, Comm: c.Comm, Container: c.Container})
 }
 
 // Has reports whether the candidate has been cleared. Nil-safe.
@@ -52,7 +53,7 @@ func (d *Dismissed) Has(c Candidate) bool {
 	if d == nil {
 		return false
 	}
-	k, _, _ := groupKey(c.Rule, c.Exe, c.Comm)
+	k, _, _ := groupKey(c.Rule, c.Exe, c.Comm, c.Container)
 	return d.keys[k]
 }
 

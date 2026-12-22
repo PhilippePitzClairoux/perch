@@ -34,7 +34,7 @@ func (b Bundle) Exclusion() exclude.Exclusion {
 // that share a safe common directory and proposes consolidating each group of
 // at least min exclusions into one prefix exclusion. Only "pure path"
 // exclusions are considered — those constrained solely by exe (optionally with
-// the same rule set); an exclusion that also narrows by comm/cmdline/pid/uid is
+// the same rule set); an exclusion that also narrows by comm/cmdline/uid/container is
 // left alone, because widening its path could broaden what it suppresses.
 func BundleExclusions(items []exclude.Exclusion, min int) []Bundle {
 	if min < 2 {
@@ -51,7 +51,7 @@ func BundleExclusions(items []exclude.Exclusion, min int) []Bundle {
 			continue
 		}
 		// Only exe-only (plus rules) exclusions are safe to widen by path.
-		if len(e.Comm) > 0 || len(e.Cmdline) > 0 || len(e.UID) > 0 {
+		if len(e.Comm) > 0 || len(e.Cmdline) > 0 || len(e.UID) > 0 || len(e.Container) > 0 {
 			continue
 		}
 		rk := ruleKey(e.Rules)

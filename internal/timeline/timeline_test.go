@@ -28,7 +28,7 @@ func TestNilStoreSafe(t *testing.T) {
 	var s *Store
 	s.AppendEvent(mkEvent(1, "x", "/bin/x"))
 	s.AppendAlert(detect.Alert{})
-	s.AppendResponse("kill", "x", 1, nil)
+	s.AppendResponse("kill", "x", 1, nil, nil)
 	if r := s.Query(Filter{}); r.Total != 0 {
 		t.Fatal("nil store should be empty")
 	}
@@ -949,5 +949,24 @@ func TestSummarize(t *testing.T) {
 	// Missing file is an error.
 	if _, err := Summarize(filepath.Join(dir, "nope.ndjson"), 10); err == nil {
 		t.Fatal("expected error for missing file")
+	}
+}
+
+func TestContainerFilter(t *testing.T) {
+	s, _ := New(Config{Max: 10})
+	web := &event.Containment{ID: "0123456789abcdef", Name: "web", Image: "nginx:1"}
+	for _, c := range []*event.Containment{nil, web, {ID: "fedcba9876543210", Name: "db"}} {
+		s.AppendEvent(&event.Exec{Header: event.Header{Type: event.TypeExec, PID: 1, Container: c}, Filename: "/bin/x"})
+	}
+	for f, want := range map[string]int{"": 3, "host": 1, "any": 2, "web": 1, "nginx": 1, "0123456789abcdef": 1, "nope": 0} {
+		if got := s.Query(Filter{Container: f}).Matched; got != want {
+			t.Errorf("%q: %d, want %d", f, got, want)
+		}
+	}
+	if got := s.Query(Filter{Text: "nginx:1"}).Matched; got != 1 {
+		t.Errorf("text search: %d", got)
+	}
+	if cs := s.Stats().Containers; len(cs) != 2 || cs[0].Name != "db" {
+		t.Errorf("containers = %+v", cs)
 	}
 }

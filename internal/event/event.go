@@ -68,6 +68,8 @@ type Header struct {
 	EUID     uint32    `json:"euid"`
 	CgroupID uint64    `json:"cgroup_id"`
 	Comm     string    `json:"comm"`
+	// Container is where the process ran; nil on the host.
+	Container *Containment `json:"container,omitempty"`
 }
 
 // Event is implemented by all event types.
@@ -88,6 +90,9 @@ type Exec struct {
 	Filename  string   `json:"filename"`
 	Args      []string `json:"args"`
 	Truncated bool     `json:"args_truncated,omitempty"`
+	// RuncInit marks the host's runc executing a sealed copy of itself to
+	// set up a container.
+	RuncInit bool `json:"runc_init,omitempty"`
 }
 
 // Cmdline returns the argv joined by spaces.

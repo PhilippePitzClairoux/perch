@@ -272,3 +272,22 @@ it is standard-library only, preserving perch's self-contained posture.
   (~8× on this repetitive JSON); pruned segments can be folded into monthly
   `.tar.gz` archives rather than deleted, bounding disk use the way log rotation
   does while keeping history recoverable.
+
+## Container awareness (2026-12-22)
+
+- **Fixed: quarantine hit the host's file.** A malicious image in a container
+  made `-respond quarantine` move the host file at the same path. The file is now
+  compared with the one scanned; container files are refused outright.
+- **Imitated containers.** An unprivileged user can own a cgroup called
+  `docker-<id>.scope` or run something called `containerd-shim`. Only a cgroup
+  owned by root, or a root-owned runtime run by root, makes a container
+  *verified*, and only verified ones relax anything. A copied ID does not get
+  that container's name.
+- **Lowered severity** needs proof that the file is on the container's own root
+  mount, for the process itself or, if it has exited, for whoever started it;
+  the latter is given up once anything in the container calls `mount`,
+  `move_mount`, `chroot`, `pivot_root` or `setns`. Checked live: a bind-mounted
+  `/etc/shadow` and `chroot /host cat /etc/shadow` stay HIGH.
+- **Open.** The check happens just after the event, so a process that enters the
+  host's root, opens a file and leaves again at once may get LOW instead of HIGH.
+  The alert is recorded either way.

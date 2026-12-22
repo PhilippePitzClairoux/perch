@@ -31,6 +31,11 @@ type Process struct {
 	ExitAt   time.Time
 	FromProc bool // seeded from /proc rather than observed
 
+	// Container is where the process ran its current image; nil on the host.
+	Container *event.Containment
+	// Setup marks runc preparing a container, until it runs the command.
+	Setup bool
+
 	// Detection state.
 	LastOutbound time.Time // last outbound TCP connect
 	MemfdAt      time.Time // last memfd_create
@@ -190,11 +195,12 @@ func (t *Table) Observe(ev event.Event) (prev Process, known bool) {
 
 	switch e := ev.(type) {
 	case *event.Fork:
-		np := &Process{PID: h.PID, PPID: h.PPID, UID: h.UID, EUID: h.EUID, SUID: h.EUID, Comm: h.Comm, Start: h.Time}
+		np := &Process{PID: h.PID, PPID: h.PPID, UID: h.UID, EUID: h.EUID, SUID: h.EUID, Comm: h.Comm, Start: h.Time, Container: h.Container}
 		// A fork inherits its parent's image and credentials.
 		if parent, ok := t.procs[h.PPID]; ok && !parent.Exited {
 			np.Exe, np.Args, np.SUID = parent.Exe, parent.Args, parent.SUID
 			np.LastOutbound = parent.LastOutbound
+			np.Setup = parent.Setup
 		}
 		t.procs[h.PID] = np
 	case *event.Exec:
@@ -205,6 +211,7 @@ func (t *Table) Observe(ev event.Event) (prev Process, known bool) {
 		// After exec the saved set-user-ID is the new effective UID.
 		p.PPID, p.UID, p.EUID, p.SUID, p.Comm = h.PPID, h.UID, h.EUID, h.EUID, h.Comm
 		p.Exe, p.Args, p.ExecAt = e.Filename, e.Args, h.Time
+		p.Container, p.Setup = h.Container, e.RuncInit
 		p.Exited = false
 	case *event.Exit:
 		if known {
@@ -214,7 +221,7 @@ func (t *Table) Observe(ev event.Event) (prev Process, known bool) {
 		if !known {
 			// First sighting of a process we missed (e.g. started before
 			// seeding raced). Record the basics.
-			t.procs[h.PID] = &Process{PID: h.PID, PPID: h.PPID, UID: h.UID, EUID: h.EUID, SUID: h.EUID, Comm: h.Comm, Start: h.Time}
+			t.procs[h.PID] = &Process{PID: h.PID, PPID: h.PPID, UID: h.UID, EUID: h.EUID, SUID: h.EUID, Comm: h.Comm, Start: h.Time, Container: h.Container}
 		} else {
 			p.EUID, p.UID = h.EUID, h.UID
 			if h.Comm != "" {

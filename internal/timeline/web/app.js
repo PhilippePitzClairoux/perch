@@ -13,12 +13,12 @@ function el(tag, cls, text) {
   return e;
 }
 function cell(text, cls) { return el("td", cls, text); }
+function containerLabel(c) { return c.name || (c.runtime + (c.id ? " " + c.id.slice(0, 12) : "")); }
 // containerBadge renders a compact marker for a command that ran in a container.
 function containerBadge(c) {
-  const id = c.id ? c.id.slice(0, 12) : "";
-  const b = el("span", "badge container", "⬢ " + c.runtime + (id ? " " + id : ""));
-  b.title = "ran inside a container — runtime " + c.runtime +
-    (c.id ? "\nid " + c.id : "") + (c.supervisor ? "\nvia " + c.supervisor : "");
+  const b = el("span", "badge container", "⬢ " + containerLabel(c));
+  b.title = "ran inside a container — runtime " + c.runtime + (c.image ? "\nimage " + c.image : "") +
+    (c.id ? "\nid " + c.id : "") + (c.verified ? "" : "\nnot set up by root, so an ordinary user could have faked it") + (c.supervisor ? "\nvia " + c.supervisor : "");
   return b;
 }
 
@@ -123,6 +123,7 @@ function tlQuery() {
   const sev = $("sev").value; if (sev) p.set("min_severity", sev);
   const type = $("type").value.trim(); if (type) p.set("type", type);
   const pid = $("pid").value.trim(); if (pid) p.set("pid", pid);
+  const ct = $("container").value; if (ct) p.set("container", ct);
   if ($("deep").checked) p.set("deep", "1");
   p.set("limit", $("limit").value);
   return p.toString();
@@ -197,7 +198,10 @@ function selectRecord(r, tr) {
   if (r.excluded) add("excluded", "yes — " + (r.raw && r.raw.excluded_by ? r.raw.excluded_by : "operator exclusion"));
   add("pid", r.pid); add("ppid", r.ppid); add("uid", r.uid); add("comm", r.comm);
   if (r.container) {
-    add("container", r.container.runtime + (r.container.id ? " · " + r.container.id : ""));
+    add("container", containerLabel(r.container));
+    add("image", r.container.image);
+    add("container id", r.container.id);
+    add("runtime", r.container.runtime + (r.container.verified ? "" : " (not set up by root)"));
     add("container via", r.container.supervisor);
   }
   body.appendChild(kv);
@@ -341,6 +345,8 @@ function prefillExclusionFromRecord(r) {
   $("xExe").value = exe;
   $("xCmd").value = cmdline;
   $("xUid").value = uid === "" ? "" : String(uid);
+  const ct = r.container;
+  $("xContainer").value = ct && ct.verified ? (ct.image || ct.name || ct.id || "") : "";
   $("xReason").value = "from alert: " + (rule || r.summary || "");
   $("exclForm").scrollIntoView({ block: "start" });
   $("xRules").focus();
@@ -365,6 +371,23 @@ async function loadStats() {
   if (k.response) chip("responses", k.response, () => setFilter("kind", "response"));
   for (const sev of ["critical", "high", "medium", "low", "info"])
     if (s.severities && s.severities[sev]) chip(sev, s.severities[sev], () => setFilter("sev", sev));
+  listContainers(s.containers || []);
+}
+
+// listContainers offers the containers seen lately in the filter, keeping the
+// chosen one even when it is no longer among them.
+function listContainers(list) {
+  const sel = $("container"), group = $("containerList"), chosen = sel.selectedOptions[0];
+  if (document.activeElement === sel) return; // do not change it while open
+  const opts = list.map((c) => {
+    const o = el("option", null, containerLabel(c) + (c.image ? " (" + c.image + ")" : ""));
+    o.value = c.id;
+    return o;
+  });
+  if (chosen && chosen.parentNode === group && !list.some((c) => c.id === chosen.value)) opts.push(chosen);
+  const value = sel.value;
+  group.replaceChildren(...opts);
+  sel.value = value;
 }
 
 // -------------------------------------------------------------- processes
@@ -1113,6 +1136,7 @@ async function loadExclusions() {
     tr.appendChild(cell((e.exe || []).join(", ")));
     tr.appendChild(cell((e.cmdline || []).join(", ")));
     tr.appendChild(cell((e.uid || []).join(", "), "nowrap"));
+    tr.appendChild(cell((e.container || []).join(", ")));
     tr.appendChild(cell(e.reason || "", "summary"));
     tr.addEventListener("click", () => editExclusion(e, i));
     const td = el("td", "nowrap");
@@ -1139,6 +1163,7 @@ function readExclForm() {
     exe: splitList($("xExe").value),
     cmdline: splitList($("xCmd").value),
     uid: splitNums($("xUid").value),
+    container: splitList($("xContainer").value),
   };
 }
 
@@ -1154,7 +1179,7 @@ function setExclEditMode(i) {
   $("xCancel").classList.toggle("hidden", !editing);
 }
 function clearExclForm() {
-  for (const id of ["xId", "xReason", "xRules", "xComm", "xExe", "xCmd", "xUid"]) $(id).value = "";
+  for (const id of ["xId", "xReason", "xRules", "xComm", "xExe", "xCmd", "xUid", "xContainer"]) $(id).value = "";
   setExclEditMode(null);
 }
 
@@ -1168,6 +1193,7 @@ function editExclusion(e, i) {
   $("xExe").value = (e.exe || []).join(", ");
   $("xCmd").value = (e.cmdline || []).join(", ");
   $("xUid").value = (e.uid || []).join(", ");
+  $("xContainer").value = (e.container || []).join(", ");
   setExclEditMode(i);
   $("exclForm").scrollIntoView({ block: "start" });
   $("xReason").focus();
@@ -1214,7 +1240,7 @@ async function loadSuggestions() {
   for (const c of list) {
     const card = el("div", "sugg");
     card.appendChild(el("div", "sugg-rule", c.rule));
-    const prog = el("div", "sugg-prog", c.exe || ("comm:" + (c.comm || "?")));
+    const prog = el("div", "sugg-prog", (c.exe || ("comm:" + (c.comm || "?"))) + (c.container ? " in " + c.container : ""));
     if (c.members && c.members.length) prog.title = c.members.join("\n");
     card.appendChild(prog);
     let count = c.count + " alerts";
@@ -1225,6 +1251,7 @@ async function loadSuggestions() {
       add.disabled = true;
       const body = { reason: "suggested from " + c.count + " alerts", rules: [c.rule] };
       if (c.exe) body.exe = [c.exe]; else if (c.comm) body.comm = [c.comm];
+      if (c.container) body.container = [c.container];
       const [ok, msg] = await post("/api/exclusions", body);
       if (ok) { xMsg("added exclusion for " + c.rule, true); loadExclusions(); }
       else { xMsg(msg, false); add.disabled = false; }
@@ -1235,6 +1262,7 @@ async function loadSuggestions() {
       clr.disabled = true;
       const body = { rule: c.rule };
       if (c.exe) body.exe = c.exe; else if (c.comm) body.comm = c.comm;
+      if (c.container) body.container = c.container;
       const [ok, msg] = await post("/api/suggestions/dismiss", body);
       if (ok) { xMsg("cleared suggestion for " + c.rule, true); loadSuggestions(); }
       else { xMsg(msg, false); clr.disabled = false; }
@@ -1477,7 +1505,7 @@ function renderSigClam(q) {
 
 // showRuleAlerts opens the Timeline filtered to one rule's alerts.
 function showRuleAlerts(id) {
-  for (const f of ["q", "pid", "sev"]) $(f).value = "";
+  for (const f of ["q", "pid", "sev", "container"]) $(f).value = "";
   $("kind").value = "alert"; $("type").value = id;
   $("hideExcl").checked = false;
   $("deep").checked = Boolean(sigData.hits && sigData.hits.database);
@@ -1499,12 +1527,12 @@ $("interval").addEventListener("change", setLive);
 
 // timeline controls
 for (const id of ["q", "type", "pid"]) $(id).addEventListener("input", () => soon(loadTimeline));
-for (const id of ["kind", "sev", "limit"]) $(id).addEventListener("change", loadTimeline);
+for (const id of ["kind", "sev", "container", "limit"]) $(id).addEventListener("change", loadTimeline);
 $("hideExcl").addEventListener("change", loadTimeline);
 $("deep").addEventListener("change", loadTimeline);
 $("clear").addEventListener("click", () => {
   for (const id of ["q", "type", "pid"]) $(id).value = "";
-  $("kind").value = ""; $("sev").value = ""; $("limit").value = "200";
+  $("kind").value = ""; $("sev").value = ""; $("container").value = ""; $("limit").value = "200";
   $("hideExcl").checked = false; $("deep").checked = false; loadTimeline();
 });
 // Export the current (filtered) view. The server streams a file download.

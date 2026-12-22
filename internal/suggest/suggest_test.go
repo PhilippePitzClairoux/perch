@@ -180,7 +180,7 @@ func TestCandidateExclusion(t *testing.T) {
 	if len(e.Rules) != 1 || e.Rules[0] != "TMP_EXEC" || len(e.Exe) != 1 || e.Exe[0] != "/tmp/app" {
 		t.Fatalf("bad exclusion %+v", e)
 	}
-	if ok, _ := exclude.NewSet([]exclude.Exclusion{e}).Match("TMP_EXEC", "app", "/tmp/app", "", 0); !ok {
+	if ok, _ := exclude.NewSet([]exclude.Exclusion{e}).Match(exclude.Subject{Rule: "TMP_EXEC", Comm: "app", Exe: "/tmp/app"}); !ok {
 		t.Fatal("generated exclusion should match its own alert")
 	}
 }
@@ -189,24 +189,24 @@ func TestTrackerFiresOnce(t *testing.T) {
 	tr := NewTracker(3)
 	now := time.Now()
 	for i := 0; i < 2; i++ {
-		if _, ok := tr.Observe("TMP_EXEC", "/tmp/app", "app", now); ok {
+		if _, ok := tr.Observe("TMP_EXEC", "/tmp/app", "app", nil, now); ok {
 			t.Fatalf("fired early at i=%d", i)
 		}
 	}
-	c, ok := tr.Observe("TMP_EXEC", "/tmp/app", "app", now)
+	c, ok := tr.Observe("TMP_EXEC", "/tmp/app", "app", nil, now)
 	if !ok || c.Count != 3 {
 		t.Fatalf("expected a suggestion at threshold, got ok=%v %+v", ok, c)
 	}
-	if _, ok := tr.Observe("TMP_EXEC", "/tmp/app", "app", now); ok {
+	if _, ok := tr.Observe("TMP_EXEC", "/tmp/app", "app", nil, now); ok {
 		t.Fatal("must suggest a pair only once")
 	}
 	// A never-suggestable rule never fires.
 	tr2 := NewTracker(1)
-	if _, ok := tr2.Observe("SELF_PROTECTION_MAP_TAMPERED", "/x", "x", now); ok {
+	if _, ok := tr2.Observe("SELF_PROTECTION_MAP_TAMPERED", "/x", "x", nil, now); ok {
 		t.Fatal("self-protection must never be suggested")
 	}
 	// A disabled tracker never fires.
-	if _, ok := NewTracker(0).Observe("TMP_EXEC", "/tmp/app", "app", now); ok {
+	if _, ok := NewTracker(0).Observe("TMP_EXEC", "/tmp/app", "app", nil, now); ok {
 		t.Fatal("threshold 0 disables suggestions")
 	}
 }

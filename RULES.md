@@ -116,6 +116,7 @@ Every event type has these:
 |---|---|---|
 | `event` | string | exec, exit, fork, net, file, syscall, enforce |
 | `pid` `tid` `ppid` `uid` `euid` `cgroup_id` | int | uid = real uid, euid = effective uid |
+| `container_id` `container_name` `container_image` | string | absent on the host; name and image only if the engine could be asked |
 | `comm` | string | kernel task name (15 chars) |
 | `user` `parent.user` | string | user name for uid (from `/etc/passwd`) |
 | `cwd` | string | working directory, read from `/proc` when first needed |

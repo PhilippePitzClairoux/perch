@@ -19,6 +19,7 @@ import (
 // table (for exec events: the new image).
 var commonFields = []string{
 	"event", "pid", "tid", "ppid", "uid", "euid", "user", "comm", "cgroup_id", "cwd",
+	"container_id", "container_name", "container_image",
 	"exe", "name", "cmdline", "args", "argc",
 	"parent.pid", "parent.uid", "parent.euid", "parent.user", "parent.comm", "parent.exe", "parent.name", "parent.cmdline", "parent.args",
 	"ancestors.name", "ancestors.exe", "ancestors.cmdline",
@@ -158,6 +159,13 @@ func (r *resolver) get(f string) (any, bool) {
 		return cwd, err == nil
 	case "cgroup_id":
 		return int64(h.CgroupID), true
+	case "container_id", "container_name", "container_image":
+		c := h.Container
+		if c == nil {
+			return nil, false
+		}
+		v := map[string]string{"container_id": c.ID, "container_name": c.Name, "container_image": c.Image}[f]
+		return v, v != ""
 	case "exe", "name", "cmdline", "args", "argc":
 		if e, ok := r.ev.(*event.Exec); ok {
 			switch f {

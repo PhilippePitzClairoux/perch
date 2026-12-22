@@ -21,6 +21,7 @@ import (
 
 	"github.com/perch/perch/internal/store"
 
+	"github.com/perch/perch/internal/event"
 	"github.com/perch/perch/internal/exclude"
 )
 
@@ -29,13 +30,15 @@ import (
 // under one safe directory prefix: Exe is the prefix glob and Members lists the
 // concrete paths it covers.
 type Candidate struct {
-	Rule    string    `json:"rule"`
-	Exe     string    `json:"exe,omitempty"`
-	Comm    string    `json:"comm,omitempty"`
-	Members []string  `json:"members,omitempty"`
-	Count   int       `json:"count"`
-	First   time.Time `json:"first"`
-	Last    time.Time `json:"last"`
+	Rule string `json:"rule"`
+	Exe  string `json:"exe,omitempty"`
+	Comm string `json:"comm,omitempty"`
+	// Container is the image the alerts came from; empty on the host.
+	Container string    `json:"container,omitempty"`
+	Members   []string  `json:"members,omitempty"`
+	Count     int       `json:"count"`
+	First     time.Time `json:"first"`
+	Last      time.Time `json:"last"`
 }
 
 // Exclusion renders the candidate as an exclusion entry.
@@ -53,6 +56,9 @@ func (c Candidate) Exclusion() exclude.Exclusion {
 		e.Exe = []string{c.Exe}
 	} else if c.Comm != "" {
 		e.Comm = []string{c.Comm}
+	}
+	if c.Container != "" {
+		e.Container = []string{c.Container}
 	}
 	return e
 }
@@ -78,13 +84,24 @@ func suggestable(rule string) bool {
 	return true
 }
 
+// imageOf returns the image to tie a suggestion to. ok is false for a
+// container without one that can be relied on, for which none can be made.
+func imageOf(c *event.Containment) (image string, ok bool) {
+	if c == nil {
+		return "", true
+	}
+	return c.Image, c.Verified && c.Image != ""
+}
+
 type agg struct {
 	rule, exe, comm string
+	container       string
 	count           int
 	first, last     time.Time
 }
 
-func groupKey(rule, exe, comm string) (string, string, string) {
+func groupKey(rule, exe, comm, container string) (string, string, string) {
+	rule += "\x00" + container
 	// Group by exe when known (path-stable), else by comm.
 	if exe != "" {
 		return rule + "\x00exe\x00" + exe, exe, ""
@@ -94,12 +111,13 @@ func groupKey(rule, exe, comm string) (string, string, string) {
 
 // alertLine is the minimal timeline NDJSON shape suggest needs.
 type alertLine struct {
-	Kind     string    `json:"kind"`
-	Type     string    `json:"type"`
-	Comm     string    `json:"comm"`
-	Time     time.Time `json:"time"`
-	Excluded bool      `json:"excluded"`
-	Raw      struct {
+	Kind      string             `json:"kind"`
+	Type      string             `json:"type"`
+	Comm      string             `json:"comm"`
+	Time      time.Time          `json:"time"`
+	Excluded  bool               `json:"excluded"`
+	Container *event.Containment `json:"container"`
+	Raw       struct {
 		Exe string `json:"exe"`
 	} `json:"raw"`
 }
@@ -122,14 +140,18 @@ func FromTimeline(path string, min int, cur *exclude.Set, dis *Dismissed) ([]Can
 			return
 		}
 		exe := a.Raw.Exe
-		// Skip if an existing exclusion would already cover this alert.
-		if ok, _ := cur.Match(a.Type, a.Comm, exe, "", 0); ok {
+		image, ok := imageOf(a.Container)
+		if !ok {
 			return
 		}
-		k, kexe, kcomm := groupKey(a.Type, exe, a.Comm)
+		// Skip if an existing exclusion would already cover this alert.
+		if ok, _ := cur.Match(exclude.Subject{Rule: a.Type, Comm: a.Comm, Exe: exe, Container: a.Container}); ok {
+			return
+		}
+		k, kexe, kcomm := groupKey(a.Type, exe, a.Comm, image)
 		g := groups[k]
 		if g == nil {
-			g = &agg{rule: a.Type, exe: kexe, comm: kcomm, first: a.Time}
+			g = &agg{rule: a.Type, exe: kexe, comm: kcomm, container: image, first: a.Time}
 			groups[k] = g
 		}
 		g.count++
@@ -185,20 +207,21 @@ func FromTimeline(path string, min int, cur *exclude.Set, dis *Dismissed) ([]Can
 	var commAggs []*agg
 	for _, g := range groups {
 		if g.exe != "" {
-			if _, seen := byRule[g.rule]; !seen {
-				ruleOrder = append(ruleOrder, g.rule)
+			k := g.rule + "\x00" + g.container
+			if _, seen := byRule[k]; !seen {
+				ruleOrder = append(ruleOrder, k)
 			}
-			byRule[g.rule] = append(byRule[g.rule], g)
+			byRule[k] = append(byRule[k], g)
 		} else {
 			commAggs = append(commAggs, g)
 		}
 	}
 	var cands []Candidate
-	for _, rule := range ruleOrder {
-		cands = append(cands, groupByCommonPath(rule, byRule[rule])...)
+	for _, k := range ruleOrder {
+		cands = append(cands, groupByCommonPath(byRule[k])...)
 	}
 	for _, a := range commAggs {
-		cands = append(cands, Candidate{Rule: a.rule, Comm: a.comm,
+		cands = append(cands, Candidate{Rule: a.rule, Comm: a.comm, Container: a.container,
 			Count: a.count, First: a.first, Last: a.last})
 	}
 
@@ -221,13 +244,14 @@ func FromTimeline(path string, min int, cur *exclude.Set, dis *Dismissed) ([]Can
 	return out, nil
 }
 
-// groupByCommonPath merges per-exe aggregates for one rule into a single prefix
+// groupByCommonPath merges per-exe aggregates for one rule and image into a single prefix
 // candidate whenever two or more program paths share a safe common directory
 // (determined by the same safeAnchor/commonDir/broadDir machinery the bundle
 // feature uses, so the prefix can never widen into a shared directory like
 // "/usr/bin" or "/home/<user>/.local/share"). Paths that do not group stay as
 // exact-path candidates.
-func groupByCommonPath(rule string, exeAggs []*agg) []Candidate {
+func groupByCommonPath(exeAggs []*agg) []Candidate {
+	rule, container := exeAggs[0].rule, exeAggs[0].container
 	anchors := map[string][]*agg{}
 	order := []string{}
 	for _, a := range exeAggs {
@@ -260,14 +284,14 @@ func groupByCommonPath(rule string, exeAggs []*agg) []Candidate {
 			sort.Strings(paths)
 			if prefix := commonDir(paths); prefix != "" && !broadDir(prefix) {
 				out = append(out, Candidate{
-					Rule: rule, Exe: prefix + "/*", Members: paths,
+					Rule: rule, Container: container, Exe: prefix + "/*", Members: paths,
 					Count: total, First: first, Last: last,
 				})
 				continue
 			}
 		}
 		for _, a := range grp { // singleton, or no safe shared prefix
-			out = append(out, Candidate{Rule: rule, Exe: a.exe,
+			out = append(out, Candidate{Rule: rule, Container: container, Exe: a.exe,
 				Count: a.count, First: a.first, Last: a.last})
 		}
 	}
@@ -291,13 +315,14 @@ func NewTracker(threshold int) *Tracker {
 
 // Observe records one alert and returns a Candidate exactly once, when the
 // (rule, program) pair first crosses the threshold. Nil-safe.
-func (t *Tracker) Observe(rule, exe, comm string, at time.Time) (Candidate, bool) {
-	if t == nil || t.threshold <= 0 || !suggestable(rule) {
+func (t *Tracker) Observe(rule, exe, comm string, ct *event.Containment, at time.Time) (Candidate, bool) {
+	image, ok := imageOf(ct)
+	if t == nil || t.threshold <= 0 || !suggestable(rule) || !ok {
 		return Candidate{}, false
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	k, kexe, kcomm := groupKey(rule, exe, comm)
+	k, kexe, kcomm := groupKey(rule, exe, comm, image)
 	if t.suggested[k] {
 		return Candidate{}, false
 	}
@@ -306,7 +331,7 @@ func (t *Tracker) Observe(rule, exe, comm string, at time.Time) (Candidate, bool
 		return Candidate{}, false
 	}
 	t.suggested[k] = true
-	return Candidate{Rule: rule, Exe: kexe, Comm: kcomm, Count: t.counts[k], Last: at}, true
+	return Candidate{Rule: rule, Exe: kexe, Comm: kcomm, Container: image, Count: t.counts[k], Last: at}, true
 }
 
 func itoa(n int) string {

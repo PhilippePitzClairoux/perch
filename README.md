@@ -88,7 +88,7 @@ Blocking executables and `-protect` need the BPF LSM: the kernel must have `CONF
 | **behavior** (`behaviorFlags`) | `-behavior` `-behavior-state` `-behavior-min-obs` `-behavior-min-age` `-behavior-stall-span` `-suggest-exclusions` `-suggest-threshold` |
 | **timeline** (`timelineFlags`) | `-timeline` `-gui` `-gui-auth` `-gui-admin-groups` `-timeline-addr` `-timeline-dir` `-timeline-file` `-timeline-compress` `-timeline-max` `-timeline-max-size` `-timeline-segment-size` `-timeline-keep-bytes` `-timeline-max-age` `-timeline-archive` |
 | **vuln** (`vulnFlags`) | `-vuln-scan` `-vuln-scan-host` `-vuln-native` `-vuln-interval` `-trivy-path` `-vuln-allow-pull` `-vuln-compose-root` |
-| core (inline) | `-json` `-events` `-pid` `-min-severity` `-disable` `-dedup` `-stats` `-top` `-syscall-rate` `-watch` `-paths` `-list-rules` `-validate` `-list-fields` `-v` `-state-dir` `-control` `-exclusions` `-show-excluded` `-resolve-hosts` `-browser` |
+| core (inline) | `-json` `-events` `-pid` `-min-severity` `-disable` `-dedup` `-stats` `-top` `-syscall-rate` `-watch` `-paths` `-list-rules` `-validate` `-list-fields` `-v` `-state-dir` `-control` `-exclusions` `-containers` `-show-excluded` `-resolve-hosts` `-browser` |
 | rules / intel | `addRuleFlags` / `addIntelFlags` (`-rules` `-sigma` …, `-intel` `-intel-url` …) |
 
 Detailed per-flag reference:
@@ -100,6 +100,7 @@ Detailed per-flag reference:
 | `-json` | false | JSON lines (`kind` = `alert` / `event` / `stats`) |
 | `-min-severity` | low | `info\|low\|medium\|high\|critical` |
 | `-disable` | | comma-separated rule IDs to turn off |
+| `-containers` | true | watch processes in containers too; `=false` ignores them entirely, including for the blocklist |
 | `-exclusions` | `<state-dir>/exclusions.yml` | YAML allowlist that suppresses matching alerts and response (hot-reloaded) |
 | `-show-excluded` | false | print the full detail of excluded alerts (otherwise shown as a one-line INFO false-positive marker; never any response) |
 | `-dedup` | 1m | suppress repeats of the same (rule, key) |
@@ -260,6 +261,19 @@ The model is deliberately simple and **explainable** — frequency/rarity counti
 
 Anomalies are ordinary alerts: they print, drive response if configured, land on the timeline, and honour exclusions.
 
+## Containers
+
+Containers share the host's kernel, so perch sees their commands, files and connections without an agent inside. It must run on the kernel that runs the containers: for Docker Desktop that is its VM, for a remote Docker host that machine.
+
+- **Identity.** Every event carries the container's ID, taken from its cgroup or else from the runtime above it in the process tree. Name and image come from root's Docker or Podman socket, if there is one. Tested with Docker; Podman, containerd, CRI-O, LXC and nspawn are recognised by their usual cgroup names. A container started inside another container counts as the outer one.
+- **Verified containers.** An ordinary user can imitate a container, so only one that root set up is *verified*. Rootless containers are not: they are labelled, without name or image, but nothing below is relaxed for them and a `container` exclusion never matches them.
+- **Severity.** Alerts about files (credentials, persistence) drop to LOW when the file belongs to the container itself. They keep their severity if the file is mounted from the host, or if that cannot be checked, for example when the whole container is already gone. Execution and malware alerts are never lowered.
+- **Scans.** Images and scripts are read from the container's own file system. The package checks (`BINARY_MODIFIED`, `UNPACKAGED_SYSTEM_BINARY`) are skipped there, since they compare with the host's packages; a tampered system binary in a container is only caught by YARA, ClamAV and hash indicators.
+- **Baselines** are learned per image, and not at all if the image is unknown.
+- **Response.** Kill and block apply to containers. Quarantine does not, and reports that it was refused. `-scan-exclude` and `-respond-exclude` prefixes are about the host.
+- **Rules** can match `container_id`, `container_name` and `container_image`; without them a rule covers host and containers alike. File rules match the path a process uses, so a container reading the host's `/etc/shadow` as `/host/etc/shadow` is not caught by a rule on `/etc/shadow`.
+- **Console.** The Timeline filters by host, containers or one container (`container=host|any|<id, name or image>` in the API).
+
 ## Exclusions (allowlist)
 
 Not every detection is malicious on your hosts — a CI runner that execs from a temp dir, a health probe that reads a sensitive file. Exclusions let you silence those without disabling a whole rule (`-disable`) or widening the code-level allowlists.
@@ -279,7 +293,9 @@ sudo ./bin/perch exclude remove ci
 sudo ./bin/perch exclude remove 0            # by list index
 ```
 
-Each exclusion ANDs its set matchers: `rules` **and** `comm` **and** `exe` **and** `cmdline` **and** `uid` must all match for an alert to be suppressed (values within one field OR; an unset field is a wildcard). So an exclusion can be scoped to specific rule(s) *and* a specific path/comm/command line at once.
+Each exclusion ANDs its set matchers: `rules` **and** `comm` **and** `exe` **and** `cmdline` **and** `uid` **and** `container` must all match for an alert to be suppressed (values within one field OR; an unset field is a wildcard). So an exclusion can be scoped to specific rule(s) *and* a specific path/comm/command line at once.
+
+`container` (`-container` on the command line) takes container IDs, names or images, with globs; `*` means any container. **An exclusion on `exe` without it covers only the host**, because the same path is a different file in every container.
 
 The file (`-exclusions`, default `<state-dir>/exclusions.yml`) is plain YAML:
 
@@ -453,7 +469,8 @@ bpf/vmlinux.h             generated from kernel BTF (`make vmlinux`)
 internal/probe            load/attach, ring buffer reader, decoding, map polling
 internal/event            Go event types
 internal/localauth        local administrator sign-in for the web console, through PAM (libpam loaded at run time)
-internal/proc             process table (ancestry, per-process correlation state, PID-reuse-safe); container-run detection from ancestry (container.go)
+internal/proc             process table (ancestry, per-process correlation state, PID-reuse-safe)
+internal/container        which container a process runs in (cgroup, then ancestry; names from the engine), and files as it sees them
 internal/detect           engine, built-in Go rules, syscall-rate monitor
 internal/rules            YAML rule loader, matcher, condition parser, thresholds, Sigma import
 internal/mitre            ATT&CK Linux technique catalog, coverage report, Navigator layers

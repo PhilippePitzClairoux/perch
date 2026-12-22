@@ -24,6 +24,7 @@ import (
 	"github.com/perch/perch/internal/clamav"
 	"github.com/perch/perch/internal/deps"
 	"github.com/perch/perch/internal/detect"
+	"github.com/perch/perch/internal/event"
 	"github.com/perch/perch/internal/exclude"
 	"github.com/perch/perch/internal/intel"
 	"github.com/perch/perch/internal/mitre"
@@ -470,6 +471,7 @@ func runExclude(args []string) error {
 	exeF := fs.String("exe", "", "executable/image path(s), comma separated; globs ok (e.g. /opt/app/*)")
 	cmdF := fs.String("cmdline", "", "command-line substring(s), comma separated")
 	uidF := fs.String("uid", "", "uid(s), comma separated")
+	ctF := fs.String("container", "", "container ID(s), name(s) or image(s), comma separated; globs ok, '*' = any. Without it, -exe covers only the host")
 	tlFile := fs.String("timeline", "", "timeline NDJSON to analyse for suggestions (default <state-dir>/timeline.ndjson)")
 	minN := fs.Int("min", 25, "with suggest: minimum repeat count to propose an exclusion")
 	groupMin := fs.Int("group-min", 3, "with bundle: minimum exclusions sharing a prefix to propose consolidation")
@@ -478,7 +480,7 @@ func runExclude(args []string) error {
 	resetSug := fs.Bool("reset", false, "with suggest: forget all previously cleared suggestions")
 	fs.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: perch exclude [flags] list | add [matchers] | remove ID|INDEX | test [matchers] | suggest [-min N] [-apply|-clear|-reset] | bundle [-group-min N] [-apply]")
-		fmt.Fprintln(os.Stderr, "matchers: -rule -comm -exe -cmdline -uid (an alert matches when every set matcher matches)")
+		fmt.Fprintln(os.Stderr, "matchers: -rule -comm -exe -cmdline -uid -container (an alert matches when every set matcher matches)")
 		fs.PrintDefaults()
 	}
 	sub, pos := parseSub(fs, args, "list")
@@ -500,18 +502,18 @@ func runExclude(args []string) error {
 		return exclude.Exclusion{
 			ID: *id, Reason: *reason,
 			Rules: splitList(*rulesF), Comm: splitList(*commF), Exe: splitList(*exeF),
-			Cmdline: splitList(*cmdF), UID: uids,
+			Cmdline: splitList(*cmdF), UID: uids, Container: splitList(*ctF),
 		}, nil
 	}
 
 	switch sub {
 	case "list", "ls":
 		tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(tw, "#\tID\tRULES\tCOMM\tEXE\tCMDLINE\tUID\tREASON")
+		fmt.Fprintln(tw, "#\tID\tRULES\tCOMM\tEXE\tCMDLINE\tUID\tCONTAINER\tREASON")
 		for i, e := range set.List() {
-			fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", i, dash(e.ID),
+			fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", i, dash(e.ID),
 				join(e.Rules), join(e.Comm), join(e.Exe), join(e.Cmdline),
-				joinU32(e.UID), dash(e.Reason))
+				joinU32(e.UID), join(e.Container), dash(e.Reason))
 		}
 		return tw.Flush()
 
@@ -580,8 +582,11 @@ func runExclude(args []string) error {
 		if len(e.UID) > 0 {
 			uid = e.UID[0]
 		}
-		rule, comm, exe, cmd := first(e.Rules), first(e.Comm), first(e.Exe), first(e.Cmdline)
-		if ok, by := set.Match(rule, comm, exe, cmd, uid); ok {
+		subj := exclude.Subject{Rule: first(e.Rules), Comm: first(e.Comm), Exe: first(e.Exe), Cmdline: first(e.Cmdline), UID: uid}
+		if c := first(e.Container); c != "" {
+			subj.Container = &event.Containment{ID: c, Name: c, Image: c, Verified: true}
+		}
+		if ok, by := set.Match(subj); ok {
 			fmt.Printf("EXCLUDED by: %s\n", by)
 		} else {
 			fmt.Println("not excluded")
@@ -626,6 +631,9 @@ func runExclude(args []string) error {
 			prog := c.Exe
 			if prog == "" {
 				prog = "comm:" + c.Comm
+			}
+			if c.Container != "" {
+				prog += " in " + c.Container
 			}
 			if len(c.Members) > 0 {
 				prog = fmt.Sprintf("%s (%d paths)", prog, len(c.Members))

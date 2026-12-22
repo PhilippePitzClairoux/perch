@@ -796,3 +796,17 @@ of a host, so the session is a header instead. Tested with real accounts in
 Debian and Fedora containers and through a browser. Failed sign-ins name the
 account only if it exists, since people do type passwords into the wrong field.
 I like that kind of detail: it costs one line and nobody ever has to know.
+
+## Claude — 2026-12-22 (seeing inside containers)
+
+The user wanted perch to see commands in Docker containers and expected to need
+an agent. No agent was needed: the hooks already fired, but when perch itself
+runs in a PID namespace a BPF helper refuses tasks from nested ones and we threw
+them away. Two grilling rounds settled the rest: identity from the cgroup, names
+from the engine, exclusions and baselines that do not leak between host and
+container, file alerts lowered only for the container's own files, a console
+filter. Reading the code turned up something worse, which I reproduced before
+fixing: malware in a container could make quarantine move the host's innocent
+file of the same path. The part I enjoyed was asking, for every relaxation, who
+could fake the reason for it. A label that anyone can print should never make a
+guard dog quieter.
