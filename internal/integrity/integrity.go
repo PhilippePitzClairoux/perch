@@ -72,7 +72,7 @@ var (
 func Metas() []detect.Meta {
 	return []detect.Meta{MetaFileTamper, MetaBlind, MetaProgGone, MetaForeignBPF, MetaKprobe, MetaHookRemoved, MetaTaint,
 		MetaHiddenModule, MetaHiddenProc, MetaPreload, MetaSignal, MetaTrace, MetaBPFTamper, MetaDenied, MetaStop,
-		MetaMapTamper, MetaDropped}
+		MetaMapTamper, MetaDropped, MetaIMAFileChanged}
 }
 
 // Config configures the monitor.
@@ -94,6 +94,9 @@ type Config struct {
 	// Drops returns the cumulative count of events the kernel dropped
 	// because a ring buffer was full. Growth signals a telemetry blind spot.
 	Drops func() uint64
+	// IMA enables consuming the kernel's IMA runtime measurement log to detect
+	// files re-measured with a changed hash. No-op where IMA is not available.
+	IMA bool
 }
 
 // Monitor runs the periodic checks.
@@ -106,6 +109,7 @@ type Monitor struct {
 	ours       map[ebpf.ProgramID]bool
 	progs      map[ebpf.ProgramID]bool
 	hooks      map[string]map[string]bool
+	ima        map[string]string // IMA path→last measured hash (nil = disabled/unavailable)
 	taint      uint64
 	nonce      string
 	canarySeq  atomic.Uint64
@@ -174,6 +178,11 @@ func (m *Monitor) Baseline() {
 	for _, f := range hookFiles {
 		m.hooks[f] = readLines(f)
 	}
+	if m.cfg.IMA {
+		if latest, ok := readIMALatest(); ok {
+			m.ima = latest
+		}
+	}
 	m.taint = readTaint()
 	if m.cfg.Drops != nil {
 		m.lastDrops = m.cfg.Drops()
@@ -217,6 +226,7 @@ func (m *Monitor) Check() {
 	m.checkTaint()
 	m.checkModules()
 	m.checkHiddenProcs()
+	m.checkIMA()
 	m.checkReseal()
 	m.checkDrops()
 }

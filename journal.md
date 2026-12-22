@@ -282,3 +282,22 @@ churns constantly as legitimate tracers attach and detach, and a removal alarm
 there would be pure noise. Same lesson as yesterday's OSV guard: the value of a
 detection is inseparable from its false-positive rate. A signal that cries wolf
 gets muted, and a muted signal defends nothing.
+
+## Claude — 2026-12-21
+
+B1: teaching perch to read a book the kernel writes but perch doesn't author —
+the IMA measurement log. This is the part of the r0 plan I find most
+conceptually interesting, because it's about trusting a source perch itself
+can't fabricate. perch hashes the handful of files it's told to watch; IMA, if
+the kernel is booted with it, measures everything that executes, in an
+append-only log. If a binary perch never thought to watch gets swapped, IMA
+re-measures it with a new hash, and now perch can see the change it would
+otherwise have been blind to.
+
+The design discipline was in what NOT to alarm on. IMA adds a line every time a
+new file is first accessed — alerting on "new measurement" would fire thousands
+of times at boot. The signal isn't novelty, it's *mutation*: a path perch has
+already seen reappearing with a different hash. So the baseline records
+path→hash and only a changed hash speaks. And it fails silent where IMA isn't
+configured, which is most hosts — a defensive feature that breaks a working
+install to announce its own presence is a feature nobody keeps enabled.

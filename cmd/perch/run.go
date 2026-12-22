@@ -79,6 +79,7 @@ func runMonitor(args []string) error {
 
 		integ      = fs.Bool("integrity", true, "periodic tamper checks: own files, canary, BPF programs, kprobes, taint, hidden modules/processes")
 		integEvery = fs.Duration("integrity-interval", 30*time.Second, "interval of the integrity checks")
+		imaOn      = fs.Bool("ima", true, "with -integrity, consume the kernel IMA measurement log to detect files re-measured with a changed hash (no-op where IMA is unavailable)")
 
 		attestOn        = fs.Bool("attest", false, "emit a forward-secure, hash-chained heartbeat of perch's state to an out-of-band sink (dead-man's-switch: silence or divergence is the alarm)")
 		attestEvery     = fs.Duration("attest-interval", time.Minute, "interval between heartbeat beats")
@@ -447,7 +448,7 @@ func runMonitor(args []string) error {
 	var integWG sync.WaitGroup
 	if *integ {
 		integMon = integrity.New(integrity.Config{
-			Interval: *integEvery, Files: protectedFiles, Canary: true, LivePIDs: procs.Live,
+			Interval: *integEvery, Files: protectedFiles, Canary: true, LivePIDs: procs.Live, IMA: *imaOn,
 			ProgramIDs: func() []ebpf.ProgramID {
 				ids := p.ProgramIDs()
 				if enf != nil {

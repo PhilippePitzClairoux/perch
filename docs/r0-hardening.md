@@ -105,13 +105,20 @@ rewrites history, so the chain is **forward-secure**.
 Ingest integrity sources perch does not generate itself, to catch tampering its
 own hashing cannot see (including pre-start).
 
-- **B1 · IMA measurement-log consumer.** Parse
+- **B1 · IMA measurement-log consumer.** *(Implemented.)* Parse
   `/sys/kernel/security/ima/ascii_runtime_measurements`, baseline, raise on
   unexpected measurements.
   - Depends: none.
   - Accept: flags an injected measurement against baseline; clean no-op when IMA
     is absent.
   - Ethos: dependency-free sysfs read.
+  - **Done:** `internal/integrity/ima.go` folds the IMA log to path→latest-hash
+    and raises `IMA_MEASURED_FILE_CHANGED` (high) when a path perch has already
+    seen is re-measured with a different hash (contents changed) — tamper
+    evidence the kernel produced that a userspace rootkit cannot suppress once
+    logged. A brand-new path is recorded silently (IMA measures new files
+    constantly). Wired via `-ima` (default on with `-integrity`); a clean no-op
+    where IMA is not enabled. Pure-Go sysfs read, so it also builds for the Pi.
 - **B2 · TPM PCR quote attestation.** *(Stretch.)* Behind a `tpm` build tag via
   `github.com/google/go-tpm`. A PCR quote is the only on-box integrity source a
   userspace rootkit cannot forge.
