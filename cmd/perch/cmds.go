@@ -961,6 +961,7 @@ func runDeps(args []string) error {
 	trivyPath := fs.String("trivy-path", "", "path to the trivy binary (default: 'trivy' on PATH)")
 	allowPull := fs.Bool("pull", false, "with -vuln, let trivy's SBOM step pull an image from a remote registry when absent locally (default: scan only local images)")
 	lockfiles := fs.String("lockfiles", "", "also scan language dependency lockfiles (package-lock.json, requirements.txt, go.sum) under this directory against the offline OSV index")
+	compose := fs.String("compose", "", "discover docker-compose files under this directory and scan each service passively: its build-context lockfiles and any already-local image it references (never builds or pulls)")
 	fs.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: perch deps [-json] [-no-images] [-no-crictl] [-no-containerd] [-vuln [-vuln-host] [-native]]")
 		fmt.Fprintln(os.Stderr, "inventory installed system packages (dpkg/rpm/apk/pacman) and container images (docker/podman/containerd/cri)")
@@ -969,8 +970,8 @@ func runDeps(args []string) error {
 	fs.Parse(args)
 
 	timeout := 30 * time.Second
-	if *vuln {
-		timeout = 20 * time.Minute // trivy scans (and DB download) can be slow
+	if *vuln || *compose != "" {
+		timeout = 20 * time.Minute // image SBOM extraction can be slow
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -986,16 +987,17 @@ func runDeps(args []string) error {
 		inv.Sources = kept
 	}
 
-	if *vuln {
+	if *vuln || *compose != "" {
 		// OSV is always the matcher. trivy, when present, is used only as an
 		// SBOM producer for images; -native forces perch's pure-Go image
-		// extraction instead.
+		// extraction instead. -compose adds passive compose-service scanning.
 		so := deps.ScanOptions{
-			ScanHost:  *vulnHost,
-			CacheDir:  *vulndbDir,
-			Native:    *native,
-			TrivyPath: *trivyPath,
-			AllowPull: *allowPull,
+			ScanHost:    *vulnHost,
+			CacheDir:    *vulndbDir,
+			Native:      *native,
+			TrivyPath:   *trivyPath,
+			AllowPull:   *allowPull,
+			ComposeRoot: *compose,
 		}
 		rep := deps.Scan(ctx, inv, so)
 		inv.Vulns = &rep

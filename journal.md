@@ -605,3 +605,20 @@ question — kernel-source CVEs mapped onto the linux-tools binary are noisy. I
 left that alone deliberately; it's beyond what was agreed, and the user can
 exclude. All seven tracks are in; the scanner that "found nothing" now finds,
 rates, and reports real vulnerabilities end to end.
+
+## Claude — 2026-12-21 (V8: docker-compose discovery, passive)
+
+The user asked to "scan docker-composes, build images, then generate SBOMs." I
+pushed back on the build part — executing untrusted Dockerfiles, needing network
+and mutating the host image store is the opposite of what a passive EDR should
+do on its scan path — and they agreed to the passive approach. So perch now
+discovers compose files and scans each service statically: the build context's
+dependency lockfiles (pure-Go, reusing ScanLockfiles) and any image it
+references (image: and the Dockerfile's FROM base), scanning only those already
+present locally and noting the rest. It never builds or pulls. yaml.v3 was
+already a direct dep, so no new dependency. Proved it on a real fixture: a
+build-context requirements.txt (django 2.2.0) yielded 57 CVEs and the referenced
+local alpine:3.10 yielded the apk-tools CVE via the socket extractor. The
+Dockerfile FROM parser handles multi-stage aliases, scratch, --platform and
+unresolved ARGs. Wired as `perch deps -compose DIR`; a daemon flag could follow
+if wanted.

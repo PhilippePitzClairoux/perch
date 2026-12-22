@@ -90,6 +90,11 @@ type ScanOptions struct {
 	// Sockets overrides the container sockets probed for the pure-Go extractor.
 	// Nil probes the default docker/podman sockets.
 	Sockets []string
+	// ComposeRoot, when set, discovers docker-compose files under this directory
+	// and scans each service passively: its build-context dependency lockfiles
+	// and any already-local image it references (image: and Dockerfile FROM).
+	// No image is ever built or pulled for compose scanning.
+	ComposeRoot string
 }
 
 // trivyMax is the default cap on images scanned in one pass, so a host with a
@@ -130,10 +135,11 @@ func Scan(ctx context.Context, inv Inventory, opt ScanOptions) VulnReport {
 		run = execRunner
 	}
 	// Decide the image extractor: trivy as an SBOM producer when available and
-	// not disabled, otherwise the pure-Go container-socket reader. Only bother
-	// when there are images — a host-only scan never touches trivy.
+	// not disabled, otherwise the pure-Go container-socket reader. Needed when
+	// there are images to scan or a compose tree to walk; a host-only scan never
+	// touches trivy.
 	trivyBin := ""
-	if len(inv.Images) > 0 {
+	if len(inv.Images) > 0 || opt.ComposeRoot != "" {
 		if !opt.Native {
 			trivyBin = resolveTrivy(opt, run)
 		}
@@ -167,6 +173,14 @@ func Scan(ctx context.Context, inv Inventory, opt ScanOptions) VulnReport {
 		if sockets == nil {
 			sockets = existingSockets(append(dockerSocketCandidates(Options{}), podmanSocketCandidates(Options{})...))
 		}
+	}
+	// extractByRef pulls one image's components with whichever extractor is in
+	// effect. Shared by the image loop and compose scanning.
+	extractByRef := func(ref string) ([]pkgRef, error) {
+		if trivyBin != "" {
+			return trivySBOM(ctx, run, trivyBin, perTarget, ref, opt.AllowPull)
+		}
+		return socketRefs(ctx, sockets, ref)
 	}
 	seen := map[string]bool{}
 	scanned := 0
@@ -203,6 +217,11 @@ func Scan(ctx context.Context, inv Inventory, opt ScanOptions) VulnReport {
 			fillTarget(&tr, idx, refs)
 		}
 		rep.Targets = append(rep.Targets, tr)
+	}
+
+	// ---- docker-compose services (passive: never builds or pulls) ----
+	if opt.ComposeRoot != "" {
+		rep.Targets = append(rep.Targets, scanCompose(ctx, idx, opt.ComposeRoot, extractByRef)...)
 	}
 
 	for _, t := range rep.Targets {
