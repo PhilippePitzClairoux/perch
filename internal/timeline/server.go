@@ -86,6 +86,9 @@ type Options struct {
 
 	// Signatures reports the loaded detection signatures at /api/signatures.
 	Signatures *sigstatus.Tracker
+
+	// Auth, if set, makes everything but the login page require a session.
+	Auth Authenticator
 }
 
 // exclusionsChanged notifies the monitor that the exclusions file was written,
@@ -145,8 +148,15 @@ func NewServer(store *Store, addr string, opt Options) *Server {
 		opt.SuggestMin = 10
 	}
 	mux := http.NewServeMux()
+	var handler http.Handler = mux
+	if opt.Auth != nil {
+		g := newAuthGate(opt.Auth, store)
+		mux.HandleFunc("/api/login", g.handleLogin)
+		mux.HandleFunc("/api/logout", g.handleLogout)
+		handler = g.require(mux)
+	}
 	s := &Server{store: store, addr: addr, opt: opt, startedAt: time.Now(), srv: &http.Server{
-		Handler:           secure(mux, hostAllower(addr)),
+		Handler:           secure(handler, hostAllower(addr)),
 		ReadHeaderTimeout: 10 * time.Second,
 	}}
 	// Show the last inventory immediately after a restart; it refreshes on the
@@ -539,6 +549,10 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 
 // handleHealth reports liveness plus a compact snapshot for monitoring probes.
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	if s.opt.Auth != nil { // reachable without a session, so say no more
+		writeJSON(w, map[string]string{"status": "ok"})
+		return
+	}
 	st := s.store.Stats()
 	ds := s.store.DiskStats()
 	writeJSON(w, map[string]any{

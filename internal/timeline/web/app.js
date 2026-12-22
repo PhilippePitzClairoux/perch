@@ -35,6 +35,67 @@ function fmtKB(kb) {
   return kb + "K";
 }
 
+// --------------------------------------------------------------- sign-in
+// The token lives in sessionStorage, which (unlike a cookie) is private to
+// this origin including its port, and is gone when the tab closes.
+let loginDone = null; // promise while the sign-in form is up
+
+// api is fetch with the session attached. If the server wants a sign-in, it
+// shows the form and repeats the request afterwards.
+async function api(url, opts = {}) {
+  for (;;) {
+    const token = sessionStorage.getItem("perch-session") || "";
+    const r = await fetch(url, { ...opts, headers: { ...opts.headers, "X-Perch-Session": token } });
+    if (r.status !== 401) return r;
+    // Another request may have signed in while this one was under way.
+    if (token === (sessionStorage.getItem("perch-session") || "")) await signIn();
+  }
+}
+function signIn() {
+  if (!loginDone) {
+    sessionStorage.clear();
+    document.body.classList.add("locked");
+    $("login").classList.remove("hidden");
+    $("loginUser").focus();
+    loginDone = new Promise((resolve) => { $("login").finish = resolve; });
+  }
+  return loginDone;
+}
+function showAccount() {
+  const user = sessionStorage.getItem("perch-user");
+  $("account").classList.toggle("hidden", !user);
+  $("accountName").textContent = user || "";
+}
+$("loginForm").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const btn = $("loginBtn"), msg = $("loginMsg");
+  btn.disabled = true; msg.textContent = "";
+  try {
+    const r = await fetch("/api/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Perch": "1" },
+      body: JSON.stringify({ username: $("loginUser").value.trim(), password: $("loginPass").value }),
+    });
+    if (r.ok) {
+      const d = await r.json();
+      sessionStorage.setItem("perch-session", d.token);
+      sessionStorage.setItem("perch-user", d.user);
+      document.body.classList.remove("locked");
+      $("login").classList.add("hidden");
+      showAccount();
+      const done = $("login").finish; loginDone = null; done();
+    } else msg.textContent = (await r.text()).trim();
+  } catch { msg.textContent = "connection lost — is perch running?"; }
+  $("loginPass").value = ""; btn.disabled = false;
+  if (loginDone) $("loginPass").focus();
+});
+$("logout").addEventListener("click", async () => {
+  try { await fetch("/api/logout", { method: "POST", headers: { "X-Perch": "1", "X-Perch-Session": sessionStorage.getItem("perch-session") || "" } }); }
+  catch { /* the server is gone, and the session with it */ }
+  sessionStorage.clear(); location.reload();
+});
+showAccount();
+
 // --------------------------------------------------------- tab switching
 function setView(v) {
   view = v;
@@ -68,7 +129,7 @@ function tlQuery() {
 }
 async function loadTimeline() {
   let data;
-  try { data = await (await fetch("/api/events?" + tlQuery())).json(); }
+  try { data = await (await api("/api/events?" + tlQuery())).json(); }
   catch { $("meta").textContent = "connection lost — is perch running?"; return; }
   const rows = $("rows"); rows.textContent = "";
   $("meta").textContent = `${data.matched} match${data.matched === 1 ? "" : "es"} of ${data.total} in buffer` +
@@ -287,7 +348,7 @@ function prefillExclusionFromRecord(r) {
 }
 
 async function loadStats() {
-  let s; try { s = await (await fetch("/api/stats")).json(); } catch { return; }
+  let s; try { s = await (await api("/api/stats")).json(); } catch { return; }
   const box = $("stats"); box.textContent = "";
   // onClick, when given, makes the chip a one-click filter pivot.
   const chip = (label, val, onClick) => {
@@ -310,7 +371,7 @@ async function loadStats() {
 let procData = [];
 async function loadProcesses() {
   let d;
-  try { d = await (await fetch("/api/processes")).json(); }
+  try { d = await (await api("/api/processes")).json(); }
   catch { $("pmeta").textContent = "connection lost"; return; }
   procData = d.processes || [];
   renderProcesses();
@@ -386,7 +447,7 @@ function procRow(p, depth) {
 let connData = [];
 async function loadConnections() {
   let d;
-  try { d = await (await fetch("/api/connections")).json(); }
+  try { d = await (await api("/api/connections")).json(); }
   catch { $("cmeta").textContent = "connection lost"; return; }
   connData = d.connections || [];
   renderConnections();
@@ -428,7 +489,7 @@ function renderConnections() {
 let hostData = [];
 async function loadHosts() {
   let d;
-  try { d = await (await fetch("/api/hosts")).json(); }
+  try { d = await (await api("/api/hosts")).json(); }
   catch { $("hmeta").textContent = "connection lost"; return; }
   hostData = d.hosts || [];
   renderHosts();
@@ -539,8 +600,8 @@ async function loadTrends() {
   const win = $("twindow").value;
   let s, h;
   try {
-    s = await (await fetch("/api/series?window=" + win + "&buckets=60")).json();
-    h = await (await fetch("/api/hosts")).json();
+    s = await (await api("/api/series?window=" + win + "&buckets=60")).json();
+    h = await (await api("/api/hosts")).json();
   } catch { $("tmeta").textContent = "connection lost"; return; }
   const b = s.buckets || [];
   const activity = [
@@ -562,7 +623,7 @@ async function loadTrends() {
 
   // Vulnerability severity distribution (independent of the time window).
   let v;
-  try { v = await (await fetch("/api/vulns")).json(); } catch { v = null; }
+  try { v = await (await api("/api/vulns")).json(); } catch { v = null; }
   const sevColor = { critical: "#ff5c6c", high: "#ff9f43", medium: "#ffd24a", low: "#4aa3ff", none: "#5a6b7a", unknown: "#8b98a9" };
   const vbars = v && v.summary ? SEV_ORDER.filter((k) => v.summary[k])
     .map((k) => ({ label: k, value: v.summary[k], color: sevColor[k] })) : [];
@@ -580,7 +641,7 @@ async function loadTrends() {
 // the window — including a baseline carried in from the last scan before it.
 async function renderVulnTrend(s, sevColor) {
   let vh;
-  try { vh = await (await fetch("/api/vulns/history")).json(); } catch { vh = null; }
+  try { vh = await (await api("/api/vulns/history")).json(); } catch { vh = null; }
   const pts = (vh && vh.points ? vh.points : [])
     .map((p) => ({ t: new Date(p.at).getTime(), sum: p.summary || {} }))
     .sort((a, b) => a.t - b.t);
@@ -610,7 +671,7 @@ function winNanos(win) {
 }
 async function sqlRows(sql, max) {
   try {
-    const r = await fetch("/api/query", {
+    const r = await api("/api/query", {
       method: "POST", headers: { "Content-Type": "application/json", "X-Perch": "1" },
       body: JSON.stringify({ sql, max: max || 1000 }),
     });
@@ -666,7 +727,7 @@ function fmtSize(n) {
 async function loadDeps() {
   $("dmeta").textContent = "scanning…";
   let d;
-  try { d = await (await fetch("/api/deps")).json(); }
+  try { d = await (await api("/api/deps")).json(); }
   catch { $("dmeta").textContent = "connection lost"; return; }
   depsData = { packages: d.packages || [], images: d.images || [], sources: d.sources || [] };
   // Source summary chips.
@@ -679,7 +740,7 @@ async function loadDeps() {
   }
   const when = d.collected ? new Date(d.collected).toLocaleTimeString() : "";
   $("dmeta").textContent = `${depsData.packages.length} packages, ${depsData.images.length} images${when ? " · inventoried " + when : ""}`;
-  try { vulnData = await (await fetch("/api/vulns")).json(); }
+  try { vulnData = await (await api("/api/vulns")).json(); }
   catch { vulnData = null; }
   renderVulnBar();
   renderDeps();
@@ -874,7 +935,7 @@ let browserData = { visits: [], domains: [], sources: [], enabled: true };
 async function loadBrowser() {
   $("bmeta").textContent = "reading…";
   let d;
-  try { d = await (await fetch("/api/browser")).json(); }
+  try { d = await (await api("/api/browser")).json(); }
   catch { $("bmeta").textContent = "connection lost"; return; }
   browserData = {
     visits: d.visits || [], domains: d.domains || [], sources: d.sources || [],
@@ -1022,7 +1083,7 @@ const splitNums = (s) => splitList(s).map(Number).filter((n) => Number.isFinite(
 // (defeats cross-site writes). Returns [ok, message].
 async function post(url, body) {
   try {
-    const r = await fetch(url, {
+    const r = await api(url, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Perch": "1" },
       body: JSON.stringify(body),
@@ -1038,7 +1099,7 @@ function xMsg(text, ok) {
 
 async function loadExclusions() {
   let d;
-  try { d = await (await fetch("/api/exclusions")).json(); }
+  try { d = await (await api("/api/exclusions")).json(); }
   catch { $("xCount").textContent = "(unavailable)"; return; }
   const list = d.exclusions || [];
   $("xCount").textContent = list.length ? "(" + list.length + ")" : "(none)";
@@ -1116,7 +1177,7 @@ function editExclusion(e, i) {
 async function loadSuggestions() {
   const min = parseInt($("sMin").value, 10) || 10;
   let d;
-  try { d = await (await fetch("/api/suggestions?min=" + min)).json(); }
+  try { d = await (await api("/api/suggestions?min=" + min)).json(); }
   catch { return; }
   const list = d.suggestions || [];
   const cleared = d.cleared || 0;
@@ -1190,7 +1251,7 @@ async function loadSuggestions() {
 async function loadBundles() {
   const min = parseInt($("bMin").value, 10) || 3;
   let d;
-  try { d = await (await fetch("/api/exclusions/bundles?min=" + min)).json(); }
+  try { d = await (await api("/api/exclusions/bundles?min=" + min)).json(); }
   catch { return; }
   const list = d.bundles || [];
   $("bCount").textContent = list.length ? "(" + list.length + ")" : "(none)";
@@ -1223,7 +1284,7 @@ const sigOpen = new Set(); // expanded rules, kept across live refreshes
 
 async function loadSignatures() {
   try {
-    const r = await fetch("/api/signatures");
+    const r = await api("/api/signatures");
     if (!r.ok) throw new Error(r.status);
     sigData = await r.json();
   } catch { $("gmeta").textContent = "connection lost — is perch running?"; return; }
@@ -1426,7 +1487,7 @@ function showRuleAlerts(id) {
 // --------------------------------------------------------------- plumbing
 function setLive() {
   if (timer) { clearInterval(timer); timer = null; }
-  if ($("live").checked) timer = setInterval(refresh, parseInt($("interval").value, 10));
+  if ($("live").checked) timer = setInterval(() => { if (!loginDone) refresh(); }, parseInt($("interval").value, 10));
 }
 let debounce;
 const soon = (fn) => { clearTimeout(debounce); debounce = setTimeout(fn, 200); };
@@ -1447,11 +1508,16 @@ $("clear").addEventListener("click", () => {
   $("hideExcl").checked = false; $("deep").checked = false; loadTimeline();
 });
 // Export the current (filtered) view. The server streams a file download.
-function exportView(format) {
+async function exportView(format) {
   const p = new URLSearchParams(tlQuery());
   p.delete("limit"); // let the server cap the export instead of the view limit
   if (format) p.set("format", format);
-  window.location = "/api/export?" + p.toString();
+  // Fetched rather than navigated to, since a plain link cannot carry the session.
+  let r; try { r = await api("/api/export?" + p.toString()); } catch { return; }
+  if (!r.ok) { $("meta").textContent = "export failed"; return; }
+  const a = el("a"); a.href = URL.createObjectURL(await r.blob());
+  a.download = "perch-timeline." + (format === "ndjson" ? "ndjson" : "csv");
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
 $("exportCsv").addEventListener("click", () => exportView("csv"));
 $("exportNdjson").addEventListener("click", () => exportView("ndjson"));
@@ -1518,7 +1584,7 @@ $("dvulnscan").addEventListener("click", async () => {
   let tries = 0;
   const poll = setInterval(async () => {
     tries++;
-    let v; try { v = await (await fetch("/api/vulns")).json(); } catch { v = null; }
+    let v; try { v = await (await api("/api/vulns")).json(); } catch { v = null; }
     if ((v && v.scanned_at && v.scanned_at !== before) || tries > 150) {
       clearInterval(poll);
       btn.disabled = false; btn.textContent = orig;

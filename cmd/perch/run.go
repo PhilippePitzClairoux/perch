@@ -31,6 +31,7 @@ import (
 	"github.com/perch/perch/internal/exclude"
 	"github.com/perch/perch/internal/integrity"
 	"github.com/perch/perch/internal/intel"
+	"github.com/perch/perch/internal/localauth"
 	"github.com/perch/perch/internal/netmon"
 	"github.com/perch/perch/internal/output"
 	"github.com/perch/perch/internal/probe"
@@ -623,8 +624,22 @@ func runMonitor(args []string) error {
 		if guiOn && *tf.addr != "" {
 			if host, _, e := net.SplitHostPort(*tf.addr); e == nil {
 				if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
-					slog.Warn("timeline web GUI is not bound to loopback; it exposes sensitive host telemetry with no authentication", "addr", *tf.addr)
+					msg := "web console is not bound to loopback: administrator passwords and host telemetry cross the network unencrypted"
+					if !*tf.guiAuth {
+						msg = "web console is not bound to loopback; it exposes sensitive host telemetry with no authentication"
+					}
+					slog.Warn(msg, "addr", *tf.addr)
 				}
+			}
+			var auth timeline.Authenticator
+			if *tf.guiAuth {
+				pam, err := localauth.New(splitList(*tf.guiGroups))
+				if err != nil {
+					slog.Error("web console sign-in is unavailable; every login will be refused", "err", err)
+				}
+				auth = pam
+			} else {
+				slog.Warn("web console authentication is off (-gui-auth=false): any local user can read it and change exclusions")
 			}
 			srv := timeline.NewServer(tlStore, *tf.addr, timeline.Options{
 				ExclusionsPath: exclPath, TimelinePath: file, DismissedPath: dismissedPath,
@@ -633,6 +648,7 @@ func runMonitor(args []string) error {
 				VulnHistPath:        filepath.Join(*stateDir, "db", "docs", "vulnhist.json.gz"),
 				OnExclusionsChanged: loadExclusions,
 				Signatures:          sigs,
+				Auth:                auth,
 				VulnScan:            *vf.scan,
 				VulnScanHost:        *vf.scanHost,
 				VulnNative:          *vf.native,

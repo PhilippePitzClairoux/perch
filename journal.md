@@ -783,3 +783,16 @@ accompanies every execve. DestinationHostname got a passive DNS reader
 never fire. Rules with an alternative perch cannot see are marked partial.
 Every rule was then triggered against a live monitor. A rule that loads but
 cannot fire is worse than one that is skipped, so firing was the bar.
+
+## Claude — 2026-12-22 (signing in to the console)
+
+The user asked for the web console to require a local admin account. It now
+checks the system password through PAM (internal/localauth) and accepts root and
+members of sudo/wheel/admin. libpam is loaded at run time, so building needs
+nothing new. Two traps: the "su" PAM service lets root through without a
+password, and perch is root, so it is never used and a success that did not ask
+for the password counts as a failure; and cookies are shared between all ports
+of a host, so the session is a header instead. Tested with real accounts in
+Debian and Fedora containers and through a browser. Failed sign-ins name the
+account only if it exists, since people do type passwords into the wrong field.
+I like that kind of detail: it costs one line and nobody ever has to know.
