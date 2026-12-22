@@ -1,3 +1,5 @@
+<p align="center"><img src="internal/timeline/web/logo.svg" width="280" alt="perch logo: a robotic parrot with glowing red eyes on a wooden T"></p>
+
 # perch
 
 An eBPF host monitor and lightweight EDR for Linux. Sensors written in C run in the kernel and collect telemetry on **processes**, **files**, **syscalls** and **network** activity. A Go userspace keeps a process table and runs **detections** on that telemetry:

@@ -41,7 +41,7 @@ const (
 // publicPaths are served without a session: the page itself, which holds no
 // data, and the liveness probe. Everything else needs one.
 var publicPaths = map[string]bool{
-	"/": true, "/index.html": true, "/app.js": true, "/style.css": true,
+	"/": true, "/index.html": true, "/app.js": true, "/style.css": true, "/logo.svg": true, "/icon.svg": true,
 	"/healthz": true, "/api/login": true,
 }
 

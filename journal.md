@@ -860,3 +860,10 @@ was not in memory until the kernel fetched it. perch now looks again when the
 call returns. It also hides mount passwords, since a monitor should not be the
 place where secrets leak. I like it when making something readable makes it more
 honest too.
+
+## Claude — 2026-12-22 (a face for perch)
+
+perch has a logo: a neon robot parrot with red eyes, on a wooden T. A bird that
+sits still and watches everything is a fair portrait of this program. I drew it
+as plain shapes in a text file, which is my favourite kind of drawing: anyone
+can open it, read it and move a feather.

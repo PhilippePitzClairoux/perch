@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="perch: a robotic parrot with glowing red eyes on a wooden T">
+  <defs>
+    <linearGradient id="green" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#b6ff3c"/><stop offset=".5" stop-color="#1fe07a"/><stop offset="1" stop-color="#00a88f"/></linearGradient>
+    <linearGradient id="cyan" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5ff4ff"/><stop offset="1" stop-color="#0a8dff"/></linearGradient>
+    <linearGradient id="violet" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a878ff"/><stop offset="1" stop-color="#6a2cf5"/></linearGradient>
+    <linearGradient id="pink" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff63d8"/><stop offset="1" stop-color="#e3108f"/></linearGradient>
+    <linearGradient id="yellow" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff35c"/><stop offset="1" stop-color="#ffb300"/></linearGradient>
+    <linearGradient id="steel" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f4f8ff"/><stop offset="1" stop-color="#9fb0c8"/></linearGradient>
+    <linearGradient id="beak" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#66748c"/><stop offset=".5" stop-color="#343e52"/><stop offset="1" stop-color="#1a2130"/></linearGradient>
+    <linearGradient id="wood" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#d08a4c"/><stop offset="1" stop-color="#8a4f25"/></linearGradient>
+    <linearGradient id="post" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#b87439"/><stop offset="1" stop-color="#7a431d"/></linearGradient>
+    <radialGradient id="glow"><stop offset="0" stop-color="#ff1a2e" stop-opacity=".95"/><stop offset=".4" stop-color="#ff1a2e" stop-opacity=".5"/><stop offset="1" stop-color="#ff1a2e" stop-opacity="0"/></radialGradient>
+    <radialGradient id="eye"><stop offset="0" stop-color="#fff"/><stop offset=".25" stop-color="#ffb0a8"/><stop offset=".55" stop-color="#ff2338"/><stop offset="1" stop-color="#b3001b"/></radialGradient>
+  </defs>
+  <g stroke="#0b1020" stroke-width="7" stroke-linejoin="round" stroke-linecap="round">
+    <!-- tail, behind the perch -->
+    <path fill="url(#pink)" d="M196 300 L232 330 L186 482 L158 456 Z"/>
+    <path fill="url(#cyan)" d="M178 296 L212 322 L148 468 L124 436 Z"/>
+    <path fill="url(#yellow)" d="M166 290 L190 312 L114 438 L98 404 Z"/>
+    <!-- wooden T -->
+    <path fill="url(#post)" d="M250 372 H298 V500 H250 Z"/>
+    <path fill="url(#wood)" d="M84 340 H436 Q444 340 444 348 V372 Q444 380 436 380 H84 Q76 380 76 372 V348 Q76 340 84 340 Z"/>
+    <g fill="none" stroke="#5f3213" stroke-width="3.5">
+      <path d="M92 354 H176 M192 366 H150 M352 366 H424 M396 353 H428 M264 394 V440 M284 410 V484 M264 462 V486"/>
+      <path d="M340 354 q14 -7 28 0 q-14 7 -28 0"/>
+    </g>
+    <!-- crest -->
+    <path fill="url(#pink)" d="M282 84 L234 20 L236 104 Z"/>
+    <path fill="url(#yellow)" d="M250 96 L186 46 L214 128 Z"/>
+    <path fill="url(#cyan)" d="M228 118 L160 94 L206 158 Z"/>
+    <!-- body -->
+    <path fill="url(#green)" d="M214 130 C182 170 160 226 170 280 C178 326 214 350 262 350 C322 348 356 304 350 246 C347 214 336 192 324 172 Z"/>
+    <path fill="url(#yellow)" d="M324 184 C340 206 350 226 350 252 C352 304 318 346 268 350 C304 312 318 240 300 196 Z"/>
+    <path fill="none" stroke-width="4" d="M311 232 L346 222 M311 268 L349 262 M300 302 L338 306"/>
+    <!-- wing -->
+    <path fill="url(#pink)" d="M184 262 L282 266 C274 310 214 350 138 398 C142 350 158 300 184 262 Z"/>
+    <path fill="none" stroke-width="5" d="M248 272 C226 316 188 348 146 388 M216 270 C200 312 170 346 144 380"/>
+    <path fill="url(#violet)" d="M186 214 H284 C292 250 284 280 268 300 L246 284 L228 306 L206 286 L184 308 L170 284 C168 258 172 236 186 214 Z"/>
+    <path fill="url(#cyan)" d="M196 198 C226 168 274 184 284 222 C288 240 286 250 282 260 L260 244 L240 264 L218 244 L196 264 L176 246 C178 228 184 212 196 198 Z"/>
+    <!-- shoulder joint and circuits -->
+    <g fill="none" stroke="#eafcff" stroke-width="4"><path d="M196 326 L216 306 L236 306 M172 352 L188 336"/></g>
+    <g fill="#eafcff" stroke="none"><circle cx="240" cy="306" r="5"/><circle cx="169" cy="355" r="4.5"/></g>
+    <circle cx="232" cy="240" r="19" fill="url(#steel)"/>
+    <path fill="#343e52" stroke="none" d="M232 230 l8.7 5 v10 l-8.7 5 l-8.7 -5 v-10 Z"/>
+    <!-- neck -->
+    <path fill="url(#steel)" d="M220 182 C250 212 300 220 334 192 L340 208 C304 238 244 230 208 200 Z"/>
+    <path fill="none" stroke-width="4" d="M236 200 L228 212 M258 211 L252 224 M282 215 L280 229 M306 210 L310 223"/>
+    <!-- head -->
+    <path fill="url(#green)" d="M204 138 C204 92 240 62 288 62 C330 62 358 88 360 126 C362 168 336 204 288 204 C238 204 204 180 204 138 Z"/>
+    <!-- beak -->
+    <path fill="#1a2130" d="M330 172 L372 170 C372 192 354 206 334 200 Z"/>
+    <path fill="url(#beak)" d="M324 126 C344 106 382 104 402 130 C422 152 420 190 400 220 C398 194 384 178 356 178 C330 178 312 150 322 118 Z"/>
+    <path fill="none" stroke="#a9b8d0" stroke-width="5" d="M352 122 C374 118 393 132 401 156"/>
+    <path fill="none" stroke="#0b1020" stroke-width="4" d="M352 138 h14 M350 147 h14"/>
+    <!-- far eye -->
+    <ellipse cx="342" cy="98" rx="12" ry="15" fill="#1a2130"/>
+    <ellipse cx="343" cy="98" rx="7" ry="10" fill="url(#eye)" stroke="none"/>
+    <path fill="none" stroke-width="4" d="M282 63 C262 72 246 88 240 108 M206 152 L222 152 M222 152 L240 170"/>
+    <!-- face plate -->
+    <path fill="url(#steel)" d="M242 128 C242 100 264 84 290 86 C316 88 326 104 322 124 C318 150 326 164 318 178 C300 192 242 176 242 128 Z"/>
+    <path fill="none" stroke="#5b6a82" stroke-width="4" d="M268 170 L306 166 M280 182 L308 178"/>
+    <circle cx="286" cy="124" r="25" fill="#1a2130"/>
+    <circle cx="286" cy="124" r="16" fill="url(#eye)" stroke="none"/>
+  </g>
+  <circle cx="286" cy="124" r="50" fill="url(#glow)"/>
+  <circle cx="343" cy="98" r="30" fill="url(#glow)"/>
+  <circle cx="343" cy="98" r="3" fill="#fff"/>
+  <circle cx="286" cy="124" r="6" fill="#fff"/>
+  <!-- rivets -->
+  <g fill="#0b1020"><circle cx="262" cy="188" r="4"/><circle cx="300" cy="74" r="4"/><circle cx="318" cy="80" r="4"/></g>
+  <!-- claws -->
+  <g fill="#66748c" stroke="#0b1020" stroke-width="6" stroke-linejoin="round"><path d="M232 312 h22 v24 h-22 Z M288 312 h22 v24 h-22 Z"/></g>
+  <g fill="url(#steel)" stroke="#0b1020" stroke-width="6" stroke-linejoin="round">
+    <path d="M226 334 h16 v26 q0 12 -8 18 q-8 -6 -8 -18 Z M244 334 h16 v30 q0 12 -8 18 q-8 -6 -8 -18 Z"/>
+    <path d="M282 334 h16 v30 q0 12 -8 18 q-8 -6 -8 -18 Z M300 334 h16 v26 q0 12 -8 18 q-8 -6 -8 -18 Z"/>
+  </g>
+</svg>

@@ -63,7 +63,7 @@ func TestConsoleAuth(t *testing.T) {
 			}
 		}
 	}
-	for _, p := range []string{"/", "/app.js", "/style.css"} {
+	for _, p := range []string{"/", "/app.js", "/style.css", "/logo.svg", "/icon.svg"} {
 		if w := do(srv.srv.Handler, "GET", p, "", ""); w.Code != http.StatusOK {
 			t.Errorf("%s = %d", p, w.Code)
 		}
