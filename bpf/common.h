@@ -77,8 +77,14 @@ static __always_inline __u64 current_pid_tgid(void)
 
 	if (!pidns_ino)
 		return bpf_get_current_pid_tgid();
-	if (bpf_get_ns_current_pid_tgid(pidns_dev, pidns_ino, &ns, sizeof(ns)))
-		return 0;
+	if (bpf_get_ns_current_pid_tgid(pidns_dev, pidns_ino, &ns, sizeof(ns))) {
+		/* The helper only knows tasks whose own namespace is ours. Those
+		 * in a child namespace (containers) still have a pid here. */
+		struct task_struct *t = (struct task_struct *)bpf_get_current_task();
+		__u32 tgid = task_tgid_ns(t);
+
+		return tgid ? ((__u64)tgid << 32) | task_pid_ns(t) : 0;
+	}
 	return ((__u64)ns.tgid << 32) | ns.pid;
 }
 
