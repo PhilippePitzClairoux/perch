@@ -987,13 +987,15 @@ func runDeps(args []string) error {
 	}
 
 	if *vuln {
-		so := deps.ScanOptions{ScanHost: *vulnHost}
-		if *native {
-			so.Native = true
-			so.CacheDir = *vulndbDir
-		} else {
-			so.TrivyPath = *trivyPath
-			so.AllowPull = *allowPull
+		// OSV is always the matcher. trivy, when present, is used only as an
+		// SBOM producer for images; -native forces perch's pure-Go image
+		// extraction instead.
+		so := deps.ScanOptions{
+			ScanHost:  *vulnHost,
+			CacheDir:  *vulndbDir,
+			Native:    *native,
+			TrivyPath: *trivyPath,
+			AllowPull: *allowPull,
 		}
 		rep := deps.Scan(ctx, inv, so)
 		inv.Vulns = &rep

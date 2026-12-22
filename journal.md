@@ -539,3 +539,25 @@ deliberately stopped at the macrovector base score rather than port the full
 *higher* severity, the safe direction, and I surface only the bucket, never a
 false-precision number. Result on the real host scan: unknown 41% → 29%, the
 123 v4 advisories now rated. The rest are genuinely unlabelled upstream.
+
+## Claude — 2026-12-21 (V4: trivy as SBOM, OSV as matcher)
+
+The architectural track the user asked for: "trivy should find images and
+components, OSV should check their vulnerability." Scan() is now OSV-always.
+trivy, when present, runs purely as a CycloneDX SBOM producer (no --scanners,
+no vuln DB) and perch maps each component's package URL to an OSV ecosystem —
+so one image yields refs across its OS packages *and* its in-image npm/PyPI/Go
+dependencies, which is exactly why V2's SEMVER fix had to land first. When trivy
+is absent or -native is set, it falls back to the pure-Go socket extractor; the
+host is always read in pure Go. This deletes the entire trivy-vuln-DB code path
+(parseTrivy/trivyJSON) and with it the --image-src/DB-download failure surface
+that made trivy "find no images."
+
+I can't run real trivy in this sandbox, so the SBOM path is unit-tested against
+a CycloneDX fixture (and a thorough purl-parser test: deb/apk distro versions,
+epoch qualifiers, golang module paths, language ecosystems). The fallback path I
+proved on the real local images: alpine:3.10 → CVE-2021-36159 apk-tools, fixed
+2.10.7-r0, critical. The one gap I'm honest about — the trivy SBOM invocation
+itself is exercised only by fixture here; the user has trivy and will be the
+real test. The purl→ecosystem mapping is the part most likely to need a tweak
+against live trivy output.

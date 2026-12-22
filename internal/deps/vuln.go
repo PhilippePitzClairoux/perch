@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"net/url"
 	"os/exec"
 	"sort"
 	"strconv"
@@ -16,7 +16,7 @@ import (
 // Vuln is one vulnerability finding against an installed package or image layer.
 type Vuln struct {
 	ID        string `json:"id"`                  // CVE-/GHSA- identifier
-	Severity  string `json:"severity"`            // critical|high|medium|low|unknown
+	Severity  string `json:"severity"`            // critical|high|medium|low|none|unknown
 	Pkg       string `json:"pkg"`                 // affected package name
 	Installed string `json:"installed,omitempty"` // version present
 	Fixed     string `json:"fixed,omitempty"`     // first fixed version, if any
@@ -34,11 +34,14 @@ type TargetReport struct {
 	Err     string         `json:"err,omitempty"`
 }
 
-// VulnReport is the result of a vulnerability scan across the inventory.
+// VulnReport is the result of a vulnerability scan across the inventory. The
+// matcher is always OSV; container images are enumerated either by trivy (as an
+// SBOM producer) or, when trivy is absent or disabled, by perch's own pure-Go
+// container-socket extraction.
 type VulnReport struct {
-	Scanner   string         `json:"scanner"` // e.g. "trivy"
+	Scanner   string         `json:"scanner"` // always "osv"
 	Version   string         `json:"version,omitempty"`
-	Available bool           `json:"available"` // whether a scanner backend was usable
+	Available bool           `json:"available"` // whether the OSV index was usable
 	ScannedAt time.Time      `json:"scanned_at"`
 	Targets   []TargetReport `json:"targets"`
 	Summary   map[string]int `json:"summary"` // totals by severity across every target
@@ -62,8 +65,16 @@ func execRunner(ctx context.Context, name string, args ...string) ([]byte, error
 
 // ScanOptions tunes a vulnerability scan.
 type ScanOptions struct {
+	// CacheDir is where the offline OSV index lives. Required: OSV is always the
+	// matcher.
+	CacheDir string
 	// TrivyPath overrides the trivy binary location (default: look up "trivy").
+	// trivy is used only as an SBOM producer for images; its own vulnerability
+	// database is never consulted.
 	TrivyPath string
+	// Native forces perch's pure-Go container-socket extraction for images even
+	// when trivy is present. Host packages are always read in pure Go.
+	Native bool
 	// Runner overrides command execution (tests). Default execs the real binary.
 	Runner Runner
 	// MaxImages caps how many images are scanned (0 = a built-in bound).
@@ -73,19 +84,11 @@ type ScanOptions struct {
 	// PerTarget bounds a single target scan; 0 uses a default.
 	PerTarget time.Duration
 	// AllowPull lets trivy pull an image from a remote registry when it is not
-	// present in a local image store. The default (false) restricts trivy to
-	// the local docker/containerd/podman stores, so it only ever scans images
-	// already on the host and never reaches out to a registry.
+	// present in a local image store. The default (false) restricts trivy to the
+	// local docker/containerd/podman stores.
 	AllowPull bool
-
-	// Native selects the embedded OSV scanner instead of trivy: perch extracts
-	// each local image's packages over the container socket and matches them
-	// against the offline OSV index in CacheDir. No external binary is needed.
-	Native bool
-	// CacheDir is where the embedded scanner's OSV index lives (native mode).
-	CacheDir string
-	// Sockets overrides the container sockets probed for image extraction
-	// (native mode). Nil probes the default docker/podman sockets.
+	// Sockets overrides the container sockets probed for the pure-Go extractor.
+	// Nil probes the default docker/podman sockets.
 	Sockets []string
 }
 
@@ -93,34 +96,25 @@ type ScanOptions struct {
 // large image cache cannot turn a scan into an unbounded job.
 const trivyMax = 40
 
-// Scan runs a best-effort vulnerability scan of the inventory using trivy if it
-// is available. It never returns an error: a missing or failing scanner is
-// reported via Available/Err, matching the rest of this package. ctx bounds the
-// whole scan; each target also gets its own smaller budget.
-func Scan(ctx context.Context, inv Inventory, opt ScanOptions) VulnReport {
-	if opt.Native {
-		return scanNative(ctx, inv, opt)
-	}
-	rep := VulnReport{Scanner: "trivy", ScannedAt: time.Now(), Summary: map[string]int{}}
+// noDBMessage is returned when the OSV index is missing; it names the command
+// that builds one.
+const noDBMessage = "no local vulnerability database — run 'perch vulndb sync' (or start the daemon with -vuln-scan, which syncs automatically)"
 
-	run := opt.Runner
-	if run == nil {
-		run = execRunner
-	}
-	bin := opt.TrivyPath
-	if bin == "" {
-		bin = "trivy"
-	}
-	if opt.Runner == nil {
-		if _, err := exec.LookPath(bin); err != nil {
-			rep.Err = "trivy not found on PATH (install it to enable vulnerability scanning)"
-			return rep
-		}
+// Scan runs a best-effort vulnerability scan of the inventory. OSV is always
+// the matcher; it never returns an error — a missing index or a failing
+// extractor is reported via Available/Err. ctx bounds the whole scan; each
+// image also gets its own smaller budget.
+func Scan(ctx context.Context, inv Inventory, opt ScanOptions) VulnReport {
+	rep := VulnReport{Scanner: "osv", ScannedAt: time.Now(), Summary: map[string]int{}}
+
+	idx, err := LoadOSV(opt.CacheDir)
+	if err != nil {
+		rep.Err = noDBMessage
+		return rep
 	}
 	rep.Available = true
-	if out, err := run(ctx, bin, "--version"); err == nil {
-		rep.Version = firstLine(string(out))
-	}
+	rep.Version = fmt.Sprintf("osv: %d advisories across %s, synced %s",
+		idx.Count, strings.Join(sortedEcosystems(idx.Ecosystems), ","), idx.SyncedAt.Format("2006-01-02"))
 
 	perTarget := opt.PerTarget
 	if perTarget <= 0 {
@@ -131,21 +125,48 @@ func Scan(ctx context.Context, inv Inventory, opt ScanOptions) VulnReport {
 		maxImages = trivyMax
 	}
 
-	// ---- host packages ----
+	run := opt.Runner
+	if run == nil {
+		run = execRunner
+	}
+	// Decide the image extractor: trivy as an SBOM producer when available and
+	// not disabled, otherwise the pure-Go container-socket reader. Only bother
+	// when there are images — a host-only scan never touches trivy.
+	trivyBin := ""
+	if len(inv.Images) > 0 {
+		if !opt.Native {
+			trivyBin = resolveTrivy(opt, run)
+		}
+		if trivyBin != "" {
+			if out, err := run(ctx, trivyBin, "--version"); err == nil {
+				rep.Version += "; images via trivy " + firstLine(string(out))
+			} else {
+				rep.Version += "; images via trivy SBOM"
+			}
+		} else {
+			rep.Version += "; images via container socket"
+		}
+	}
+
+	// ---- host packages (always pure-Go) ----
 	if opt.ScanHost {
-		tr := scanOne(ctx, run, bin, perTarget, "host packages", "host",
-			"rootfs", "--scanners", "vuln", "--pkg-types", "os", "--format", "json", "--quiet", "/")
+		tr := TargetReport{Target: "host packages", Kind: "host", Summary: map[string]int{}}
+		eco := hostEcosystem()
+		if eco == "" {
+			tr.Err = "could not determine host distro from /etc/os-release"
+		} else {
+			fillTarget(&tr, idx, refsFromPackages(eco, inv.Packages))
+		}
 		rep.Targets = append(rep.Targets, tr)
 	}
 
 	// ---- container images ----
-	// By default trivy is pointed at the host's local image stores only, so it
-	// finds and scans images already present and never pulls from a registry.
-	// --image-src is omitted (trivy's default, which includes "remote") only
-	// when the operator opts into pulling.
-	imageArgs := []string{"image", "--scanners", "vuln", "--format", "json", "--quiet"}
-	if !opt.AllowPull {
-		imageArgs = append(imageArgs, "--image-src", "docker,containerd,podman")
+	var sockets []string
+	if trivyBin == "" {
+		sockets = opt.Sockets
+		if sockets == nil {
+			sockets = existingSockets(append(dockerSocketCandidates(Options{}), podmanSocketCandidates(Options{})...))
+		}
 	}
 	seen := map[string]bool{}
 	scanned := 0
@@ -160,12 +181,30 @@ func Scan(ctx context.Context, inv Inventory, opt ScanOptions) VulnReport {
 			break
 		}
 		scanned++
-		args := append(append([]string(nil), imageArgs...), ref)
-		tr := scanOne(ctx, run, bin, perTarget, ref, "image", args...)
+		tr := TargetReport{Target: ref, Kind: "image", Summary: map[string]int{}}
+
+		var refs []pkgRef
+		var xerr error
+		if trivyBin != "" {
+			refs, xerr = trivySBOM(ctx, run, trivyBin, perTarget, ref, opt.AllowPull)
+		} else {
+			// The pure-Go reader only reaches docker/podman socket images.
+			if im.Runtime != "docker" && im.Runtime != "podman" {
+				continue
+			}
+			refs, xerr = socketRefs(ctx, sockets, ref)
+		}
+		switch {
+		case errors.Is(xerr, errNoPackages):
+			// Readable image with nothing to match (distroless/scratch): clean.
+		case xerr != nil:
+			tr.Err = trimErr(xerr)
+		default:
+			fillTarget(&tr, idx, refs)
+		}
 		rep.Targets = append(rep.Targets, tr)
 	}
 
-	// ---- totals ----
 	for _, t := range rep.Targets {
 		for sev, n := range t.Summary {
 			rep.Summary[sev] += n
@@ -174,80 +213,284 @@ func Scan(ctx context.Context, inv Inventory, opt ScanOptions) VulnReport {
 	return rep
 }
 
-// scanOne runs trivy for a single target and parses its JSON report.
-func scanOne(ctx context.Context, run Runner, bin string, budget time.Duration, target, kind string, args ...string) TargetReport {
-	tr := TargetReport{Target: target, Kind: kind, Summary: map[string]int{}}
-	cctx, cancel := context.WithTimeout(ctx, budget)
-	defer cancel()
-	out, err := run(cctx, bin, args...)
+// resolveTrivy returns the trivy binary to use as an SBOM producer, or "" if it
+// is not usable. With an injected Runner (tests) the configured path is trusted;
+// otherwise it must resolve on PATH.
+func resolveTrivy(opt ScanOptions, run Runner) string {
+	bin := opt.TrivyPath
+	if bin == "" {
+		bin = "trivy"
+	}
+	if opt.Runner != nil {
+		return bin // test runner: trust the name
+	}
+	if _, err := exec.LookPath(bin); err != nil {
+		return ""
+	}
+	return bin
+}
+
+// pkgRef is one installed component to match: an ecosystem, the installed name
+// and version, and an optional alternate name (a source/origin package) that
+// OSV may key the advisory under.
+type pkgRef struct {
+	eco, name, version, alt string
+}
+
+// refsFromPackages turns a single-ecosystem package set (host or a pure-Go
+// image read) into match refs, carrying the source name as the alternate.
+func refsFromPackages(eco string, pkgs []Package) []pkgRef {
+	refs := make([]pkgRef, 0, len(pkgs))
+	for _, p := range pkgs {
+		refs = append(refs, pkgRef{eco: eco, name: p.Name, version: p.Version, alt: p.Source})
+	}
+	return refs
+}
+
+// socketRefs extracts an image's OS packages over the container socket.
+func socketRefs(ctx context.Context, sockets []string, ref string) ([]pkgRef, error) {
+	ic, err := extractImage(ctx, sockets, ref)
 	if err != nil {
-		// trivy exits non-zero on some conditions but may still print JSON.
-		if len(out) == 0 {
-			tr.Err = trimErr(err)
-			return tr
+		return nil, err
+	}
+	if ic.Ecosystem == "" {
+		return nil, errors.New("unrecognized distro (no OSV ecosystem); packages not matched")
+	}
+	return refsFromPackages(ic.Ecosystem, ic.Packages), nil
+}
+
+// fillTarget matches refs against the index and fills a TargetReport, deduping
+// findings by advisory id and sorting most-severe first.
+func fillTarget(tr *TargetReport, idx *OSVIndex, refs []pkgRef) {
+	byID := map[string]Vuln{}
+	for _, r := range refs {
+		if r.version == "" {
+			continue
+		}
+		// Try the source/origin name first (how OSV keys distro advisories),
+		// then the installed binary name.
+		names := make([]string, 0, 2)
+		if r.alt != "" && r.alt != r.name {
+			names = append(names, r.alt)
+		}
+		names = append(names, r.name)
+		for _, n := range names {
+			for _, v := range idx.Match(r.eco, n, r.version) {
+				v.Target = tr.Target
+				v.Pkg = r.name // label by the name actually installed
+				if _, dup := byID[v.ID]; !dup {
+					byID[v.ID] = v
+				}
+			}
 		}
 	}
-	vulns, perr := parseTrivy(out, target)
-	if perr != nil {
-		tr.Err = appendErr(tr.Err, perr.Error())
-		return tr
-	}
-	tr.Vulns = vulns
-	for _, v := range vulns {
+	for _, v := range byID {
+		tr.Vulns = append(tr.Vulns, v)
 		tr.Summary[v.Severity]++
 	}
-	sort.SliceStable(tr.Vulns, func(i, j int) bool {
-		a, b := tr.Vulns[i], tr.Vulns[j]
+	sortVulns(tr.Vulns)
+}
+
+func sortVulns(vs []Vuln) {
+	sort.SliceStable(vs, func(i, j int) bool {
+		a, b := vs[i], vs[j]
 		if severityOrder[a.Severity] != severityOrder[b.Severity] {
 			return severityOrder[a.Severity] < severityOrder[b.Severity]
 		}
-		return a.Pkg < b.Pkg
+		if a.Pkg != b.Pkg {
+			return a.Pkg < b.Pkg
+		}
+		return a.ID < b.ID
 	})
-	return tr
 }
 
-// trivyJSON is the subset of trivy's JSON report we consume.
-type trivyJSON struct {
-	Results []struct {
-		Target          string `json:"Target"`
-		Vulnerabilities []struct {
-			VulnerabilityID  string `json:"VulnerabilityID"`
-			PkgName          string `json:"PkgName"`
-			InstalledVersion string `json:"InstalledVersion"`
-			FixedVersion     string `json:"FixedVersion"`
-			Severity         string `json:"Severity"`
-			Title            string `json:"Title"`
-			PrimaryURL       string `json:"PrimaryURL"`
-		} `json:"Vulnerabilities"`
-	} `json:"Results"`
+// ---- trivy SBOM extraction (CycloneDX) ----
+
+// cyclonedxDoc is the subset of a CycloneDX SBOM we consume.
+type cyclonedxDoc struct {
+	Components []struct {
+		Type    string `json:"type"`
+		Name    string `json:"name"`
+		Version string `json:"version"`
+		Purl    string `json:"purl"`
+	} `json:"components"`
 }
 
-func parseTrivy(b []byte, target string) ([]Vuln, error) {
-	b = trimToJSON(b)
-	if len(b) == 0 {
-		return nil, nil
+// trivySBOM runs trivy as a pure SBOM producer (no vulnerability database) and
+// turns its CycloneDX components into match refs. Each component's package URL
+// carries the ecosystem, name and version, so one image can yield refs across
+// several ecosystems (OS packages plus in-image language dependencies).
+func trivySBOM(ctx context.Context, run Runner, bin string, budget time.Duration, ref string, allowPull bool) ([]pkgRef, error) {
+	cctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	args := []string{"image", "--format", "cyclonedx", "--quiet"}
+	if !allowPull {
+		// Restrict to local image stores so a scan never pulls from a registry.
+		args = append(args, "--image-src", "docker,containerd,podman")
 	}
-	var tj trivyJSON
-	if err := json.Unmarshal(b, &tj); err != nil {
-		return nil, errors.New("parsing trivy output: " + err.Error())
+	args = append(args, ref)
+	out, err := run(cctx, bin, args...)
+	if err != nil && len(out) == 0 {
+		return nil, err
 	}
-	var out []Vuln
-	for _, r := range tj.Results {
-		for _, v := range r.Vulnerabilities {
-			out = append(out, Vuln{
-				ID:        v.VulnerabilityID,
-				Severity:  normalizeSeverity(v.Severity),
-				Pkg:       v.PkgName,
-				Installed: v.InstalledVersion,
-				Fixed:     v.FixedVersion,
-				Title:     v.Title,
-				URL:       v.PrimaryURL,
-				Target:    target,
-			})
+	var doc cyclonedxDoc
+	if jerr := json.Unmarshal(trimToJSON(out), &doc); jerr != nil {
+		return nil, errors.New("parsing trivy SBOM: " + jerr.Error())
+	}
+	var refs []pkgRef
+	for _, c := range doc.Components {
+		if c.Purl == "" {
+			continue
+		}
+		eco, name, version, ok := osvEcosystemFromPurl(c.Purl)
+		if !ok {
+			continue
+		}
+		if version == "" {
+			version = c.Version
+		}
+		if name == "" {
+			name = c.Name
+		}
+		if name == "" || version == "" {
+			continue
+		}
+		refs = append(refs, pkgRef{eco: eco, name: name, version: version})
+	}
+	if len(refs) == 0 {
+		return nil, errNoPackages
+	}
+	return refs, nil
+}
+
+// osvEcosystemFromPurl maps a package URL (purl) to an OSV ecosystem, package
+// name and version. Returns ok=false for a purl whose type perch does not map.
+//
+//	pkg:deb/debian/bash@5.1-2?distro=debian-12  -> Debian:12, bash, 5.1-2
+//	pkg:apk/alpine/musl@1.2?distro=alpine-3.19  -> Alpine:v3.19, musl, 1.2
+//	pkg:npm/lodash@4.17.20                       -> npm, lodash, 4.17.20
+func osvEcosystemFromPurl(purl string) (eco, name, version string, ok bool) {
+	if !strings.HasPrefix(purl, "pkg:") {
+		return "", "", "", false
+	}
+	body := purl[len("pkg:"):]
+	// Split off qualifiers (?a=b&...) and subpath (#...).
+	quals := map[string]string{}
+	if i := strings.IndexByte(body, '#'); i >= 0 {
+		body = body[:i]
+	}
+	if i := strings.IndexByte(body, '?'); i >= 0 {
+		for _, kv := range strings.Split(body[i+1:], "&") {
+			if p := strings.SplitN(kv, "=", 2); len(p) == 2 {
+				quals[p[0]], _ = urlDecode(p[1])
+			}
+		}
+		body = body[:i]
+	}
+	// body is TYPE/NAMESPACE.../NAME@VERSION
+	atVer := ""
+	if i := strings.LastIndexByte(body, '@'); i >= 0 {
+		atVer = body[i+1:]
+		body = body[:i]
+	}
+	segs := strings.Split(body, "/")
+	if len(segs) < 2 {
+		return "", "", "", false
+	}
+	ptype := strings.ToLower(segs[0])
+	namespace := ""
+	if len(segs) >= 3 {
+		namespace = strings.ToLower(segs[1])
+	}
+	rawName := segs[len(segs)-1]
+	name, _ = urlDecode(rawName)
+	// Go module names keep their namespace; other types use the last segment.
+	if ptype == "golang" && len(segs) >= 3 {
+		name, _ = urlDecode(strings.Join(segs[1:], "/"))
+	}
+	version, _ = urlDecode(atVer)
+	// dpkg/rpm epochs may ride in a qualifier rather than the version string.
+	if ep := quals["epoch"]; ep != "" && ep != "0" && !strings.Contains(version, ":") {
+		version = ep + ":" + version
+	}
+
+	switch ptype {
+	case "deb":
+		eco = distroEcosystem(namespace, quals["distro"])
+	case "apk":
+		eco = distroEcosystem("alpine", quals["distro"])
+	case "rpm":
+		eco = distroEcosystem(namespace, quals["distro"])
+	case "npm":
+		eco = "npm"
+	case "pypi":
+		eco = "PyPI"
+	case "golang":
+		eco = "Go"
+	case "gem":
+		eco = "RubyGems"
+	case "cargo":
+		eco = "crates.io"
+	case "composer":
+		eco = "Packagist"
+	case "maven":
+		eco = "Maven"
+		if namespace != "" {
+			name, _ = urlDecode(namespace + ":" + rawName)
+		}
+	case "nuget":
+		eco = "NuGet"
+	case "hex":
+		eco = "Hex"
+	case "pub":
+		eco = "Pub"
+	default:
+		return "", "", "", false
+	}
+	if eco == "" {
+		return "", "", "", false
+	}
+	return eco, name, version, true
+}
+
+// distroEcosystem builds an OSV OS ecosystem string from a purl namespace and
+// the "distro" qualifier (e.g. "debian-12", "ubuntu-22.04", "alpine-3.19.1").
+func distroEcosystem(namespace, distro string) string {
+	ver := ""
+	if i := strings.IndexByte(distro, '-'); i >= 0 {
+		ver = distro[i+1:]
+	}
+	switch namespace {
+	case "debian":
+		if major, _, ok := strings.Cut(ver, "."); ok {
+			return "Debian:" + major
+		}
+		if ver != "" {
+			return "Debian:" + ver
+		}
+	case "ubuntu":
+		return "Ubuntu:" + ver
+	case "alpine":
+		parts := strings.Split(ver, ".")
+		if len(parts) >= 2 {
+			return "Alpine:v" + parts[0] + "." + parts[1]
+		}
+		if ver != "" {
+			return "Alpine:v" + ver
 		}
 	}
-	return out, nil
+	return ""
 }
+
+func urlDecode(s string) (string, bool) {
+	d, err := url.QueryUnescape(s)
+	if err != nil {
+		return s, false
+	}
+	return d, true
+}
+
+// ---- small helpers ----
 
 func normalizeSeverity(s string) string {
 	switch strings.ToLower(strings.TrimSpace(s)) {
@@ -266,12 +509,11 @@ func normalizeSeverity(s string) string {
 	}
 }
 
-// imageRef renders the best trivy-scannable reference for an image: repo:tag
-// when known, otherwise the id/digest.
+// imageRef renders the best scannable reference for an image: repo:tag when
+// known, otherwise the id/digest.
 func imageRef(im Image) string {
 	if im.Repository != "" {
 		if im.Repository == "<none>" {
-			// Untagged/dangling image: scan by digest or id if we have one.
 			return firstNonEmpty(im.Digest, im.ID)
 		}
 		if im.Tag != "" && im.Tag != "<none>" {
@@ -292,7 +534,7 @@ func firstNonEmpty(ss ...string) string {
 }
 
 // trimToJSON drops any leading non-JSON noise (trivy may print a banner before
-// the report) so json.Unmarshal sees a clean document.
+// the document) so json.Unmarshal sees a clean document.
 func trimToJSON(b []byte) []byte {
 	for i, c := range b {
 		if c == '{' || c == '[' {
@@ -322,141 +564,4 @@ func appendErr(existing, add string) string {
 		return add
 	}
 	return existing + "; " + add
-}
-
-// ---- embedded (OSV, no-trivy) scanner ----
-
-// scanNative matches installed packages against the offline OSV index. It
-// extracts each local image's packages over the container socket in pure Go.
-func scanNative(ctx context.Context, inv Inventory, opt ScanOptions) VulnReport {
-	rep := VulnReport{Scanner: "osv", ScannedAt: time.Now(), Summary: map[string]int{}}
-	idx, err := LoadOSV(opt.CacheDir)
-	if err != nil {
-		rep.Err = "no local vulnerability database — run 'perch vulndb sync' (or start with -vuln-scan, which syncs)"
-		return rep
-	}
-	rep.Available = true
-	rep.Version = fmt.Sprintf("osv: %d advisories across %s, synced %s",
-		idx.Count, strings.Join(sortedEcosystems(idx.Ecosystems), ","), idx.SyncedAt.Format("2006-01-02"))
-
-	maxImages := opt.MaxImages
-	if maxImages <= 0 {
-		maxImages = trivyMax
-	}
-	sockets := opt.Sockets
-	if sockets == nil {
-		sockets = existingSockets(append(dockerSocketCandidates(Options{}), podmanSocketCandidates(Options{})...))
-	}
-
-	// Host packages.
-	if opt.ScanHost {
-		eco := hostEcosystem()
-		tr := TargetReport{Target: "host packages", Kind: "host", Summary: map[string]int{}}
-		if eco == "" {
-			tr.Err = "could not determine host distro from /etc/os-release"
-		} else {
-			matchInto(&tr, idx, eco, inv.Packages)
-		}
-		rep.Targets = append(rep.Targets, tr)
-	}
-
-	// Container images (docker/podman only — the socket extraction path).
-	seen := map[string]bool{}
-	scanned := 0
-	for _, im := range inv.Images {
-		if im.Runtime != "docker" && im.Runtime != "podman" {
-			continue
-		}
-		ref := imageRef(im)
-		if ref == "" || seen[ref] {
-			continue
-		}
-		seen[ref] = true
-		if scanned >= maxImages {
-			rep.Err = appendErr(rep.Err, "image scan capped at "+strconv.Itoa(maxImages))
-			break
-		}
-		scanned++
-		tr := TargetReport{Target: ref, Kind: "image", Summary: map[string]int{}}
-		ic, err := extractImage(ctx, sockets, ref)
-		if errors.Is(err, errNoPackages) {
-			// Readable image, but nothing to match (distroless/scratch): a clean
-			// result, not a failure.
-			rep.Targets = append(rep.Targets, tr)
-			continue
-		}
-		if err != nil {
-			tr.Err = trimErr(err)
-			rep.Targets = append(rep.Targets, tr)
-			continue
-		}
-		if ic.Ecosystem == "" {
-			tr.Err = "unrecognized distro (no OSV ecosystem); packages not matched"
-			rep.Targets = append(rep.Targets, tr)
-			continue
-		}
-		matchInto(&tr, idx, ic.Ecosystem, ic.Packages)
-		rep.Targets = append(rep.Targets, tr)
-	}
-
-	for _, t := range rep.Targets {
-		for sev, n := range t.Summary {
-			rep.Summary[sev] += n
-		}
-	}
-	return rep
-}
-
-// matchInto matches a package set against the index and fills a TargetReport,
-// deduping findings by advisory id and sorting most-severe first.
-func matchInto(tr *TargetReport, idx *OSVIndex, ecosystem string, pkgs []Package) {
-	byID := map[string]Vuln{}
-	for _, p := range pkgs {
-		if p.Version == "" {
-			continue
-		}
-		// OSV keys distro advisories by source/origin name; try it first, then
-		// the binary name.
-		names := []string{}
-		if p.Source != "" {
-			names = append(names, p.Source)
-		}
-		names = append(names, p.Name)
-		for _, n := range names {
-			for _, v := range idx.Match(ecosystem, n, p.Version) {
-				v.Target = tr.Target
-				// A finding keyed by the binary name we actually installed.
-				v.Pkg = p.Name
-				if _, dup := byID[v.ID]; !dup {
-					byID[v.ID] = v
-				}
-			}
-		}
-	}
-	for _, v := range byID {
-		tr.Vulns = append(tr.Vulns, v)
-		tr.Summary[v.Severity]++
-	}
-	sort.SliceStable(tr.Vulns, func(i, j int) bool {
-		a, b := tr.Vulns[i], tr.Vulns[j]
-		if severityOrder[a.Severity] != severityOrder[b.Severity] {
-			return severityOrder[a.Severity] < severityOrder[b.Severity]
-		}
-		if a.Pkg != b.Pkg {
-			return a.Pkg < b.Pkg
-		}
-		return a.ID < b.ID
-	})
-}
-
-// hostEcosystem derives the OSV ecosystem for the running host.
-func hostEcosystem() string {
-	for _, p := range []string{"/etc/os-release", "/usr/lib/os-release"} {
-		if b, err := os.ReadFile(p); err == nil {
-			if eco := ecosystemFromOSRelease(b); eco != "" {
-				return eco
-			}
-		}
-	}
-	return ""
 }

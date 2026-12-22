@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 )
@@ -154,6 +155,19 @@ func firstTarFile(r io.Reader) ([]byte, error) {
 			return io.ReadAll(io.LimitReader(tr, maxDBBytes))
 		}
 	}
+}
+
+// hostEcosystem derives the OSV ecosystem for the running host from its
+// os-release file.
+func hostEcosystem() string {
+	for _, p := range []string{"/etc/os-release", "/usr/lib/os-release"} {
+		if b, err := os.ReadFile(p); err == nil {
+			if eco := ecosystemFromOSRelease(b); eco != "" {
+				return eco
+			}
+		}
+	}
+	return ""
 }
 
 // ecosystemFromOSRelease maps an os-release file to an OSV ecosystem string.

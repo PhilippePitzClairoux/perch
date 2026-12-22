@@ -328,15 +328,17 @@ func (s *Server) refreshVulns(ctx context.Context) {
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
 	inv := deps.Collect(cctx, deps.Options{})
-	so := deps.ScanOptions{ScanHost: s.opt.VulnScanHost}
-	if s.opt.VulnNative {
-		cacheDir := s.vulnCacheDir()
-		s.ensureOSVIndex(cctx, cacheDir)
-		so.Native = true
-		so.CacheDir = cacheDir
-	} else {
-		so.TrivyPath = s.opt.TrivyPath
-		so.AllowPull = s.opt.VulnAllowPull
+	// OSV is always the matcher, so the index must be present regardless of how
+	// images are enumerated. trivy (when present and not disabled) is used only
+	// as an SBOM producer; VulnNative forces pure-Go image extraction.
+	cacheDir := s.vulnCacheDir()
+	s.ensureOSVIndex(cctx, cacheDir)
+	so := deps.ScanOptions{
+		ScanHost:  s.opt.VulnScanHost,
+		CacheDir:  cacheDir,
+		Native:    s.opt.VulnNative,
+		TrivyPath: s.opt.TrivyPath,
+		AllowPull: s.opt.VulnAllowPull,
 	}
 	rep := deps.Scan(cctx, inv, so)
 	inv.Vulns = &rep
