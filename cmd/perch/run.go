@@ -823,9 +823,7 @@ loop:
 				case *event.Exec:
 					scanner.SubmitExec(x.PID, x.Comm, x.Filename, x.Container)
 				case *event.Syscall:
-					if x.Name == "finit_module" {
-						scanner.SubmitFD(x.PID, x.Comm, int(int32(x.Args[0])), "module", x.Container)
-					}
+					scanner.SubmitModule(x)
 				}
 			}
 
@@ -909,7 +907,7 @@ func defaultWatch() map[string]uint32 {
 	return map[string]uint32{
 		"ptrace":            e,
 		"init_module":       e,
-		"finit_module":      e,
+		"finit_module":      e | probe.WatchFD0,
 		"delete_module":     e | s0,
 		"memfd_create":      e | s0,
 		"setuid":            e,

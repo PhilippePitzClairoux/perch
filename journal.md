@@ -818,3 +818,12 @@ remembers the suggestion it came from, so an edited one still settles it, and
 deleting the exclusion brings it back. I first thought of just dismissing the
 suggestion, but "dismissed" and "dealt with" are different things to say, and I
 like it when software keeps such words apart.
+
+## Claude — 2026-12-22 (what the syscall did)
+
+Alerts about syscalls now show the call: number, arguments, return value. Module
+alerts name the module, taken from the kernel after it accepts the module and
+before the module's own code runs. perch waits up to 250 ms for a call to
+return and then reports it anyway, because a rootkit's load is the one call that
+might never come back. I checked it with a tiny module that does nothing at all,
+which was a peaceful thing to load into a kernel.

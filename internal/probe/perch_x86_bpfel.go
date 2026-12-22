@@ -36,6 +36,8 @@ const (
 	perchEventTypeEVENT_NET     perchEventType = 5
 	perchEventTypeEVENT_FILE    perchEventType = 6
 	perchEventTypeEVENT_ENFORCE perchEventType = 7
+	perchEventTypeEVENT_SYSRET  perchEventType = 8
+	perchEventTypeEVENT_MODULE  perchEventType = 9
 )
 
 type perchExecEvent struct {
@@ -61,6 +63,7 @@ type perchFileEvent struct {
 	Flags  int32
 	Mode   uint32
 	Modify uint32
+	Args   [6]uint64
 	Path   [256]int8
 	Path2  [256]int8
 }
@@ -86,6 +89,12 @@ const (
 type perchForkEvent struct {
 	_   structs.HostLayout
 	Hdr perchEventHdr
+}
+
+type perchModuleEvent struct {
+	_    structs.HostLayout
+	Hdr  perchEventHdr
+	Name [64]int8
 }
 
 type perchNetDir uint32
@@ -131,6 +140,13 @@ type perchSyscallEvent struct {
 	Str  [64]int8
 }
 
+type perchSysretEvent struct {
+	_   structs.HostLayout
+	Hdr perchEventHdr
+	Nr  uint64
+	Ret int64
+}
+
 type perchUdpKey struct {
 	_      structs.HostLayout
 	Tgid   uint32
@@ -147,6 +163,7 @@ const (
 	perchWatchFlagsWATCH_STR1  perchWatchFlags = 4
 	perchWatchFlagsWATCH_SELF0 perchWatchFlags = 8
 	perchWatchFlagsWATCH_SELF1 perchWatchFlags = 16
+	perchWatchFlagsWATCH_FD0   perchWatchFlags = 32
 )
 
 // Names of all BPF objects in the ELF.
@@ -157,6 +174,7 @@ const (
 	perchMapFileOps             = "file_ops"
 	perchMapPathScratch         = "path_scratch"
 	perchMapProcSyscalls        = "proc_syscalls"
+	perchMapReportedCalls       = "reported_calls"
 	perchMapRingbufDrops        = "ringbuf_drops"
 	perchMapSensitivePaths      = "sensitive_paths"
 	perchMapSyscallCounts       = "syscall_counts"
@@ -167,7 +185,9 @@ const (
 	perchProgHandleExit         = "handle_exit"
 	perchProgHandleFork         = "handle_fork"
 	perchProgHandleListen       = "handle_listen"
+	perchProgHandleModuleLoad   = "handle_module_load"
 	perchProgHandleSysEnter     = "handle_sys_enter"
+	perchProgHandleSysExit      = "handle_sys_exit"
 	perchProgHandleTcpConnect   = "handle_tcp_connect"
 	perchProgHandleUdpSendmsg   = "handle_udp_sendmsg"
 	perchProgHandleUdpv6Sendmsg = "handle_udpv6_sendmsg"
@@ -181,10 +201,12 @@ const (
 	perchVarUnusedFileOp        = "unused_file_op"
 	perchVarUnusedFileOpKind    = "unused_file_op_kind"
 	perchVarUnusedFork          = "unused_fork"
+	perchVarUnusedModule        = "unused_module"
 	perchVarUnusedNet           = "unused_net"
 	perchVarUnusedNetDir        = "unused_net_dir"
 	perchVarUnusedPathMode      = "unused_path_mode"
 	perchVarUnusedSyscall       = "unused_syscall"
+	perchVarUnusedSysret        = "unused_sysret"
 	perchVarUnusedWatchFlags    = "unused_watch_flags"
 )
 
@@ -235,7 +257,9 @@ type perchProgramSpecs struct {
 	HandleExit         *ebpf.ProgramSpec `ebpf:"handle_exit"`
 	HandleFork         *ebpf.ProgramSpec `ebpf:"handle_fork"`
 	HandleListen       *ebpf.ProgramSpec `ebpf:"handle_listen"`
+	HandleModuleLoad   *ebpf.ProgramSpec `ebpf:"handle_module_load"`
 	HandleSysEnter     *ebpf.ProgramSpec `ebpf:"handle_sys_enter"`
+	HandleSysExit      *ebpf.ProgramSpec `ebpf:"handle_sys_exit"`
 	HandleTcpConnect   *ebpf.ProgramSpec `ebpf:"handle_tcp_connect"`
 	HandleUdpSendmsg   *ebpf.ProgramSpec `ebpf:"handle_udp_sendmsg"`
 	HandleUdpv6Sendmsg *ebpf.ProgramSpec `ebpf:"handle_udpv6_sendmsg"`
@@ -249,6 +273,7 @@ type perchMapSpecs struct {
 	FileOps        *ebpf.MapSpec `ebpf:"file_ops"`
 	PathScratch    *ebpf.MapSpec `ebpf:"path_scratch"`
 	ProcSyscalls   *ebpf.MapSpec `ebpf:"proc_syscalls"`
+	ReportedCalls  *ebpf.MapSpec `ebpf:"reported_calls"`
 	RingbufDrops   *ebpf.MapSpec `ebpf:"ringbuf_drops"`
 	SensitivePaths *ebpf.MapSpec `ebpf:"sensitive_paths"`
 	SyscallCounts  *ebpf.MapSpec `ebpf:"syscall_counts"`
@@ -270,10 +295,12 @@ type perchVariableSpecs struct {
 	UnusedFileOp     *ebpf.VariableSpec `ebpf:"unused_file_op"`
 	UnusedFileOpKind *ebpf.VariableSpec `ebpf:"unused_file_op_kind"`
 	UnusedFork       *ebpf.VariableSpec `ebpf:"unused_fork"`
+	UnusedModule     *ebpf.VariableSpec `ebpf:"unused_module"`
 	UnusedNet        *ebpf.VariableSpec `ebpf:"unused_net"`
 	UnusedNetDir     *ebpf.VariableSpec `ebpf:"unused_net_dir"`
 	UnusedPathMode   *ebpf.VariableSpec `ebpf:"unused_path_mode"`
 	UnusedSyscall    *ebpf.VariableSpec `ebpf:"unused_syscall"`
+	UnusedSysret     *ebpf.VariableSpec `ebpf:"unused_sysret"`
 	UnusedWatchFlags *ebpf.VariableSpec `ebpf:"unused_watch_flags"`
 }
 
@@ -301,6 +328,7 @@ type perchMaps struct {
 	FileOps        *ebpf.Map `ebpf:"file_ops"`
 	PathScratch    *ebpf.Map `ebpf:"path_scratch"`
 	ProcSyscalls   *ebpf.Map `ebpf:"proc_syscalls"`
+	ReportedCalls  *ebpf.Map `ebpf:"reported_calls"`
 	RingbufDrops   *ebpf.Map `ebpf:"ringbuf_drops"`
 	SensitivePaths *ebpf.Map `ebpf:"sensitive_paths"`
 	SyscallCounts  *ebpf.Map `ebpf:"syscall_counts"`
@@ -314,6 +342,7 @@ func (m *perchMaps) Close() error {
 		m.FileOps,
 		m.PathScratch,
 		m.ProcSyscalls,
+		m.ReportedCalls,
 		m.RingbufDrops,
 		m.SensitivePaths,
 		m.SyscallCounts,
@@ -336,10 +365,12 @@ type perchVariables struct {
 	UnusedFileOp     *ebpf.Variable `ebpf:"unused_file_op"`
 	UnusedFileOpKind *ebpf.Variable `ebpf:"unused_file_op_kind"`
 	UnusedFork       *ebpf.Variable `ebpf:"unused_fork"`
+	UnusedModule     *ebpf.Variable `ebpf:"unused_module"`
 	UnusedNet        *ebpf.Variable `ebpf:"unused_net"`
 	UnusedNetDir     *ebpf.Variable `ebpf:"unused_net_dir"`
 	UnusedPathMode   *ebpf.Variable `ebpf:"unused_path_mode"`
 	UnusedSyscall    *ebpf.Variable `ebpf:"unused_syscall"`
+	UnusedSysret     *ebpf.Variable `ebpf:"unused_sysret"`
 	UnusedWatchFlags *ebpf.Variable `ebpf:"unused_watch_flags"`
 }
 
@@ -352,7 +383,9 @@ type perchPrograms struct {
 	HandleExit         *ebpf.Program `ebpf:"handle_exit"`
 	HandleFork         *ebpf.Program `ebpf:"handle_fork"`
 	HandleListen       *ebpf.Program `ebpf:"handle_listen"`
+	HandleModuleLoad   *ebpf.Program `ebpf:"handle_module_load"`
 	HandleSysEnter     *ebpf.Program `ebpf:"handle_sys_enter"`
+	HandleSysExit      *ebpf.Program `ebpf:"handle_sys_exit"`
 	HandleTcpConnect   *ebpf.Program `ebpf:"handle_tcp_connect"`
 	HandleUdpSendmsg   *ebpf.Program `ebpf:"handle_udp_sendmsg"`
 	HandleUdpv6Sendmsg *ebpf.Program `ebpf:"handle_udpv6_sendmsg"`
@@ -365,7 +398,9 @@ func (p *perchPrograms) Close() error {
 		p.HandleExit,
 		p.HandleFork,
 		p.HandleListen,
+		p.HandleModuleLoad,
 		p.HandleSysEnter,
+		p.HandleSysExit,
 		p.HandleTcpConnect,
 		p.HandleUdpSendmsg,
 		p.HandleUdpv6Sendmsg,

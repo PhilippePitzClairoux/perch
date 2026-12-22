@@ -10,6 +10,7 @@ import (
 	"github.com/perch/perch/internal/detect"
 	"github.com/perch/perch/internal/event"
 	"github.com/perch/perch/internal/proc"
+	"github.com/perch/perch/internal/syscalls"
 	"github.com/perch/perch/internal/users"
 )
 
@@ -31,9 +32,10 @@ var eventFields = map[string][]string{
 	"exit": {"exit_code", "signal"},
 	"fork": {},
 	"net":  {"dir", "protocol", "src", "src_port", "dst", "dst_port", "dst_loopback", "dst_private", "src_loopback", "initiated", "family", "dst_host"},
-	"file": {"path", "path2", "paths", "nametype", "op", "syscall", "flags", "mode", "write"},
+	"file": {"path", "path2", "paths", "nametype", "op", "syscall", "flags", "mode", "write",
+		"nr", "ret", "status", "success"},
 	"syscall": {"syscall", "nr", "arg0", "arg1", "arg2", "arg3", "arg4", "arg5", "str",
-		"arg0_hex", "arg1_hex", "arg2_hex", "arg3_hex"},
+		"arg0_hex", "arg1_hex", "arg2_hex", "arg3_hex", "ret", "status", "success", "module", "module_file"},
 	"enforce": {"action", "target", "object", "ino"},
 	"any":     {},
 }
@@ -285,7 +287,10 @@ func (r *resolver) get(f string) (any, bool) {
 			return int64(e.Flags), true
 		case "write":
 			return e.Write(), true
+		case "nr":
+			return int64(e.Nr), true
 		}
+		return result(f, e.Ret)
 	case *event.Syscall:
 		switch f {
 		case "syscall":
@@ -298,7 +303,12 @@ func (r *resolver) get(f string) (any, bool) {
 			return strconv.FormatUint(e.Args[f[3]-'0'], 16), true
 		case "str":
 			return e.Str, e.Str != ""
+		case "module":
+			return e.ModuleName(), e.ModuleName() != ""
+		case "module_file":
+			return e.ModuleFile, e.ModuleFile != ""
 		}
+		return result(f, e.Ret)
 	case *event.Enforce:
 		switch f {
 		case "action":
@@ -310,6 +320,21 @@ func (r *resolver) get(f string) (any, bool) {
 		case "ino":
 			return int64(e.Ino), true
 		}
+	}
+	return nil, false
+}
+
+// result resolves the fields about how a syscall ended. ret and success are
+// absent if that is not known.
+func result(f string, ret *int64) (any, bool) {
+	switch {
+	case f == "status":
+		return syscalls.Status(ret), true
+	case ret == nil:
+	case f == "ret":
+		return *ret, true
+	case f == "success":
+		return !syscalls.Failed(*ret), true
 	}
 	return nil, false
 }

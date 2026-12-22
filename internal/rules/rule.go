@@ -381,6 +381,9 @@ func expand(tmpl string, res *resolver, count int) string {
 			return strconv.Itoa(count)
 		}
 		v, ok := res.get(name)
+		if !ok && name == "module" {
+			return "(name unknown)" // refused before the kernel read it
+		}
 		if !ok {
 			return "<none>"
 		}

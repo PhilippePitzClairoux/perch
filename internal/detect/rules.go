@@ -12,6 +12,7 @@ import (
 
 	"github.com/perch/perch/internal/event"
 	"github.com/perch/perch/internal/proc"
+	"github.com/perch/perch/internal/syscalls"
 )
 
 // DefaultRules returns the built-in rule set. Rules with state are freshly
@@ -511,9 +512,15 @@ func (kernelModuleRule) OnSyscall(c *Ctx, e *event.Syscall) *Finding {
 		if n := imageName(e.Comm); n == "modprobe" || n == "systemd-udevd" || n == "kmod" {
 			sev = SevLow
 		}
-		return &Finding{Message: e.Name + " by " + e.Comm, Severity: sev}
+		mod := e.ModuleName()
+		if mod == "" {
+			mod = "(name unknown)"
+		}
+		return &Finding{Message: fmt.Sprintf("%s called %s to load kernel module %s: %s", e.Comm, e.Name, mod, syscalls.Status(e.Ret)),
+			Severity: sev, Key: fmt.Sprintf("%d|%s", e.PID, mod)}
 	case "delete_module":
-		return &Finding{Message: fmt.Sprintf("delete_module(%q) by %s", e.Str, e.Comm), Severity: SevMedium}
+		return &Finding{Message: fmt.Sprintf("%s called delete_module to unload kernel module %s: %s", e.Comm, e.Str, syscalls.Status(e.Ret)),
+			Severity: SevMedium, Key: fmt.Sprintf("%d|unload|%s", e.PID, e.Str)}
 	}
 	return nil
 }

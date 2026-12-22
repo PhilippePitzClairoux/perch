@@ -12,6 +12,8 @@
  *   tp_btf     sched_process_fork         -> EVENT_FORK
  *   tp_btf     sys_enter                  -> syscall counters, EVENT_SYSCALL,
  *                                            EVENT_FILE (sensitive path opens)
+ *   tp_btf     sys_exit                   -> EVENT_SYSRET, for reported calls
+ *   raw_tp     module_load                -> EVENT_MODULE
  *   kprobe     tcp_connect                -> EVENT_NET (connect)
  *   kretprobe  inet_csk_accept            -> EVENT_NET (accept)
  *   kprobe     inet_listen                -> EVENT_NET (listen)
@@ -35,6 +37,8 @@ const struct exit_event *unused_exit __attribute__((unused));
 const struct fork_event *unused_fork __attribute__((unused));
 const struct syscall_event *unused_syscall __attribute__((unused));
 const struct net_event *unused_net __attribute__((unused));
+const struct sysret_event *unused_sysret __attribute__((unused));
+const struct module_event *unused_module __attribute__((unused));
 const struct file_event *unused_file __attribute__((unused));
 const enum event_type *unused_event_type __attribute__((unused));
 const enum net_dir *unused_net_dir __attribute__((unused));
@@ -104,6 +108,14 @@ struct {
 	__type(key, __u32);
 	__type(value, struct path_key);
 } path_scratch SEC(".maps");
+
+/* Threads inside a call that was reported, so that its return is too. */
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 16384);
+	__type(key, __u64); /* global tgid<<32 | tid */
+	__type(value, __u64); /* syscall nr */
+} reported_calls SEC(".maps");
 
 /* UDP flow dedup: (tgid, dport, daddr) -> last emit ts. */
 struct udp_key {
@@ -283,6 +295,28 @@ static __always_inline __u64 sys_arg(struct pt_regs *regs, __u8 i)
 	return 0;
 }
 
+static __always_inline void await_return(__u64 nr)
+{
+	__u64 id = bpf_get_current_pid_tgid();
+
+	bpf_map_update_elem(&reported_calls, &id, &nr, BPF_ANY);
+}
+
+/* Copies the name (not the path) of the file open as fd in current. */
+static __always_inline void fd_name(char *dst, __u32 size, __u32 fd)
+{
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	struct fdtable *fdt = BPF_CORE_READ(task, files, fdt);
+	struct file **fds = BPF_CORE_READ(fdt, fd);
+	struct file *file = 0;
+
+	if (fd >= BPF_CORE_READ(fdt, max_fds))
+		return;
+	bpf_probe_read_kernel(&file, sizeof(file), &fds[fd]);
+	if (file)
+		bpf_probe_read_kernel_str(dst, size, BPF_CORE_READ(file, f_path.dentry, d_name.name));
+}
+
 /* Reads path argument i into scratch slot and returns its prefix mode, or 0
  * if it is not under a sensitive prefix. */
 static __always_inline __u8 match_path(struct pt_regs *regs, __u8 i, __u32 slot, struct path_key **out)
@@ -347,6 +381,8 @@ static __always_inline void check_file_op(struct pt_regs *regs, __u32 nr, struct
 	e->flags  = flags;
 	e->mode   = op->mode_arg != ARG_NONE ? (__u32)sys_arg(regs, op->mode_arg) : 0;
 	e->modify = op->kind == FOP_MODIFY;
+	for (int i = 0; i < 6; i++)
+		e->args[i] = sys_arg(regs, i);
 	e->path[0] = 0;
 	e->path2[0] = 0;
 	if (k1)
@@ -354,6 +390,7 @@ static __always_inline void check_file_op(struct pt_regs *regs, __u32 nr, struct
 	if (k2)
 		__builtin_memcpy(e->path2, k2->path, sizeof(e->path2));
 	bpf_ringbuf_submit(e, 0);
+	await_return(nr);
 }
 
 /* True if a target pid argument names the monitor, or every process. */
@@ -420,7 +457,68 @@ int BPF_PROG(handle_sys_enter, struct pt_regs *regs, long id)
 		bpf_probe_read_user_str(e->str, sizeof(e->str), (void *)e->args[0]);
 	else if (*watch & WATCH_STR1)
 		bpf_probe_read_user_str(e->str, sizeof(e->str), (void *)e->args[1]);
+	else if (*watch & WATCH_FD0)
+		fd_name(e->str, sizeof(e->str), (__u32)e->args[0]);
 
+	bpf_ringbuf_submit(e, 0);
+	await_return(nr);
+	return 0;
+}
+
+SEC("tp_btf/sys_exit")
+int BPF_PROG(handle_sys_exit, struct pt_regs *regs, long ret)
+{
+	__u32 nr = (__u32)BPF_CORE_READ(regs, orig_ax);
+	struct sysret_event *e;
+	struct file_op *op;
+	__u32 *watch;
+	__u64 id, reported, *called;
+
+	/* Array lookups are cheap; most calls stop here. */
+	watch = bpf_map_lookup_elem(&syscall_watch, &nr);
+	op = bpf_map_lookup_elem(&file_ops, &nr);
+	if (!(watch && *watch) && !(op && op->kind))
+		return 0;
+
+	id = bpf_get_current_pid_tgid();
+	called = bpf_map_lookup_elem(&reported_calls, &id);
+	if (!called)
+		return 0;
+	reported = *called;
+	bpf_map_delete_elem(&reported_calls, &id);
+	if (reported != nr)
+		return 0;
+
+	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+	if (!e) {
+		bump_drop();
+		return 0;
+	}
+	fill_hdr(&e->hdr, EVENT_SYSRET);
+	e->nr  = nr;
+	e->ret = ret;
+	bpf_ringbuf_submit(e, 0);
+	return 0;
+}
+
+/* Runs inside init_module/finit_module once the kernel has accepted the
+ * module, and before any code of the module does. */
+SEC("raw_tp/module_load")
+int handle_module_load(struct bpf_raw_tracepoint_args *ctx)
+{
+	struct module *mod = (struct module *)ctx->args[0];
+	struct module_event *e;
+
+	if (skip_current() || !bpf_core_field_exists(mod->name))
+		return 0;
+	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+	if (!e) {
+		bump_drop();
+		return 0;
+	}
+	fill_hdr(&e->hdr, EVENT_MODULE);
+	e->name[0] = 0;
+	bpf_core_read_str(e->name, sizeof(e->name), &mod->name);
 	bpf_ringbuf_submit(e, 0);
 	return 0;
 }

@@ -106,7 +106,7 @@ td.summary { white-space: pre-wrap; word-break: break-word; max-width: 60ch; }
 .detail h3 { margin: 0 0 8px; font-size: 14px; }
 .kv { display: grid; grid-template-columns: 110px 1fr; gap: 2px 10px; margin-bottom: 12px; }
 .kv div.k { color: var(--muted); }
-.kv div.v { word-break: break-word; }
+.kv div.v { word-break: break-word; white-space: pre-wrap; }
 pre.raw {
   background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 10px;
   overflow: auto; white-space: pre-wrap; word-break: break-word; max-height: 55vh;

@@ -5,8 +5,11 @@ package event
 import (
 	"fmt"
 	"net/netip"
+	"os"
 	"strings"
 	"time"
+
+	"github.com/perch/perch/internal/syscalls"
 )
 
 // Type identifies the kind of event.
@@ -129,12 +132,45 @@ type Syscall struct {
 	Name string    `json:"name"`
 	Args [6]uint64 `json:"args"`
 	Str  string    `json:"str,omitempty"`
+	// Ret is the return value (-errno on failure); nil if the call had not
+	// returned when it was reported.
+	Ret *int64 `json:"ret,omitempty"`
+	// Module is the kernel module of init_module, finit_module (once the
+	// kernel has accepted it) and delete_module.
+	Module string `json:"module,omitempty"`
+	// ModuleFile is the file finit_module loads: its path, or only its name.
+	ModuleFile string `json:"module_file,omitempty"`
+	// ModuleFD is that file, opened during the call; may be nil.
+	ModuleFD *os.File `json:"-"`
+}
+
+// Call describes the system call.
+func (e *Syscall) Call() *syscalls.Call {
+	s := e.Str
+	if e.ModuleFile != "" {
+		s = e.ModuleFile
+	}
+	return syscalls.Describe(e.Nr, e.Args, s, "", e.Ret)
+}
+
+// ModuleName is the best known name of the module being loaded or unloaded.
+func (e *Syscall) ModuleName() string {
+	if e.Module != "" {
+		return e.Module
+	}
+	return e.ModuleFile
 }
 
 func (e *Syscall) String() string {
 	s := fmt.Sprintf("SYSCALL %s %s(%#x, %#x, %#x, %#x)", e.prefix(), e.Name, e.Args[0], e.Args[1], e.Args[2], e.Args[3])
 	if e.Str != "" {
 		s += fmt.Sprintf(" str=%q", e.Str)
+	}
+	if e.Module != "" {
+		s += fmt.Sprintf(" module=%q", e.Module)
+	}
+	if e.Ret != nil {
+		s += fmt.Sprintf(" ret=%d", *e.Ret)
 	}
 	return s
 }
@@ -200,6 +236,15 @@ type File struct {
 	Mode  uint32 `json:"mode,omitempty"` // chmod/creat/mknod mode
 	// Modify is set for syscalls that always change the file system.
 	Modify bool `json:"modify,omitempty"`
+
+	Nr   uint64    `json:"nr"`
+	Args [6]uint64 `json:"args"`
+	Ret  *int64    `json:"ret,omitempty"` // as in Syscall
+}
+
+// Call describes the system call.
+func (e *File) Call() *syscalls.Call {
+	return syscalls.Describe(e.Nr, e.Args, e.Path, e.Path2, e.Ret)
 }
 
 // FileOp maps a syscall name to the operation kind reported in File.Op.

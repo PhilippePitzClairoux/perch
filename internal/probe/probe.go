@@ -30,6 +30,8 @@ const (
 	// monitor itself (or -1): kill(), tgkill(), pidfd_open(), ...
 	WatchSelf0 = uint32(perchWatchFlagsWATCH_SELF0)
 	WatchSelf1 = uint32(perchWatchFlagsWATCH_SELF1)
+	// WatchFD0 captures the name of the file open as arg0.
+	WatchFD0 = uint32(perchWatchFlagsWATCH_FD0)
 )
 
 const argNone = 0xff
@@ -260,6 +262,13 @@ func (p *Probe) attach() error {
 		return err
 	}
 
+	l, err = link.AttachTracing(link.TracingOptions{Program: o.HandleSysExit})
+	if err := add(l, err, "sys_exit"); err != nil {
+		return err
+	}
+	l, err = link.AttachRawTracepoint(link.RawTracepointOptions{Name: "module_load", Program: o.HandleModuleLoad})
+	optional(l, err, "module_load") // absent from kernels without modules
+
 	l, err = link.Kprobe("tcp_connect", o.HandleTcpConnect, nil)
 	if err := add(l, err, "tcp_connect"); err != nil {
 		return err
@@ -292,10 +301,28 @@ func (p *Probe) Close() error {
 // is called.
 func (p *Probe) Run(out chan<- event.Event) error {
 	var rec ringbuf.Record // reused: decode copies what it keeps
+	j := joiner{held: map[uint32]*heldCall{}}
+	send := func(evs []event.Event) {
+		for _, ev := range evs {
+			out <- ev
+		}
+	}
 	for {
+		send(j.expire(time.Now()))
+		var deadline time.Time // none
+		if len(j.held) > 0 {
+			deadline = j.next
+		}
+		p.reader.SetDeadline(deadline)
 		err := p.reader.ReadInto(&rec)
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			continue
+		}
 		if err != nil {
 			if errors.Is(err, ringbuf.ErrClosed) {
+				for tid := range j.held {
+					send(j.release(tid))
+				}
 				return nil
 			}
 			return fmt.Errorf("ringbuf read: %w", err)
@@ -305,7 +332,10 @@ func (p *Probe) Run(out chan<- event.Event) error {
 			slog.Debug("decode", "err", err)
 			continue
 		}
-		out <- ev
+		if s, ok := ev.(*event.Syscall); ok && s.Name == "finit_module" {
+			openModule(s)
+		}
+		send(j.push(ev, time.Now()))
 	}
 }
 
@@ -392,13 +422,34 @@ func (p *Probe) decode(raw []byte) (event.Event, error) {
 		if err := load(raw, &e); err != nil {
 			return nil, err
 		}
-		return &event.Syscall{
+		s := &event.Syscall{
 			Header: p.hdr(&e.Hdr),
 			Nr:     e.Nr,
 			Name:   syscalls.Name(e.Nr),
 			Args:   e.Args,
 			Str:    cstr(e.Str[:]),
-		}, nil
+		}
+		switch s.Name {
+		case "finit_module":
+			s.ModuleFile = s.Str
+		case "delete_module":
+			s.Module = s.Str
+		}
+		return s, nil
+
+	case event.Type(perchEventTypeEVENT_SYSRET):
+		var e perchSysretEvent
+		if err := load(raw, &e); err != nil {
+			return nil, err
+		}
+		return &sysRet{Header: p.hdr(&e.Hdr), nr: e.Nr, ret: e.Ret}, nil
+
+	case event.Type(perchEventTypeEVENT_MODULE):
+		var e perchModuleEvent
+		if err := load(raw, &e); err != nil {
+			return nil, err
+		}
+		return &moduleLoad{Header: p.hdr(&e.Hdr), name: cstr(e.Name[:])}, nil
 
 	case event.TypeNet:
 		var e perchNetEvent
@@ -428,6 +479,8 @@ func (p *Probe) decode(raw []byte) (event.Event, error) {
 		return &event.File{
 			Header:  p.hdr(&e.Hdr),
 			Syscall: name,
+			Nr:      uint64(e.Nr),
+			Args:    e.Args,
 			Op:      event.FileOp(name),
 			Path:    cstr(e.Path[:]),
 			Path2:   cstr(e.Path2[:]),

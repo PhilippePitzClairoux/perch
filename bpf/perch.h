@@ -21,6 +21,8 @@ enum event_type {
 	EVENT_NET     = 5,
 	EVENT_FILE    = 6,
 	EVENT_ENFORCE = 7, /* from enforce.bpf.c: an LSM hook denied something */
+	EVENT_SYSRET  = 8, /* return of a syscall reported before             */
+	EVENT_MODULE  = 9, /* the kernel accepted a module                    */
 };
 
 enum net_dir {
@@ -42,6 +44,7 @@ enum watch_flags {
 	 */
 	WATCH_SELF0 = 1 << 3, /* target pid in arg0 */
 	WATCH_SELF1 = 1 << 4, /* target pid in arg1 */
+	WATCH_FD0   = 1 << 5, /* copy the name of the file open as arg0 */
 };
 
 /*
@@ -109,6 +112,18 @@ struct syscall_event {
 	char  str[SYSCALL_STR_LEN];
 };
 
+/* Sent when a call reported by a syscall_event or file_event returns. */
+struct sysret_event {
+	struct event_hdr hdr;
+	__u64 nr;
+	__s64 ret;
+};
+
+struct module_event {
+	struct event_hdr hdr;
+	char name[SYSCALL_STR_LEN];
+};
+
 struct net_event {
 	struct event_hdr hdr;
 	__u16 family;
@@ -127,6 +142,7 @@ struct file_event {
 	__s32 flags;
 	__u32 mode;
 	__u32 modify; /* 1 for FOP_MODIFY syscalls */
+	__u64 args[6];
 	char  path[PATH_LEN];
 	char  path2[PATH_LEN];
 };

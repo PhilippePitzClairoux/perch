@@ -15,6 +15,7 @@ import (
 
 	"github.com/perch/perch/internal/event"
 	"github.com/perch/perch/internal/proc"
+	"github.com/perch/perch/internal/syscalls"
 )
 
 // Severity of an alert.
@@ -61,6 +62,9 @@ type Finding struct {
 	// Key distinguishes findings for deduplication (default: pid).
 	Key     string
 	Details map[string]any
+	// Syscall is set for findings about a system call that are raised outside
+	// the event path.
+	Syscall *syscalls.Call
 }
 
 // Rule is the base interface; rules additionally implement one or more of
@@ -118,6 +122,8 @@ type Alert struct {
 	AncestryInfo []ProcInfo     `json:"ancestry_info,omitempty"`
 	Details      map[string]any `json:"details,omitempty"`
 	Event        event.Event    `json:"event,omitempty"`
+	// Syscall is the system call the alert is about, if it is about one.
+	Syscall *syscalls.Call `json:"syscall,omitempty"`
 	// Container is where the alerting process ran; nil on the host.
 	Container *event.Containment `json:"container,omitempty"`
 	// Excluded is set when an operator exclusion matched this alert. Such
@@ -345,9 +351,13 @@ func (e *Engine) fire(m Meta, f *Finding, h *event.Header, ev event.Event) {
 		EUID:     h.EUID,
 		Comm:     h.Comm,
 		Details:  f.Details,
+		Syscall:  f.Syscall,
 		Event:    ev,
 
 		Container: ct,
+	}
+	if s, ok := ev.(interface{ Call() *syscalls.Call }); ok {
+		a.Syscall = s.Call()
 	}
 	if sev > SevLow && e.containerOnly(ct, ev) {
 		// Rules on files are about the host. Containers replace their own

@@ -205,6 +205,12 @@ function selectRecord(r, tr) {
     add("runtime", r.container.runtime + (r.container.verified ? "" : " (not set up by root)"));
     add("container via", r.container.supervisor);
   }
+  const call = r.kind === "alert" && (parsedRaw(r) || {}).syscall;
+  if (call) {
+    add("syscall", call.name + " (nr " + call.nr + ")");
+    add("arguments", (call.args || []).map((a) => a.name + " = " + a.value).join("\n"));
+    add("return", call.ret === undefined ? call.status : call.ret + " — " + call.status);
+  }
   body.appendChild(kv);
   body.appendChild(el("div", null, r.summary || ""));
   if (r.mitre && r.mitre.length) {

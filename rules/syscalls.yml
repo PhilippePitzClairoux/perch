@@ -118,7 +118,8 @@ detection:
   loader:
     name|re: '^(systemd-udevd|udevadm|modprobe|insmod|kmod|systemd|NetworkManager|wpa_supplicant|dockerd|containerd.*|crun|runc|libvirtd|lxc.*|kata.*|cryptsetup|mdadm|zpool|dmsetup)$'
   condition: load and not loader
-message: "{name} loaded a kernel module via {syscall} ({cmdline})"
+message: "{name} called {syscall} to load kernel module {module}: {status} ({cmdline})"
+dedup_key: "{pid}|{module}"
 ---
 id: BPF_PROG_LOAD_SYSCALL
 name: BPF program loaded by syscall from an unexpected process

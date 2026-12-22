@@ -20,6 +20,7 @@ import (
 	"github.com/perch/perch/internal/event"
 	"github.com/perch/perch/internal/intel"
 	"github.com/perch/perch/internal/pathclass"
+	"github.com/perch/perch/internal/syscalls"
 )
 
 // Match is a YARA rule match.
@@ -52,6 +53,8 @@ type Result struct {
 	// Container is where the process ran. Path is then the path it sees, which
 	// names another file, or none, on the host.
 	Container *event.Containment `json:"container,omitempty"`
+	// Call is the system call that made perch look at the file, if any.
+	Call *syscalls.Call `json:"-"`
 }
 
 // Malicious reports whether the file matched an indicator, YARA rule or
@@ -278,16 +281,13 @@ func (s *Scanner) open(c *event.Containment, pid uint32, path string) (*os.File,
 	return s.cfg.Containers.Open(c, pid, path)
 }
 
-// SubmitFD queues the file behind a process' file descriptor (e.g. the fd
-// passed to finit_module).
-func (s *Scanner) SubmitFD(pid uint32, comm string, fd int, reason string, c *event.Containment) {
-	link := fmt.Sprintf("/proc/%d/fd/%d", pid, fd)
-	path, _ := os.Readlink(link)
-	f, err := os.Open(link)
-	if err != nil {
-		return
+// SubmitModule queues the file passed to finit_module.
+func (s *Scanner) SubmitModule(e *event.Syscall) {
+	if e.ModuleFD == nil {
+		return // the caller was gone before it could be opened
 	}
-	s.submit(f, Result{Path: path, PID: pid, Comm: comm, Reason: reason, Container: c})
+	s.submit(e.ModuleFD, Result{Path: e.ModuleFile, PID: e.PID, Comm: e.Comm, Reason: "module",
+		Container: e.Container, Call: e.Call()})
 }
 
 func (s *Scanner) submit(f *os.File, r Result) {
@@ -557,8 +557,15 @@ func Findings(r Result) []Alert {
 			Message: fmt.Sprintf("%s(%d) runs from deleted/anonymous image %s", r.Comm, r.PID, r.Path)}})
 	}
 	if r.ModuleSigned != nil && !*r.ModuleSigned {
+		verb := "loaded"
+		if r.Call != nil && r.Call.Ret != nil && syscalls.Failed(*r.Call.Ret) {
+			verb = "failed to load"
+		}
 		out = append(out, Alert{MetaUnsignedModule, &detect.Finding{Key: key, Details: details(),
-			Message: fmt.Sprintf("%s loaded unsigned module %s", r.Comm, r.Path)}})
+			Message: fmt.Sprintf("%s %s unsigned module %s", r.Comm, verb, r.Path)}})
+	}
+	for _, a := range out {
+		a.Finding.Syscall = r.Call
 	}
 	return out
 }

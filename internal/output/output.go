@@ -134,6 +134,9 @@ func (p *Printer) Alert(a detect.Alert) {
 	if a.Cmdline != "" {
 		fmt.Fprintf(p.w, "    cmd: %s\n", sanitize(a.Cmdline))
 	}
+	if a.Syscall != nil {
+		fmt.Fprintf(p.w, "    syscall: %s\n", sanitize(a.Syscall.String()))
+	}
 	if len(a.Ancestry) > 1 {
 		tree := make([]string, len(a.Ancestry))
 		for i, s := range a.Ancestry {
