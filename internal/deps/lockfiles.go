@@ -205,12 +205,20 @@ func MatchLockPackages(idx *OSVIndex, pkgs []LockPackage) []TargetReport {
 	var reports []TargetReport
 	for src, list := range bySource {
 		tr := TargetReport{Target: src, Kind: "lockfile", Summary: map[string]int{}}
+		byID := map[string]bool{}
 		for _, p := range list {
 			for _, v := range idx.Match(p.Ecosystem, p.Name, p.Version) {
+				key := v.ID + "\x00" + v.Pkg
+				if byID[key] {
+					continue
+				}
+				byID[key] = true
+				v.Target = src
 				tr.Vulns = append(tr.Vulns, v)
 				tr.Summary[v.Severity]++
 			}
 		}
+		sortVulns(tr.Vulns)
 		reports = append(reports, tr)
 	}
 	return reports

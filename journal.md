@@ -575,3 +575,17 @@ building the index in RAM before writing it is inherent and out of V5's scope.
 Streaming the index write itself would be a bigger redesign — noted as a
 residual rather than forced in here. The archive buffering, which was the thing
 the plan called out, is gone.
+
+## Claude — 2026-12-21 (V6: language ecosystems proven on real data)
+
+This is the track that proves V2 wasn't just green-on-synthetic. I synced the
+real Go (13 MB) and PyPI (37 MB) OSV exports and matched hand-written lockfiles:
+go.sum with golang.org/x/text v0.3.0 returned CVE-2021-38561/2022-32149/
+2020-14040 with the right fix versions, and requirements.txt with django==2.2.0
+returned 66 real CVEs, criticals sorted first. Before V2's SEMVER fix every one
+of these would have been zero, because the fold dropped SEMVER ranges and the
+npm/PyPI/Go index was empty. So the comparators I wrote in the earlier Track G
+only actually do anything as of now. I also gave MatchLockPackages the same
+dedup-by-id and severity sort the image/host paths have. Default sync stays
+distro-only on purpose — npm alone is 214 MB — with language ecosystems opt-in
+via -ecosystems, which the lockfile error message already tells the user.
