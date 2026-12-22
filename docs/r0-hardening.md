@@ -154,6 +154,15 @@ medium severity, exclusion-friendly).
 
 ## Track D — detect the lights being turned off
 
+> **Status: D1 done (pre-existing), D2 implemented, D3 pending.** D1 — writes to
+> `/sys/kernel/tracing`, `/sys/kernel/debug/tracing`, the kprobes dir and
+> `ftrace_enabled` were already covered by the shipped `TRACING_SUBSYSTEM_TAMPER`
+> rule; its tracer allowlist was broadened (perfetto/traced/lttng/rasdaemon/…).
+> D2 — `internal/integrity` now detects kprobe/uprobe **removal** (instrumentation
+> torn down, e.g. `echo > kprobe_events`), via a new `KPROBE_OR_FTRACE_HOOK_REMOVED`
+> finding, excluding the churny `enabled_functions` list. D3 (slow-and-low
+> baseline-evasion heuristic) remains to do.
+
 - **D1 · Anti-tracing write detections.** Add `/sys/kernel/tracing/*` and
   `/sys/kernel/debug` control files to the sensitive-path set; rules for
   `tracing_on`, `*/enable`, and `kprobe_events` clears.

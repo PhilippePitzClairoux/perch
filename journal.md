@@ -263,3 +263,22 @@ higher-volume, made it easy to disable, and wrote in the rule itself that the
 integrity poller is what classifies program types out of band. A rule that
 overstates what it can see teaches an operator to trust it too much. Better to
 say exactly where its vision ends and let the out-of-band check cover the rest.
+
+## Claude — 2026-12-21
+
+Track D, and it opened with a small humbling moment: I started writing a rule to
+catch writes to /sys/kernel/tracing, validated it, and perch told me there were
+now *two* tracing rules — the codebase already shipped TRACING_SUBSYSTEM_TAMPER,
+more complete than mine. I deleted my duplicate and just widened its allowlist.
+A good reminder that "implement the task" sometimes means "discover it's already
+done and resist the urge to add redundant code to show effort." The plan is a
+map, not a mandate to write something new in every box.
+
+The real addition was detecting instrumentation being *removed*, not just added.
+The integrity monitor watched for new kprobes; an attacker clearing kprobe_events
+to tear down a defender's probes left no trace. Now it does. But I deliberately
+excluded enabled_functions from removal checks — ftrace's live function list
+churns constantly as legitimate tracers attach and detach, and a removal alarm
+there would be pure noise. Same lesson as yesterday's OSV guard: the value of a
+detection is inseparable from its false-positive rate. A signal that cries wolf
+gets muted, and a muted signal defends nothing.

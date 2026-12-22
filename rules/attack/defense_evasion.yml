@@ -276,7 +276,7 @@ detection:
   w:
     write: true
   tracers:
-    name|re: '^(perf|bpftrace|trace-cmd|ftrace|systemtap|stap|staprun|bcc.*|kernelshark|tracee|tetragon|sysdig|falco|ply)$'
+    name|re: '^(perf|bpftrace|trace-cmd|tracecmd|ftrace|systemtap|stap|staprun|bcc.*|kernelshark|tracee|tetragon|sysdig|falco|ply|perfetto|traced|traced_probes|lttng|lttng-sessiond|rasdaemon|retsnoop)$'
   condition: w and not tracers
 message: "{name} {op} {path}"
 ---

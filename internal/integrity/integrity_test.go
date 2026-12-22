@@ -139,3 +139,29 @@ func TestCheckDrops(t *testing.T) {
 		t.Fatal("drops re-fired without new growth")
 	}
 }
+
+func TestDiffHooks(t *testing.T) {
+	old := map[string]bool{"a func": true, "b func": true, "c func": true}
+	cur := map[string]bool{"b func": true, "c func": true, "d func": true}
+	added, removed := diffHooks(old, cur)
+	if len(added) != 1 || added[0] != "d func" {
+		t.Fatalf("added = %v, want [d func]", added)
+	}
+	if len(removed) != 1 || removed[0] != "a func" {
+		t.Fatalf("removed = %v, want [a func]", removed)
+	}
+	// No change → nothing.
+	a2, r2 := diffHooks(cur, cur)
+	if len(a2) != 0 || len(r2) != 0 {
+		t.Fatalf("identical sets should diff empty: +%v -%v", a2, r2)
+	}
+}
+
+func TestRemovalChecked(t *testing.T) {
+	if removalChecked("/sys/kernel/tracing/enabled_functions") {
+		t.Fatal("enabled_functions removals should be ignored (too churny)")
+	}
+	if !removalChecked("/sys/kernel/tracing/kprobe_events") {
+		t.Fatal("kprobe_events removals should be checked")
+	}
+}

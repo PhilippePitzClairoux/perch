@@ -42,6 +42,8 @@ var (
 		Severity: detect.SevMedium, MITRE: []string{"T1014", "T1562.001"}}
 	MetaKprobe = detect.Meta{ID: "KPROBE_OR_FTRACE_HOOK_ADDED", Name: "New kprobe or ftrace hook registered",
 		Severity: detect.SevMedium, MITRE: []string{"T1014", "T1562.001"}}
+	MetaHookRemoved = detect.Meta{ID: "KPROBE_OR_FTRACE_HOOK_REMOVED", Name: "Kprobe/uprobe instrumentation removed (possible tracing teardown)",
+		Severity: detect.SevHigh, MITRE: []string{"T1562.001", "T1562.006"}}
 	MetaTaint = detect.Meta{ID: "KERNEL_TAINTED", Name: "Kernel taint flags changed",
 		Severity: detect.SevMedium, MITRE: []string{"T1547.006", "T1014"}}
 	MetaHiddenModule = detect.Meta{ID: "HIDDEN_KERNEL_MODULE", Name: "Kernel module present in sysfs but hidden from /proc/modules",
@@ -68,7 +70,7 @@ var (
 
 // Metas lists the integrity rules.
 func Metas() []detect.Meta {
-	return []detect.Meta{MetaFileTamper, MetaBlind, MetaProgGone, MetaForeignBPF, MetaKprobe, MetaTaint,
+	return []detect.Meta{MetaFileTamper, MetaBlind, MetaProgGone, MetaForeignBPF, MetaKprobe, MetaHookRemoved, MetaTaint,
 		MetaHiddenModule, MetaHiddenProc, MetaPreload, MetaSignal, MetaTrace, MetaBPFTamper, MetaDenied, MetaStop,
 		MetaMapTamper, MetaDropped}
 }
@@ -433,6 +435,33 @@ func readLines(path string) map[string]bool {
 	return out
 }
 
+// diffHooks returns the entries present in cur but not old (added) and those in
+// old but not cur (removed), both sorted.
+func diffHooks(old, cur map[string]bool) (added, removed []string) {
+	for l := range cur {
+		if !old[l] {
+			added = append(added, l)
+		}
+	}
+	for l := range old {
+		if !cur[l] {
+			removed = append(removed, l)
+		}
+	}
+	slices.Sort(added)
+	slices.Sort(removed)
+	return added, removed
+}
+
+// removalChecked reports whether disappearing entries in f are worth alerting
+// on. enabled_functions (the live ftrace function list) churns as tracers
+// attach and detach, so removals there are noise; the kprobe/uprobe event lists
+// and the kprobes list, by contrast, losing entries means instrumentation was
+// torn down — an evasion signal (e.g. `echo > kprobe_events`).
+func removalChecked(f string) bool {
+	return !strings.HasSuffix(f, "enabled_functions")
+}
+
 func (m *Monitor) checkHooks() {
 	for _, f := range hookFiles {
 		old := m.hooks[f]
@@ -444,19 +473,17 @@ func (m *Monitor) checkHooks() {
 		if old == nil {
 			continue
 		}
-		var added []string
-		for l := range cur {
-			if !old[l] {
-				added = append(added, l)
-			}
+		added, removed := diffHooks(old, cur)
+		if len(added) > 0 {
+			m.raise(MetaKprobe, &detect.Finding{Key: f + "|+|" + strings.Join(added, ";"),
+				Message: fmt.Sprintf("%d new entr(ies) in %s: %s", len(added), f, strings.Join(first(added, 5), "; ")),
+				Details: map[string]any{"file": f, "added": added}})
 		}
-		if len(added) == 0 {
-			continue
+		if len(removed) > 0 && removalChecked(f) {
+			m.raise(MetaHookRemoved, &detect.Finding{Key: f + "|-|" + strings.Join(removed, ";"),
+				Message: fmt.Sprintf("%d entr(ies) removed from %s: %s", len(removed), f, strings.Join(first(removed, 5), "; ")),
+				Details: map[string]any{"file": f, "removed": removed}})
 		}
-		slices.Sort(added)
-		m.raise(MetaKprobe, &detect.Finding{Key: f + "|" + strings.Join(added, ";"),
-			Message: fmt.Sprintf("%d new entr(ies) in %s: %s", len(added), f, strings.Join(first(added, 5), "; ")),
-			Details: map[string]any{"file": f, "added": added}})
 	}
 }
 
