@@ -720,3 +720,20 @@ the interactive console (textarea, examples, results grid) but kept the
 SQL-powered Trends charts, which are just charts. Tests cover the history
 round-trip, restore-on-restart, and the ?since filter; the live asset test now
 asserts the console is gone and the new chart is served.
+
+## Claude — 2026-12-22 (PID-reuse bug in the process table)
+
+The user suspected a bug around pid reuse, and there was one. internal/proc keeps
+exited processes for 30s so late events can still be enriched. But when the
+kernel reused a pid inside that window and the new process's fork was missed, the
+Exec (and the generic-event fallback) mutated the *dead* process's struct instead
+of starting fresh — so the new process inherited its predecessor's Start, image,
+and crucially the LastOutbound / MemfdAt correlation timestamps. Two detections
+read those via Ctx.Prev: shell-after-outbound (reverse-shell) and memfd-then-exec
+(fileless). Both could false-fire on an innocent process that merely reused a pid.
+Fix: in Observe, if the entry exists but is already Exited (and the event isn't an
+Exit), treat it as absent — start a fresh entry and report PrevKnown=false — so no
+dead-process state leaks and the exec rules can't misfire. Also stopped Fork from
+inheriting an already-exited parent's image (the same hazard one level up). Tests
+cover reuse via exec, reuse via a generic event, and that a genuine exec of a
+still-living process keeps its correlation state.

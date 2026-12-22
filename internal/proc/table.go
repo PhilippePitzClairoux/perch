@@ -174,11 +174,25 @@ func (t *Table) Observe(ev event.Event) (prev Process, known bool) {
 		prev = *p
 	}
 
+	// PID reuse: the kernel can hand a freshly created process a pid that, within
+	// our retention window, still names a process we recorded as exited. That new
+	// process is unrelated to its predecessor, so none of the dead process's
+	// state — image, ancestry, Start, and especially the LastOutbound / MemfdAt
+	// correlation timestamps that feed exec rules — may leak into it. Treat the
+	// entry as absent: start fresh below, and report PrevKnown=false so
+	// exec-after-outbound / memfd-then-exec cannot false-fire on the reused pid.
+	// (An Exit for an already-exited pid is just a late/duplicate exit, not
+	// reuse, so leave it alone.)
+	if _, isExit := ev.(*event.Exit); known && p.Exited && !isExit {
+		known = false
+		prev = Process{}
+	}
+
 	switch e := ev.(type) {
 	case *event.Fork:
 		np := &Process{PID: h.PID, PPID: h.PPID, UID: h.UID, EUID: h.EUID, SUID: h.EUID, Comm: h.Comm, Start: h.Time}
 		// A fork inherits its parent's image and credentials.
-		if parent, ok := t.procs[h.PPID]; ok {
+		if parent, ok := t.procs[h.PPID]; ok && !parent.Exited {
 			np.Exe, np.Args, np.SUID = parent.Exe, parent.Args, parent.SUID
 			np.LastOutbound = parent.LastOutbound
 		}
