@@ -26,6 +26,7 @@ import (
 	"github.com/perch/perch/internal/attest"
 	"github.com/perch/perch/internal/behavior"
 	"github.com/perch/perch/internal/detect"
+	"github.com/perch/perch/internal/dnsnames"
 	"github.com/perch/perch/internal/event"
 	"github.com/perch/perch/internal/exclude"
 	"github.com/perch/perch/internal/integrity"
@@ -118,6 +119,9 @@ func runMonitor(args []string) error {
 		for _, r := range ruleSet.Rules {
 			m := r.Meta()
 			fmt.Printf("ok  %-40s %-9s %s\n", m.ID, m.Severity, r.File)
+			if r.Partial != "" {
+				fmt.Printf("    partial: %s\n", r.Partial)
+			}
 		}
 		for _, s := range ruleSet.Skipped {
 			fmt.Printf("skip %s (%s): %s\n", s.File, s.Title, s.Reason)
@@ -348,6 +352,17 @@ func runMonitor(args []string) error {
 	hostReg := netmon.New(netmon.Config{Resolve: *resolveHosts, File: filepath.Join(*stateDir, "db", "docs", "hosts.json.gz")}) // foreign-host registry (fed below), persisted across restarts
 	hostReg.StartResolver(ctx)                                                                                                  // best-effort reverse DNS, off the event loop
 	hostReg.StartPersister(ctx, time.Minute)                                                                                    // periodic + shutdown snapshot
+
+	// ---- names of remote hosts, only if a rule asks for them
+	if slices.ContainsFunc(ruleSet.Rules, (*rules.Rule).UsesHostnames) {
+		if names, err := dnsnames.Open(); err != nil {
+			slog.Warn("rules on remote host names cannot fire", "err", err)
+			sigs.HostnamesUnavailable()
+		} else {
+			go names.Run(ctx)
+			engine.SetHostnames(names.Names)
+		}
+	}
 
 	// ---- intel + YARA
 	if intelMgr.Enabled() {

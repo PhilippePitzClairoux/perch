@@ -1326,6 +1326,7 @@ function renderSigRules(list) {
     const s = el("td"); s.appendChild(el("span", "badge " + sevClass(r.severity), r.severity)); tr.appendChild(s);
     const name = cell(r.name, "summary");
     if (r.muted) { name.appendChild(document.createTextNode(" ")); name.appendChild(el("span", "badge excluded", "no alerts")); }
+    if (r.partial) { name.appendChild(document.createTextNode(" ")); name.appendChild(el("span", "badge excluded", "partial")); }
     tr.appendChild(name);
     tr.appendChild(cell((r.mitre || []).join(" ")));
     tr.appendChild(cell(r.source, "summary"));
@@ -1355,6 +1356,7 @@ function sigDetail(r) {
   const add = (k, v) => { if (!v || !v.length) return;
     kv.appendChild(el("div", "k", k)); kv.appendChild(el("div", "v", Array.isArray(v) ? v.join(", ") : v)); };
   add("no alerts", r.muted);
+  add("partial", r.partial);
   add("id", r.id);
   add("description", r.description);
   add("techniques", r.mitre);

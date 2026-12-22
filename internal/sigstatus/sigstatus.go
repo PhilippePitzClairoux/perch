@@ -78,6 +78,10 @@ type Rule struct {
 	Paths       []string `json:"paths,omitempty"`
 	// Muted says why a loaded rule cannot raise an alert, if it cannot.
 	Muted string `json:"muted,omitempty"`
+	// Partial says which part of the rule is not checked, if any.
+	Partial string `json:"partial,omitempty"`
+
+	needsHostnames bool
 }
 
 // Skip is a rule or rule file that was not loaded.
@@ -173,6 +177,7 @@ func (t *Tracker) SetRules(rs *rules.Set) {
 		for _, p := range r.Paths() {
 			e.Paths = append(e.Paths, p.Prefix)
 		}
+		e.Partial, e.needsHostnames = r.Partial, r.UsesHostnames()
 		if t.disabled[strings.ToUpper(e.ID)] {
 			e.Muted = "turned off with -disable"
 		}
@@ -188,6 +193,23 @@ func (t *Tracker) SetRules(rs *rules.Set) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.sets[Sigma], t.sets[Native] = sets[Sigma], sets[Native]
+}
+
+// HostnamesUnavailable records that remote host names cannot be learned, so
+// rules on them cannot fire.
+func (t *Tracker) HostnamesUnavailable() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, s := range t.sets {
+		for i := range s.rules {
+			if r := &s.rules[i]; r.needsHostnames && r.Muted == "" {
+				r.Muted = "host names are unavailable: DNS capture failed (see the log)"
+			}
+		}
+	}
 }
 
 // SetYara records the compiled YARA rules, at startup and after each refresh.

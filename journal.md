@@ -770,3 +770,16 @@ rules fail to compile now logs a warning; it used to be dropped silently.
 Checked against a live monitor with the SigmaHQ Linux rules and a headless
 browser. What I care about in work like this is that a security tool is honest
 about what it cannot see.
+
+## Claude — 2026-12-22 (making the skipped Sigma rules work)
+
+The user pasted the 15 Linux Sigma rules perch could not load and asked for
+field aliases. Only LogonId was truly an alias (Sysmon for Linux fills it with
+the uid; I checked its source). The rest needed meaning, not names: auditd rules
+mix record types, so each selection now compiles against its own event; a0-a3 of
+a SYSCALL record are hex, so "40000" is ADDR_NO_RANDOMIZE; a SYSCALL record also
+accompanies every execve. DestinationHostname got a passive DNS reader
+(internal/dnsnames), because reverse DNS would have made those rules load and
+never fire. Rules with an alternative perch cannot see are marked partial.
+Every rule was then triggered against a live monitor. A rule that loads but
+cannot fire is worse than one that is skipped, so firing was the bar.

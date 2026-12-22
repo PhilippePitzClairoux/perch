@@ -25,13 +25,14 @@ var commonFields = []string{
 }
 
 var eventFields = map[string][]string{
-	"exec": {"filename", "args_truncated", "prev.exe", "prev.name", "prev.cmdline",
+	"exec": {"filename", "syscall", "args_truncated", "prev.exe", "prev.name", "prev.cmdline",
 		"argv0", "argv1", "argv2", "argv3", "argv4", "argv5", "argv6", "argv7", "argv8", "argv9"},
-	"exit":    {"exit_code", "signal"},
-	"fork":    {},
-	"net":     {"dir", "protocol", "src", "src_port", "dst", "dst_port", "dst_loopback", "dst_private", "src_loopback", "initiated"},
-	"file":    {"path", "path2", "op", "syscall", "flags", "mode", "write"},
-	"syscall": {"syscall", "nr", "arg0", "arg1", "arg2", "arg3", "arg4", "arg5", "str"},
+	"exit": {"exit_code", "signal"},
+	"fork": {},
+	"net":  {"dir", "protocol", "src", "src_port", "dst", "dst_port", "dst_loopback", "dst_private", "src_loopback", "initiated", "family", "dst_host"},
+	"file": {"path", "path2", "paths", "nametype", "op", "syscall", "flags", "mode", "write"},
+	"syscall": {"syscall", "nr", "arg0", "arg1", "arg2", "arg3", "arg4", "arg5", "str",
+		"arg0_hex", "arg1_hex", "arg2_hex", "arg3_hex"},
 	"enforce": {"action", "target", "object", "ino"},
 	"any":     {},
 }
@@ -196,6 +197,8 @@ func (r *resolver) get(f string) (any, bool) {
 		switch f {
 		case "filename":
 			return e.Filename, true
+		case "syscall": // or execveat, which is not told apart
+			return "execve", true
 		case "args_truncated":
 			return e.Truncated, true
 		case "argv0", "argv1", "argv2", "argv3", "argv4", "argv5", "argv6", "argv7", "argv8", "argv9":
@@ -239,6 +242,17 @@ func (r *resolver) get(f string) (any, bool) {
 			return e.Dst.IsPrivate() || e.Dst.IsLoopback() || e.Dst.IsLinkLocalUnicast(), true
 		case "initiated":
 			return e.Dir == event.NetConnect || e.Dir == event.NetUDP, true
+		case "family":
+			if e.Dst.Unmap().Is4() {
+				return "ipv4", true
+			}
+			return "ipv6", e.Dst.IsValid()
+		case "dst_host":
+			if r.ctx.Hostnames == nil {
+				return nil, false
+			}
+			names := r.ctx.Hostnames(e.Dst)
+			return names, len(names) > 0
 		}
 	case *event.File:
 		switch f {
@@ -246,6 +260,13 @@ func (r *resolver) get(f string) (any, bool) {
 			return e.Path, true
 		case "path2":
 			return e.Path2, e.Path2 != ""
+		case "paths":
+			if e.Path2 != "" && (e.Op == "rename" || e.Op == "link") {
+				return []string{e.Path, e.Path2}, true
+			}
+			return []string{e.Path}, true
+		case "nametype":
+			return nameTypes(e), true
 		case "op":
 			return e.Op, true
 		case "mode":
@@ -265,6 +286,8 @@ func (r *resolver) get(f string) (any, bool) {
 			return int64(e.Nr), true
 		case "arg0", "arg1", "arg2", "arg3", "arg4", "arg5":
 			return int64(e.Args[f[3]-'0']), true
+		case "arg0_hex", "arg1_hex", "arg2_hex", "arg3_hex":
+			return strconv.FormatUint(e.Args[f[3]-'0'], 16), true
 		case "str":
 			return e.Str, e.Str != ""
 		}
@@ -281,4 +304,24 @@ func (r *resolver) get(f string) (any, bool) {
 		}
 	}
 	return nil, false
+}
+
+// nameTypes is what auditd's PATH records would call the names in e. The
+// event is taken on entry to the syscall, so an open with O_CREAT counts as
+// CREATE even if the file turns out to exist.
+func nameTypes(e *event.File) []string {
+	const oCreat = 0o100
+	switch e.Op {
+	case "create", "mknod", "link", "symlink":
+		return []string{"CREATE"}
+	case "rename":
+		return []string{"DELETE", "CREATE"}
+	case "unlink":
+		return []string{"DELETE"}
+	case "open":
+		if e.Flags&oCreat != 0 {
+			return []string{"CREATE"}
+		}
+	}
+	return []string{"NORMAL"}
 }

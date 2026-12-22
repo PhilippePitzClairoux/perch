@@ -6,6 +6,7 @@ package detect
 import (
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -92,6 +93,8 @@ type Ctx struct {
 	// Prev is the process state before this event was applied.
 	Prev      proc.Process
 	PrevKnown bool
+	// Hostnames returns the names an address was resolved from (may be nil).
+	Hostnames func(netip.Addr) []string
 }
 
 // Alert is a fired detection.
@@ -146,12 +149,18 @@ type Engine struct {
 	// exclude, if set, marks an alert as an operator exclusion. It must be
 	// safe for concurrent use (it is read on the event path).
 	exclude func(ruleID, comm, exe, cmdline string, pid, uid uint32) (bool, string)
+
+	hostnames func(netip.Addr) []string
 }
 
 // SetExclude installs the exclusion predicate (hot-swappable via the closure).
 func (e *Engine) SetExclude(fn func(ruleID, comm, exe, cmdline string, pid, uid uint32) (bool, string)) {
 	e.exclude = fn
 }
+
+// SetHostnames installs the source of remote host names. Call it before the
+// first Handle.
+func (e *Engine) SetHostnames(fn func(netip.Addr) []string) { e.hostnames = fn }
 
 // Options configure the engine.
 type Options struct {
@@ -262,7 +271,7 @@ func (e *Engine) Handle(ev event.Event) {
 		return
 	}
 	prev, known := e.procs.Observe(ev)
-	c := &Ctx{Procs: e.procs, Prev: prev, PrevKnown: known}
+	c := &Ctx{Procs: e.procs, Prev: prev, PrevKnown: known, Hostnames: e.hostnames}
 
 	// Correlation state shared by several rules.
 	switch x := ev.(type) {

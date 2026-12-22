@@ -31,8 +31,8 @@ type Rule struct {
 	meta       detect.Meta
 	File       string
 	kind       string
-	typ        event.Type  // 0 for "any"
-	selections []selection // indexed as in cond
+	types      []event.Type // empty for "any"
+	selections []selection  // indexed as in cond
 	cond       cond
 	message    string
 	dedupKey   string
@@ -47,6 +47,40 @@ type Rule struct {
 	Format string
 	// Tags are the rule's own labels (Sigma rules only).
 	Tags []string
+	// Partial says which part of the rule cannot be checked, if any.
+	Partial string
+}
+
+// UsesHostnames reports whether the rule needs the names of remote hosts.
+func (r *Rule) UsesHostnames() bool {
+	for _, s := range r.selections {
+		for _, g := range s {
+			for _, m := range g {
+				if m.field == "dst_host" {
+					return true
+				}
+			}
+		}
+	}
+	return strings.Contains(r.message+r.dedupKey, "{dst_host}")
+}
+
+// sigmaMessage is the alert text of imported rules, which have none.
+func sigmaMessage(ev event.Event, res *resolver) string {
+	switch ev.(type) {
+	case *event.Exec:
+		return "{name}: {cmdline}"
+	case *event.Net:
+		if _, ok := res.get("dst_host"); ok {
+			return "{name} -> {dst_host} ({dst}:{dst_port})"
+		}
+		return "{name} -> {dst}:{dst_port}"
+	case *event.File:
+		return "{name} {op} {path}"
+	case *event.Syscall:
+		return "{name} called {syscall}"
+	}
+	return ""
 }
 
 // Syscalls returns the syscalls the rule needs emitted as events.
@@ -155,7 +189,9 @@ func Compile(s Spec) (*Rule, error) {
 	if _, ok := eventFields[r.kind]; !ok {
 		return nil, fmt.Errorf("event must be one of exec, exit, fork, net, file, syscall, enforce, any; got %q", s.Event)
 	}
-	r.typ = eventTypes[r.kind]
+	if t := eventTypes[r.kind]; t != 0 {
+		r.types = []event.Type{t}
+	}
 
 	for _, sc := range s.Syscalls {
 		if _, ok := syscalls.Number(sc); !ok {
@@ -254,7 +290,7 @@ func Compile(s Spec) (*Rule, error) {
 
 // OnEvent implements detect.AnyRule.
 func (r *Rule) OnEvent(c *detect.Ctx, ev event.Event) *detect.Finding {
-	if r.typ != 0 && ev.Hdr().Type != r.typ {
+	if len(r.types) > 0 && !slices.Contains(r.types, ev.Hdr().Type) {
 		return nil
 	}
 	if f, ok := ev.(*event.File); ok && len(r.scope) > 0 && !r.inScope(f) {
@@ -311,8 +347,12 @@ func (r *Rule) OnEvent(c *detect.Ctx, ev event.Event) *detect.Finding {
 		f.Details = map[string]any{"count": b.n, "window": t.window.String()}
 	}
 
-	if r.message != "" {
-		f.Message = expand(r.message, res, count)
+	msg := r.message
+	if r.Format == "sigma" {
+		msg = sigmaMessage(ev, res)
+	}
+	if msg != "" {
+		f.Message = expand(msg, res, count)
 	} else {
 		f.Message = r.meta.Name
 	}

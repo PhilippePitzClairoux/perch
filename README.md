@@ -453,6 +453,7 @@ internal/detect           engine, built-in Go rules, syscall-rate monitor
 internal/rules            YAML rule loader, matcher, condition parser, thresholds, Sigma import
 internal/mitre            ATT&CK Linux technique catalog, coverage report, Navigator layers
 internal/intel            IoC store, STIX/MISP/OTX/text parsers, OTX client, feed manager, intel rules
+internal/dnsnames         host names of remote addresses, learned from the DNS replies the host receives (for `dst_host` / Sigma `DestinationHostname`)
 internal/scan             image scanner: hashes, YARA (build tag yara), ClamAV hash sigs, dpkg/rpm verification, ELF checks
 internal/clamav           pure-Go ClamAV hash-signature loader + CVD downloader (.hdb/.hsb/.cvd/.cld)
 internal/pathclass        allocation-free path classifier (SYSTEM/HOME/TMP/… + pseudo-fs scan skip)

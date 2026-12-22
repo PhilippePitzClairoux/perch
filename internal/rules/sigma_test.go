@@ -137,7 +137,7 @@ detection:
 func TestSigmaSkips(t *testing.T) {
 	for name, src := range map[string]string{
 		"windows":     "title: t\nlogsource: {product: windows, category: process_creation}\ndetection: {s: {Image: x}, condition: s}\n",
-		"field":       "title: t\nlogsource: {product: linux, category: process_creation}\ndetection: {s: {LogonId: 1}, condition: s}\n",
+		"field":       "title: t\nlogsource: {product: linux, category: process_creation}\ndetection: {s: {LogonGuid: 1}, condition: s}\n",
 		"aggregation": "title: t\nlogsource: {product: linux, category: process_creation}\ndetection: {s: {Image: x}, condition: s | count() > 5}\n",
 		"deprecated":  "title: t\nstatus: deprecated\nlogsource: {product: linux, category: process_creation}\ndetection: {s: {Image: x}, condition: s}\n",
 	} {

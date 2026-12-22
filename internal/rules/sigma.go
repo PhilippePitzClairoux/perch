@@ -9,7 +9,7 @@ package rules
 //	category file_event/file_create/file_change -> file events (modifications)
 //	category file_delete / file_rename          -> file events (unlink / rename)
 //	category file_access                        -> file events (any access)
-//	service auditd, type EXECVE / PATH / SYSCALL -> exec / file / syscall events
+//	service auditd                              -> see auditd.go
 //
 // Sigma matching is case-insensitive unless |cased is given; values may use
 // the * and ? wildcards. Rules perch cannot evaluate (unknown fields,
@@ -63,24 +63,19 @@ var (
 		"Image": "exe", "CommandLine": "cmdline", "ParentImage": "parent.exe",
 		"ParentCommandLine": "parent.cmdline", "User": "user", "CurrentDirectory": "cwd",
 		"ProcessId": "pid", "ParentProcessId": "ppid", "ParentUser": "parent.user",
+		// Sysmon for Linux fills LogonId with the real uid of the process.
+		"LogonId": "uid",
 	}
 	sigmaNetFields = map[string]string{
 		"Image": "exe", "CommandLine": "cmdline", "User": "user",
 		"DestinationIp": "dst", "DestinationPort": "dst_port", "SourceIp": "src", "SourcePort": "src_port",
 		"Initiated": "initiated", "Protocol": "protocol", "ProcessId": "pid",
+		"DestinationHostname": "dst_host",
 	}
 	sigmaFileFields = map[string]string{
 		"TargetFilename": "path", "SourceFilename": "path", "Image": "exe", "User": "user",
 		"CommandLine": "cmdline", "ProcessId": "pid",
 	}
-	auditdFields = map[string]map[string]string{
-		"exec": {"type": "event", "exe": "exe", "comm": "comm", "uid": "uid", "euid": "euid",
-			"a0": "argv0", "a1": "argv1", "a2": "argv2", "a3": "argv3", "a4": "argv4",
-			"a5": "argv5", "a6": "argv6", "a7": "argv7", "a8": "argv8", "a9": "argv9"},
-		"file":    {"type": "event", "name": "path", "exe": "exe", "comm": "comm", "uid": "uid", "euid": "euid"},
-		"syscall": {"type": "event", "SYSCALL": "syscall", "exe": "exe", "comm": "comm", "uid": "uid", "euid": "euid"},
-	}
-	auditdTypes = map[string]string{"EXECVE": "exec", "PATH": "file", "SYSCALL": "syscall"}
 )
 
 // LoadSigma imports Sigma rules from files and directories. Only I/O errors
@@ -206,14 +201,7 @@ func compileSigma(s sigmaSpec, opts SigmaOptions) (*Rule, error) {
 	case ls.Category == "file_access":
 		kind, fields, keyword, paths = "file", sigmaFileFields, "path", pathAny
 	case ls.Service == "auditd":
-		var err error
-		if kind, err = auditdKind(d); err != nil {
-			return nil, err
-		}
-		fields, keyword = auditdFields[kind], map[string]string{"exec": "cmdline", "file": "path", "syscall": "str"}[kind]
-		if kind == "file" {
-			paths = pathAny
-		}
+		// translated per selection, see auditd.go
 	default:
 		switch {
 		case ls.Category != "":
@@ -232,11 +220,8 @@ func compileSigma(s sigmaSpec, opts SigmaOptions) (*Rule, error) {
 		meta: detect.Meta{
 			ID: "SIGMA-" + id, Name: s.Title, Severity: sev, Description: s.Description,
 		},
-		kind:    kind,
-		typ:     eventTypes[kind],
-		message: map[string]string{"exec": "{name}: {cmdline}", "net": "{name} -> {dst}:{dst_port}", "file": "{name} {op} {path}", "syscall": "{name} called {syscall}"}[kind],
-		Format:  "sigma",
-		Tags:    s.Tags,
+		Format: "sigma",
+		Tags:   s.Tags,
 	}
 	if !idRe.MatchString(r.meta.ID) {
 		r.meta.ID = "SIGMA-" + slug(s.Title)
@@ -250,7 +235,16 @@ func compileSigma(s sigmaSpec, opts SigmaOptions) (*Rule, error) {
 		}
 	}
 
-	c := &sigmaCompiler{kind: kind, fields: fields, keyword: keyword, paths: paths, r: r}
+	c := &sigmaCompiler{fields: fields, keyword: keyword, paths: paths, r: r}
+	compileSel := c.selection
+	var audit *auditCompiler
+	if kind == "" {
+		var err error
+		if audit, err = newAuditCompiler(c, d); err != nil {
+			return nil, err
+		}
+		compileSel = audit.selection
+	}
 	var condSrc []string
 	var names []string
 	for i := 0; i+1 < len(d.Content); i += 2 {
@@ -269,7 +263,7 @@ func compileSigma(s sigmaSpec, opts SigmaOptions) (*Rule, error) {
 		case "timeframe":
 			continue
 		}
-		sel, err := c.selection(v)
+		sel, err := compileSel(v)
 		if err != nil {
 			return nil, fmt.Errorf("selection %q: %w", k.Value, err)
 		}
@@ -300,64 +294,23 @@ func compileSigma(s sigmaSpec, opts SigmaOptions) (*Rule, error) {
 		cond = condAnd{condRef(len(r.selections) - 1), cond}
 	}
 	r.cond = cond
+	kinds := []string{kind}
+	if audit != nil {
+		if kinds = audit.kinds(cond, r.selections); len(kinds) == 0 {
+			if len(audit.unobserved) > 0 {
+				return nil, scopeErrorf("auditd record type %s is not observable", strings.Join(audit.unobserved, ", "))
+			}
+			return nil, errors.New("the condition combines auditd records that never describe the same event")
+		}
+		if len(audit.unobserved) > 0 {
+			r.Partial = "auditd record type " + strings.Join(audit.unobserved, ", ") + " is not observable; only the rest of the rule is checked"
+		}
+	}
+	r.kind = strings.Join(kinds, "+")
+	for _, k := range kinds {
+		r.types = append(r.types, eventTypes[k])
+	}
 	return r, nil
-}
-
-// auditdKind picks the event kind from the record types a rule matches.
-func auditdKind(d *yaml.Node) (string, error) {
-	kinds := map[string]bool{}
-	var walk func(n *yaml.Node)
-	walk = func(n *yaml.Node) {
-		switch n.Kind {
-		case yaml.MappingNode:
-			for i := 0; i+1 < len(n.Content); i += 2 {
-				k, v := n.Content[i], n.Content[i+1]
-				if k.Value == "type" {
-					vals := []*yaml.Node{v}
-					if v.Kind == yaml.SequenceNode {
-						vals = v.Content
-					}
-					for _, x := range vals {
-						if kd, ok := auditdTypes[strings.ToUpper(x.Value)]; ok {
-							kinds[kd] = true
-						} else {
-							kinds["?"+x.Value] = true
-						}
-					}
-					continue
-				}
-				walk(v)
-			}
-		case yaml.SequenceNode:
-			for _, x := range n.Content {
-				walk(x)
-			}
-		}
-	}
-	walk(d)
-	if len(kinds) != 1 {
-		if len(kinds) == 0 {
-			return "", errors.New("auditd rule without a record type")
-		}
-		return "", fmt.Errorf("auditd record types %v not supported together", slices.Sorted(mapsKeys(kinds)))
-	}
-	for k := range kinds {
-		if strings.HasPrefix(k, "?") {
-			return "", scopeErrorf("auditd record type %s is not observable", k[1:])
-		}
-		return k, nil
-	}
-	return "", nil
-}
-
-func mapsKeys(m map[string]bool) func(func(string) bool) {
-	return func(yield func(string) bool) {
-		for k := range m {
-			if !yield(k) {
-				return
-			}
-		}
-	}
 }
 
 // hotSyscalls are never emitted as individual events: every call would
@@ -384,7 +337,6 @@ const (
 )
 
 type sigmaCompiler struct {
-	kind    string
 	fields  map[string]string
 	keyword string
 	paths   pathMode
@@ -512,17 +464,27 @@ func (c *sigmaCompiler) values(m *fieldMatcher, n *yaml.Node, transforms []strin
 	}
 	raw := n.Value
 
-	// auditd: "type" selects the record and is translated to the event kind.
-	if m.field == "event" {
-		return []value{{str: c.kind}}, nil
-	}
 	// Syscalls matched by name must be emitted by the kernel.
 	if m.field == "syscall" {
-		if hotSyscalls[raw] {
+		if hotSyscalls[raw] && raw != "execve" && raw != "execveat" { // these are answered by exec events
 			return nil, fmt.Errorf("syscall %s is too frequent to watch (use exec/file events)", raw)
 		}
-		if _, ok := syscalls.Number(raw); ok && !slices.Contains(c.r.syscalls, raw) {
+		if _, ok := syscalls.Number(raw); ok && !hotSyscalls[raw] && !slices.Contains(c.r.syscalls, raw) {
 			c.r.syscalls = append(c.r.syscalls, raw)
+		}
+	}
+
+	if strings.HasSuffix(m.field, "_hex") {
+		switch m.op {
+		case "gt", "gte", "lt", "lte":
+			return nil, fmt.Errorf("%s on a syscall argument is not supported", m.op)
+		case "eq":
+			raw = strings.TrimPrefix(strings.ToLower(raw), "0x")
+			if t := strings.TrimLeft(raw, "0"); t != "" {
+				raw = t
+			} else if raw != "" {
+				raw = "0"
+			}
 		}
 	}
 
@@ -595,7 +557,7 @@ func (c *sigmaCompiler) values(m *fieldMatcher, n *yaml.Node, transforms []strin
 // addPath derives the kernel-side path prefixes a file rule needs from
 // absolute exact / startswith values.
 func (c *sigmaCompiler) addPath(m *fieldMatcher, s string) {
-	if c.paths == 0 || m.field != "path" || (m.op != "eq" && m.op != "startswith") {
+	if c.paths == 0 || m.field != "path" && m.field != "paths" || (m.op != "eq" && m.op != "startswith") {
 		return
 	}
 	lit := s
