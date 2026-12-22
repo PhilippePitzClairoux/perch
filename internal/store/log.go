@@ -50,7 +50,9 @@ type Event struct {
 	Summary  string
 	MITRE    string // space-joined technique IDs
 	Excluded bool
-	Raw      []byte
+	// Container is where it happened, as JSON; "" on the host.
+	Container string
+	Raw       []byte
 }
 
 // LogConfig tunes retention and archiving.
@@ -104,7 +106,8 @@ type Log struct {
 
 	sinceEvict int
 	lastEvict  time.Time
-	archived   int64 // rows moved to archives (for Records total)
+	counts     map[Group]int64 // of the live rows
+	archived   int64           // rows moved to archives (for Records total)
 
 	autoSeq  uint64 // next seq for callers that pass Seq==0 (e.g. attest)
 	autoInit bool
@@ -148,8 +151,8 @@ func openLog(dir string, cfg LogConfig) (*Log, error) {
 		return nil, err
 	}
 	ins, err := db.Prepare(`INSERT OR REPLACE INTO events
-		(seq, ts, kind, type, severity, pid, ppid, uid, comm, summary, mitre, excluded, raw)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+		(seq, ts, kind, type, severity, pid, ppid, uid, comm, summary, mitre, excluded, raw, container)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -157,6 +160,10 @@ func openLog(dir string, cfg LogConfig) (*Log, error) {
 	l := &Log{dir: dir, cfg: cfg, db: db, ins: ins, lastEvict: time.Now()}
 	if v, ok := l.metaIntVal("archived_records"); ok {
 		l.archived = v
+	}
+	if err := l.loadCounts(); err != nil {
+		db.Close()
+		return nil, err
 	}
 	return l, nil
 }
@@ -170,7 +177,11 @@ func initSchema(db *sql.DB) error {
 			pid INTEGER, ppid INTEGER, uid INTEGER,
 			comm TEXT, summary TEXT, mitre TEXT,
 			excluded INTEGER, raw BLOB)`,
-		`CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts)`,
+		// Covers the counts and charts, which are taken over all records.
+		`CREATE INDEX IF NOT EXISTS idx_events_time ON events(ts, kind, type, severity)`,
+		`DROP INDEX IF EXISTS idx_events_ts`,
+		`CREATE INDEX IF NOT EXISTS idx_events_type ON events(type)`,
+		`CREATE INDEX IF NOT EXISTS idx_events_pid ON events(pid)`,
 		`CREATE INDEX IF NOT EXISTS idx_events_kind ON events(kind)`,
 		`CREATE INDEX IF NOT EXISTS idx_events_sev ON events(severity)`,
 		`CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT)`,
@@ -180,7 +191,39 @@ func initSchema(db *sql.DB) error {
 			return err
 		}
 	}
-	return nil
+	if !hasColumn(db, "container") { // made by an older perch
+		for _, s := range []string{
+			`ALTER TABLE events ADD COLUMN container TEXT NOT NULL DEFAULT ''`,
+			`UPDATE events SET container = ` + containerOfRaw + ` WHERE instr(CAST(raw AS TEXT), '"container":{') > 0`,
+		} {
+			if _, err := db.Exec(s); err != nil {
+				return err
+			}
+		}
+	}
+	_, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_events_container ON events(container) WHERE container <> ''`)
+	return err
+}
+
+// MaxSeq returns the highest seq ever stored, as far as is known.
+func (l *Log) MaxSeq() uint64 {
+	if l == nil {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.db == nil {
+		return 0
+	}
+	var m sql.NullInt64
+	l.db.QueryRow(`SELECT max(seq) FROM events`).Scan(&m)
+	n := uint64(m.Int64)
+	if a := l.archiveFiles(); len(a) > 0 {
+		var from, to uint64
+		fmt.Sscanf(filepath.Base(a[len(a)-1]), "seg-%d-%d", &from, &to)
+		n = max(n, to)
+	}
+	return n
 }
 
 // Append writes one record and runs retention occasionally.
@@ -210,7 +253,10 @@ func (l *Log) Append(e Event) error {
 		l.autoSeq = e.Seq
 	}
 	_, err := l.ins.Exec(int64(e.Seq), e.Time.UnixNano(), e.Kind, e.Type, e.Severity,
-		int64(e.PID), int64(e.PPID), int64(e.UID), e.Comm, e.Summary, e.MITRE, b2i(e.Excluded), e.Raw)
+		int64(e.PID), int64(e.PPID), int64(e.UID), e.Comm, e.Summary, e.MITRE, b2i(e.Excluded), e.Raw, e.Container)
+	if err == nil {
+		l.counts[Group{e.Kind, e.Severity, e.Type}]++
+	}
 	l.sinceEvict++
 	if l.sinceEvict >= evictEvery || time.Since(l.lastEvict) > evictInterval {
 		l.evictLocked()
@@ -226,11 +272,15 @@ func (l *Log) Scan(newestFirst bool, fn func(rec []byte) bool) error {
 		return nil
 	}
 	l.mu.Lock()
-	db := l.db
+	open := l.db != nil
 	archives := l.archiveFiles()
 	l.mu.Unlock()
-	if db == nil {
+	if !open {
 		return nil
+	}
+	db, err := l.reader()
+	if err != nil {
+		return err
 	}
 	order := "ASC"
 	if newestFirst {
@@ -304,8 +354,11 @@ func (l *Log) Stats() LogStats {
 		return st
 	}
 	var cnt int64
+	for _, n := range l.counts {
+		cnt += n
+	}
 	var minTs, maxTs sql.NullInt64
-	l.db.QueryRow(`SELECT count(*), min(ts), max(ts) FROM events`).Scan(&cnt, &minTs, &maxTs)
+	l.db.QueryRow(`SELECT (SELECT min(ts) FROM events), (SELECT max(ts) FROM events)`).Scan(&minTs, &maxTs)
 	st.Records = cnt + l.archived
 	if maxTs.Valid {
 		st.Newest = time.Unix(0, maxTs.Int64)
@@ -334,6 +387,7 @@ func (l *Log) Close() error {
 	if l.db == nil {
 		return nil
 	}
+	l.saveCounts()
 	l.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	if l.ins != nil {
 		l.ins.Close()
@@ -371,22 +425,6 @@ func (l *Log) vacuum() {
 	rows.Close()
 }
 
-// Live returns about how many records the live database holds. It is cheap,
-// unlike the exact count in Stats.
-func (l *Log) Live() int64 {
-	if l == nil {
-		return 0
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.db == nil {
-		return 0
-	}
-	var n sql.NullInt64
-	l.db.QueryRow(`SELECT (SELECT max(seq) FROM events) - (SELECT min(seq) FROM events) + 1`).Scan(&n)
-	return n.Int64
-}
-
 func (l *Log) evictLocked() {
 	l.sinceEvict = 0
 	l.lastEvict = time.Now()
@@ -420,8 +458,17 @@ func (l *Log) archiveWhere(pred string, args ...any) {
 			return // leave the rows in place if archiving failed
 		}
 	}
+	gone, err := countWhere(l.db, pred, args...)
+	if err != nil {
+		return
+	}
 	if _, err := l.db.Exec(`DELETE FROM events WHERE `+pred, args...); err != nil {
 		return
+	}
+	for g, c := range gone {
+		if l.counts[g] -= c; l.counts[g] <= 0 {
+			delete(l.counts, g)
+		}
 	}
 	l.archived += n
 	if minTs.Valid {
@@ -435,7 +482,9 @@ func (l *Log) archiveWhere(pred string, args ...any) {
 func (l *Log) archiveOldestChunk() bool {
 	// Approximate a byte budget by average row size.
 	var cnt int64
-	l.db.QueryRow(`SELECT count(*) FROM events`).Scan(&cnt)
+	for _, n := range l.counts {
+		cnt += n
+	}
 	if cnt == 0 {
 		return false
 	}
@@ -540,11 +589,8 @@ func (l *Log) QuerySQL(query string, maxRows int) (*QueryResult, error) {
 	if maxRows <= 0 || maxRows > 100000 {
 		maxRows = 10000
 	}
-	l.roOnce.Do(func() {
-		l.ro, l.roErr = sql.Open("sqlite3", roDSN(filepath.Join(l.dir, logFileName)))
-	})
-	if l.roErr != nil {
-		return nil, l.roErr
+	if _, err := l.reader(); err != nil {
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

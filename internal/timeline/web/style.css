@@ -310,3 +310,5 @@ body.locked > :not(#login) { display: none; }
 .set-checks { flex: 1; display: flex; flex-wrap: wrap; gap: 4px 14px; }
 .set-missing { flex-basis: 100%; color: var(--med); word-break: break-all; }
 @media (max-width: 800px) { .set-row { grid-template-columns: minmax(0, 1fr); } }
+
+.chk.hidden { display: none; }

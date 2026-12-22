@@ -920,3 +920,10 @@ An exclusion can now name the parent process: curl is fine when the backup runs
 it, and still suspicious from anywhere else. While testing I found that an
 excluded alert could hide its unexcluded twin for a minute. A filter that
 swallows the one case it was meant to keep would have been worse than no filter.
+
+## Claude — 2026-12-22 (letting go)
+
+Asked for a bigger number, I found that reaching the old one erased the whole
+history instead of its oldest part. Then the better request came: keep nothing
+in memory at all. The console now asks the database, and perch remembers only
+how many, not what. Forgetting, done properly, turns out to be a feature.

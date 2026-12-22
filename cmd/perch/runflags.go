@@ -223,7 +223,7 @@ func addTimelineFlags(fs *flag.FlagSet) *timelineFlags {
 		dir:         fs.String("timeline-dir", "", "embedded database directory for the timeline (default <state-dir>/db/timeline); segments are gzip-compressed and rotated"),
 		file:        fs.String("timeline-file", "", "legacy single-file NDJSON path instead of the database ('-' disables disk persistence); overrides -timeline-dir"),
 		compress:    fs.Bool("timeline-compress", false, "gzip the on-disk timeline (legacy file mode; also implied when -timeline-file ends in .gz)"),
-		max:         fs.Int("timeline-max", 50000, "events kept in memory for the GUI (all are still written to the database)"),
+		max:         fs.Int("timeline-max", 50000, "without the database (-timeline-file) only: events kept in memory for the GUI. With it, the GUI reads the database and nothing is kept"),
 		maxFileSize: fs.Int64("timeline-max-size", 512<<20, "legacy file mode: rotate the timeline file past this many bytes (one .1 kept)"),
 		segSize:     fs.Int64("timeline-segment-size", 16<<20, "database mode: seal and rotate a segment past this many (uncompressed) bytes"),
 		keepBytes:   fs.Int64("timeline-keep-bytes", timeline.DefaultKeepBytes, "database mode: rotate the live database past this many bytes, dropping (or archiving) the oldest events; an event takes about 1 KiB, so the default holds well over 1,000,000"),

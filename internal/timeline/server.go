@@ -458,6 +458,7 @@ func filterFromQuery(q url.Values, defLimit int) Filter {
 			f.Until = t
 		}
 	}
+	f.Archives = q.Get("deep") == "1" || q.Get("deep") == "true"
 	f.Limit = atoiDefault(q.Get("limit"), defLimit)
 	f.Offset = atoiDefault(q.Get("offset"), 0)
 	return f
@@ -466,12 +467,6 @@ func filterFromQuery(q url.Values, defLimit int) Filter {
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	f := filterFromQuery(q, 200)
-	// deep=1 searches the full on-disk database (every rotated segment), not
-	// just the in-memory window — the database-backed query.
-	if q.Get("deep") == "1" || q.Get("deep") == "true" {
-		writeJSON(w, s.store.SearchDisk(f))
-		return
-	}
 	writeJSON(w, s.store.Query(f))
 }
 
@@ -487,22 +482,12 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	if f.Limit <= 0 || f.Limit > 100000 {
 		f.Limit = 100000
 	}
-	var res Result
-	if q.Get("deep") == "1" || q.Get("deep") == "true" {
-		res = s.store.SearchDisk(f)
-	} else {
-		res = s.store.Query(f)
-	}
 	stamp := time.Now().Format("20060102-150405")
 	if q.Get("format") == "ndjson" {
 		w.Header().Set("Content-Type", "application/x-ndjson")
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=perch-timeline-%s.ndjson", stamp))
 		enc := json.NewEncoder(w)
-		for i := range res.Records {
-			if enc.Encode(res.Records[i]) != nil {
-				return
-			}
-		}
+		s.store.Each(f, func(rec *Record) bool { return enc.Encode(rec) == nil })
 		return
 	}
 	w.Header().Set("Content-Type", "text/csv")
@@ -510,8 +495,7 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	cw := csv.NewWriter(w)
 	defer cw.Flush()
 	cw.Write([]string{"seq", "time", "kind", "type", "severity", "pid", "ppid", "uid", "comm", "mitre", "excluded", "summary", "container", "container_image"})
-	for i := range res.Records {
-		rec := &res.Records[i]
+	s.store.Each(f, func(rec *Record) bool {
 		excl := ""
 		if rec.Excluded {
 			excl = "true"
@@ -520,17 +504,15 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 		if c := rec.Container; c != nil {
 			ct, image = cmp.Or(c.Name, c.ID), c.Image
 		}
-		if cw.Write([]string{
+		return cw.Write([]string{
 			strconv.FormatUint(rec.Seq, 10),
 			rec.Time.UTC().Format(time.RFC3339),
 			rec.Kind, csvSafe(rec.Type), rec.Severity,
 			u32(rec.PID), u32(rec.PPID), strconv.FormatUint(uint64(rec.UID), 10),
 			csvSafe(rec.Comm), csvSafe(strings.Join(rec.MITRE, " ")), excl, csvSafe(rec.Summary),
 			csvSafe(ct), csvSafe(image),
-		}) != nil {
-			return
-		}
-	}
+		}) == nil
+	})
 }
 
 // handleMetrics exposes a minimal Prometheus text exposition of the timeline
@@ -538,10 +520,12 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	st := s.store.Stats()
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-	fmt.Fprintf(w, "# HELP perch_records_total Records currently held in the timeline ring.\n")
+	fmt.Fprintf(w, "# HELP perch_records_total Records currently held in the timeline.\n")
 	fmt.Fprintf(w, "# TYPE perch_records_total gauge\nperch_records_total %d\n", st.Total)
-	fmt.Fprintf(w, "# HELP perch_ring_capacity Capacity of the timeline ring buffer.\n")
-	fmt.Fprintf(w, "# TYPE perch_ring_capacity gauge\nperch_ring_capacity %d\n", st.Capacity)
+	if st.Capacity > 0 {
+		fmt.Fprintf(w, "# HELP perch_ring_capacity Capacity of the timeline without a database.\n")
+		fmt.Fprintf(w, "# TYPE perch_ring_capacity gauge\nperch_ring_capacity %d\n", st.Capacity)
+	}
 	fmt.Fprintf(w, "# HELP perch_records_by_kind Records held, by kind.\n# TYPE perch_records_by_kind gauge\n")
 	for _, k := range sortedKeys(st.Kinds) {
 		fmt.Fprintf(w, "perch_records_by_kind{kind=%q} %d\n", k, st.Kinds[k])
@@ -624,7 +608,11 @@ type procRow struct {
 
 func (s *Server) handleProcesses(w http.ResponseWriter, r *http.Request) {
 	procs := sysmon.Processes()
-	alerts := s.store.AlertCountsByPID()
+	started := make(map[uint32]time.Time, len(procs))
+	for _, p := range procs {
+		started[uint32(p.PID)] = p.Start
+	}
+	alerts := s.store.AlertCountsByPID(started)
 	rows := make([]procRow, len(procs))
 	for i, p := range procs {
 		rows[i] = procRow{Process: p, Alerts: alerts[uint32(p.PID)]}

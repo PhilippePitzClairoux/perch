@@ -77,7 +77,7 @@
       <option>100</option><option selected>200</option><option>500</option><option>1000</option>
     </select>
     <label class="chk"><input type="checkbox" id="hideExcl"> hide excluded</label>
-    <label class="chk" title="search the full on-disk database (all rotated segments), not just what is held in memory"><input type="checkbox" id="deep"> all history</label>
+    <label class="chk hidden" id="deepLabel" title="also search the events that were moved out of the database into archive files (slower)"><input type="checkbox" id="deep"> archives too</label>
     <button id="clear">Clear</button>
     <button id="exportCsv" type="button" title="download the current view as CSV">Export CSV</button>
     <button id="exportNdjson" type="button" title="download the current view as NDJSON">NDJSON</button>

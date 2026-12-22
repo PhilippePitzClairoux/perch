@@ -11,13 +11,17 @@ package timeline
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/perch/perch/internal/detect"
@@ -81,7 +85,8 @@ type Config struct {
 	// File is the legacy single-NDJSON path (used only when Dir is empty).
 	// Empty disables disk persistence.
 	File string
-	// Max is the number of records kept in memory for the GUI (default 50000).
+	// Max is the number of records kept in memory without a database, that is
+	// if Dir is empty (default 50000).
 	Max int
 	// MaxFileBytes rotates the NDJSON file once it grows past this (default
 	// 512 MiB; one rotation kept as .1). Zero uses the default. Legacy mode.
@@ -115,7 +120,10 @@ type Store struct {
 	written  int64
 	maxFile  int64
 
-	log *store.Log // non-nil in store (Dir) mode; replaces the file fields
+	// log is the database (Dir mode). It replaces the file fields and buf:
+	// nothing recorded stays in memory.
+	log    *store.Log
+	warned atomic.Int64 // when a failed write was last reported
 }
 
 // countWriter counts the bytes written through it (compressed size on disk).
@@ -164,8 +172,8 @@ func New(cfg Config) (*Store, error) {
 		if err != nil {
 			return nil, err
 		}
-		s.log = lg
-		s.loadFromLog()
+		s.log, s.buf, s.max = lg, nil, 0
+		s.seq = lg.MaxSeq()
 		return s, nil
 	}
 	if cfg.File != "" {
@@ -212,30 +220,6 @@ func (s *Store) Close() error {
 		s.gz.Close() // writes the gzip trailer
 	}
 	return s.f.Close()
-}
-
-// loadFromLog seeds the in-memory ring from the segmented database on startup,
-// reading the newest `max` records so a restart keeps recent context, and sets
-// the sequence counter past the highest seq on disk.
-func (s *Store) loadFromLog() {
-	newest := make([]Record, 0, s.max)
-	s.log.Scan(true, func(line []byte) bool {
-		var r Record
-		if json.Unmarshal(line, &r) != nil {
-			return true
-		}
-		newest = append(newest, r)
-		return len(newest) < s.max
-	})
-	// newest is newest-first; push oldest-first to preserve ring order.
-	for i := len(newest) - 1; i >= 0; i-- {
-		r := newest[i]
-		r.index()
-		s.push(r)
-		if r.Seq > s.seq {
-			s.seq = r.Seq
-		}
-	}
 }
 
 // load reads the tail of an existing NDJSON file into the ring.
@@ -324,65 +308,34 @@ func (s *Store) append(r Record) {
 	if r.Time.IsZero() {
 		r.Time = time.Now()
 	}
-	r.index()
-	s.push(r)
+	if s.log == nil {
+		r.index()
+		s.push(r)
+	}
 	line, err := json.Marshal(r)
 	s.mu.Unlock()
 	if err != nil {
 		return
 	}
 	if s.log != nil {
-		s.log.Append(store.Event{
+		ct := ""
+		if r.Container != nil {
+			b, _ := json.Marshal(r.Container)
+			ct = string(b)
+		}
+		err := s.log.Append(store.Event{
 			Seq: r.Seq, Time: r.Time, Kind: r.Kind, Type: r.Type, Severity: r.Severity,
 			PID: r.PID, PPID: r.PPID, UID: r.UID, Comm: r.Comm, Summary: r.Summary,
-			MITRE: strings.Join(r.MITRE, " "), Excluded: r.Excluded, Raw: line,
+			MITRE: strings.Join(r.MITRE, " "), Excluded: r.Excluded, Container: ct, Raw: line,
 		})
+		if last := s.warned.Load(); err != nil && time.Now().Unix()-last >= 60 && s.warned.CompareAndSwap(last, time.Now().Unix()) {
+			slog.Error("timeline: events are not being saved", "err", err)
+		}
 		return
 	}
 	if s.f != nil {
 		s.writeLine(line)
 	}
-}
-
-// SearchDisk searches the full on-disk history (every segment, newest first),
-// not just the in-memory window, honouring the filter's Offset and Limit. It
-// returns an empty result in legacy/file mode. This is the database-backed
-// query that can reach beyond what memory holds.
-func (s *Store) SearchDisk(f Filter) Result {
-	if s == nil || s.log == nil {
-		return Result{}
-	}
-	limit := f.Limit
-	if limit <= 0 || limit > 5000 {
-		limit = 200
-	}
-	res := Result{}
-	skipped := 0
-	s.log.Scan(true, func(line []byte) bool {
-		var r Record
-		if json.Unmarshal(line, &r) != nil {
-			return true
-		}
-		res.Total++
-		r.index()
-		// Totals are only counted this far, but a page is always filled if
-		// there is anything older to fill it with.
-		more := res.Total < 500000
-		if !f.match(&r) {
-			return more || len(res.Records) < limit
-		}
-		res.Matched++
-		if skipped < f.Offset {
-			skipped++
-			return true
-		}
-		if len(res.Records) < limit {
-			r.search = ""
-			res.Records = append(res.Records, r)
-		}
-		return more || len(res.Records) < limit
-	})
-	return res
 }
 
 // DiskStats reports the on-disk database's size and span (store mode only).
@@ -499,12 +452,14 @@ type Filter struct {
 	Until       time.Time
 	Limit       int
 	Offset      int
+	Archives    bool // also search the database's archives
 }
 
 // Result is a page of matching records, newest first.
 type Result struct {
 	Total   int      `json:"total"`
 	Matched int      `json:"matched"`
+	More    bool     `json:"more,omitempty"` // there are more matches than Matched
 	Records []Record `json:"records"`
 }
 
@@ -564,6 +519,9 @@ func (s *Store) Query(f Filter) Result {
 	if s == nil {
 		return Result{}
 	}
+	if s.log != nil {
+		return s.queryDB(f)
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	limit := f.Limit
@@ -592,17 +550,39 @@ func (s *Store) Query(f Filter) Result {
 	return res
 }
 
-// Stats summarises the current in-memory contents for the GUI.
+// frame lays out n empty buckets ending at End and returns their length.
+func (res *SeriesResult) frame(oldest time.Time, window time.Duration, n int) time.Duration {
+	res.Start = oldest
+	if window > 0 {
+		res.Start = res.End.Add(-window)
+	}
+	span := res.End.Sub(res.Start)
+	if span <= 0 {
+		span = time.Second
+	}
+	bucket := span / time.Duration(n)
+	if bucket <= 0 {
+		bucket = time.Second
+	}
+	res.BucketSec = bucket.Seconds()
+	res.Buckets = make([]SeriesBucket, n)
+	for i := range res.Buckets {
+		res.Buckets[i].T = res.Start.Add(time.Duration(i) * bucket)
+	}
+	return bucket
+}
+
+// Stats summarises the timeline for the GUI.
 type Stats struct {
 	Total      int               `json:"total"`
-	Capacity   int               `json:"capacity"`
-	Stored     int64             `json:"stored,omitempty"` // in the live database, about
+	Capacity   int               `json:"capacity,omitempty"` // of the memory, without a database
+	Archives   int               `json:"archives,omitempty"` // archive files of the database
 	Kinds      map[string]uint64 `json:"kinds"`
 	Severities map[string]uint64 `json:"severities"`
 	Types      []TypeCount       `json:"types"`
 	Oldest     *time.Time        `json:"oldest,omitempty"`
 	Newest     *time.Time        `json:"newest,omitempty"`
-	// Containers seen in memory, most recent first.
+	// Containers seen, most recent first.
 	Containers []event.Containment `json:"containers,omitempty"`
 }
 
@@ -612,11 +592,22 @@ type TypeCount struct {
 	Count uint64 `json:"count"`
 }
 
-// AlertCountsByPID counts the alerts in the in-memory window per PID, so the
-// process view can flag processes that have fired detections. Nil-safe.
-func (s *Store) AlertCountsByPID() map[uint32]int {
+// AlertCountsByPID counts the alerts per PID, so the process view can flag
+// processes that have fired detections. started tells when the process that now
+// has a PID began; older alerts were about another one. Nil-safe.
+func (s *Store) AlertCountsByPID(started map[uint32]time.Time) map[uint32]int {
 	m := map[uint32]int{}
 	if s == nil {
+		return m
+	}
+	count := func(pid uint32, at time.Time) {
+		// Start times from /proc are only good to a second or so.
+		if t, ok := started[pid]; ok && !at.Before(t.Add(-2*time.Second)) {
+			m[pid]++
+		}
+	}
+	if s.log != nil {
+		s.alertsDB(started, count)
 		return m
 	}
 	s.mu.RLock()
@@ -624,7 +615,7 @@ func (s *Store) AlertCountsByPID() map[uint32]int {
 	for i := 0; i < s.n; i++ {
 		r := &s.buf[(s.start+i)%s.max]
 		if r.Kind == KindAlert && r.PID != 0 {
-			m[r.PID]++
+			count(r.PID, r.Time)
 		}
 	}
 	return m
@@ -649,7 +640,7 @@ type SeriesResult struct {
 	Buckets   []SeriesBucket `json:"buckets"`
 }
 
-// Series buckets the in-memory records over the last window into n intervals,
+// Series buckets the records over the last window into n intervals,
 // counting events, alerts, responses and the process (exec) and network (net)
 // rates for the trends charts. Nil-safe.
 func (s *Store) Series(window time.Duration, n int) SeriesResult {
@@ -660,33 +651,19 @@ func (s *Store) Series(window time.Duration, n int) SeriesResult {
 	if s == nil {
 		return res
 	}
+	if s.log != nil {
+		return s.seriesDB(window, n)
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.n > 0 {
 		res.End = s.buf[(s.start+s.n-1)%s.max].Time
 	}
-	if window <= 0 {
-		if s.n > 0 {
-			res.Start = s.buf[s.start].Time
-		} else {
-			res.Start = res.End
-		}
-	} else {
-		res.Start = res.End.Add(-window)
+	oldest := res.End
+	if s.n > 0 {
+		oldest = s.buf[s.start].Time
 	}
-	span := res.End.Sub(res.Start)
-	if span <= 0 {
-		span = time.Second
-	}
-	bucket := span / time.Duration(n)
-	if bucket <= 0 {
-		bucket = time.Second
-	}
-	res.BucketSec = bucket.Seconds()
-	res.Buckets = make([]SeriesBucket, n)
-	for i := range res.Buckets {
-		res.Buckets[i].T = res.Start.Add(time.Duration(i) * bucket)
-	}
+	bucket := res.frame(oldest, window, n)
 	for i := 0; i < s.n; i++ {
 		r := &s.buf[(s.start+i)%s.max]
 		if r.Time.Before(res.Start) || r.Time.After(res.End) {
@@ -721,15 +698,29 @@ func (s *Store) Series(window time.Duration, n int) SeriesResult {
 	return res
 }
 
+// sortTypes lists the most frequent types first.
+func sortTypes(m map[string]uint64) []TypeCount {
+	var out []TypeCount
+	for t, n := range m {
+		out = append(out, TypeCount{t, n})
+	}
+	slices.SortFunc(out, func(a, b TypeCount) int {
+		return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(a.Type, b.Type))
+	})
+	return out
+}
+
 // Stats returns a snapshot of counts.
 func (s *Store) Stats() Stats {
 	if s == nil {
 		return Stats{}
 	}
-	stored := s.log.Live()
+	if s.log != nil {
+		return s.statsDB()
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	st := Stats{Total: s.n, Capacity: s.max, Stored: stored, Kinds: map[string]uint64{}, Severities: map[string]uint64{}}
+	st := Stats{Total: s.n, Capacity: s.max, Kinds: map[string]uint64{}, Severities: map[string]uint64{}}
 	for k, v := range s.kinds {
 		st.Kinds[k] = v
 	}
@@ -738,19 +729,13 @@ func (s *Store) Stats() Stats {
 			st.Severities[sev] = v
 		}
 	}
+	types := map[string]uint64{}
 	for k, v := range s.counts {
 		if t, ok := strings.CutPrefix(k, "type:"); ok {
-			st.Types = append(st.Types, TypeCount{Type: t, Count: v})
+			types[t] = v
 		}
 	}
-	// Sort types by count desc, bubble is fine for a small set.
-	for i := range st.Types {
-		for j := i + 1; j < len(st.Types); j++ {
-			if st.Types[j].Count > st.Types[i].Count {
-				st.Types[i], st.Types[j] = st.Types[j], st.Types[i]
-			}
-		}
-	}
+	st.Types = sortTypes(types)
 	if s.n > 0 {
 		o := s.buf[s.start].Time
 		nw := s.buf[(s.start+s.n-1)%s.max].Time

@@ -114,17 +114,27 @@ function setView(v) {
   for (const s of document.querySelectorAll(".view")) s.classList.toggle("hidden", s.id !== "view-" + v);
   refresh();
 }
+// liveRefresh keeps slow views, such as a search through millions of events,
+// from loading all the time: it waits ten times as long as the last one took.
+let liveBusy = false, liveNext = 0, liveView = "";
+async function liveRefresh() {
+  if (liveBusy || liveView === view && performance.now() < liveNext) return;
+  liveBusy = true; liveView = view;
+  const began = performance.now();
+  try { await refresh(); }
+  finally { liveBusy = false; liveNext = performance.now() + 10 * (performance.now() - began); }
+}
 function refresh() {
-  if (view === "timeline") loadTimeline();
-  else if (view === "processes") loadProcesses();
-  else if (view === "connections") loadConnections();
-  else if (view === "hosts") loadHosts();
-  else if (view === "trends") { loadTrends(); }
-  else if (view === "deps") loadDeps();
-  else if (view === "browser") loadBrowser();
-  else if (view === "signatures") loadSignatures();
-  else if (view === "exclusions") loadExclusions();
-  else if (view === "settings") loadSettings();
+  if (view === "timeline") return loadTimeline();
+  else if (view === "processes") return loadProcesses();
+  else if (view === "connections") return loadConnections();
+  else if (view === "hosts") return loadHosts();
+  else if (view === "trends") return loadTrends();
+  else if (view === "deps") return loadDeps();
+  else if (view === "browser") return loadBrowser();
+  else if (view === "signatures") return loadSignatures();
+  else if (view === "exclusions") return loadExclusions();
+  else if (view === "settings") return loadSettings();
 }
 
 // --------------------------------------------------------------- timeline
@@ -140,13 +150,16 @@ function tlQuery() {
   p.set("limit", $("limit").value);
   return p.toString();
 }
+let tlSeq = 0; // the latest search; answers to older ones are dropped
 async function loadTimeline() {
+  const seq = ++tlSeq;
   let data;
   try { data = await (await api("/api/events?" + tlQuery())).json(); }
-  catch { $("meta").textContent = "connection lost — is perch running?"; return; }
+  catch { if (seq === tlSeq) $("meta").textContent = "connection lost — is perch running?"; return; }
+  if (seq !== tlSeq) return;
   data.records = data.records || []; // null when nothing matches
   const rows = $("rows"); rows.textContent = "";
-  $("meta").textContent = `${data.matched} match${data.matched === 1 ? "" : "es"} of ${data.total} in buffer` +
+  $("meta").textContent = `${data.matched.toLocaleString()}${data.more ? "+" : ""} match${data.matched === 1 ? "" : "es"} of ${data.total.toLocaleString()} records` +
     (data.matched > data.records.length ? ` — showing newest ${data.records.length}` : "");
   if (!data.records.length) {
     const tr = el("tr"), td = el("td", "empty", "no matching records"); td.colSpan = 7; tr.appendChild(td); rows.appendChild(tr);
@@ -472,8 +485,8 @@ async function loadStats() {
     box.appendChild(c);
   };
   const setFilter = (id, val) => { $(id).value = val; loadTimeline(); };
-  if (s.stored) chip("in database", s.stored.toLocaleString());
-  chip("in memory", `${s.total.toLocaleString()} of max ${s.capacity.toLocaleString()}`);
+  chip("records", s.total.toLocaleString() + (s.capacity ? " of max " + s.capacity.toLocaleString() : ""));
+  $("deepLabel").classList.toggle("hidden", !s.archives && !$("deep").checked);
   const k = s.kinds || {};
   if (k.alert) chip("alerts", k.alert, () => setFilter("kind", "alert"));
   if (k.event) chip("events", k.event, () => setFilter("kind", "event"));
@@ -1662,14 +1675,14 @@ function showRuleAlerts(id) {
   for (const f of ["q", "pid", "sev", "container"]) $(f).value = "";
   $("kind").value = "alert"; $("type").value = id;
   $("hideExcl").checked = false;
-  $("deep").checked = Boolean(sigData.hits && sigData.hits.database);
+  $("deep").checked = false;
   setView("timeline");
 }
 
 // --------------------------------------------------------------- plumbing
 function setLive() {
   if (timer) { clearInterval(timer); timer = null; }
-  if ($("live").checked) timer = setInterval(() => { if (!loginDone) refresh(); }, parseInt($("interval").value, 10));
+  if ($("live").checked) timer = setInterval(() => { if (!loginDone) liveRefresh(); }, parseInt($("interval").value, 10));
 }
 let debounce;
 const soon = (fn) => { clearTimeout(debounce); debounce = setTimeout(fn, 200); };

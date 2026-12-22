@@ -281,11 +281,8 @@ it is standard-library only, preserving perch's self-contained posture.
   are written to a temp file, synced, and renamed into place at mode `0600` —
   the data is sensitive and root-owned. Rotation never deletes a segment it has
   not first sealed, and archive mode never deletes one it failed to archive.
-- **Concurrency.** Appends and rotation hold a write lock; a disk search
-  (`SearchDisk` / `deep=1`) snapshots the sealed-segment list and buffers only
-  the small active segment under a brief read lock, then decompresses sealed
-  segments lock-free, so a deep search cannot stall event persistence for its
-  whole duration.
+- **Concurrency.** Searches use their own read-only connection, so even a slow
+  one does not hold up the recording of events.
 - **No new exposure.** `deep=1` and the new `db` fields in `/healthz` and
   `/metrics` surface the same root-readable telemetry over the same loopback,
   CSRF- and Host-pinned server as before (see §5); they add reach into on-disk
