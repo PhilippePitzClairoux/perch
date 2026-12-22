@@ -689,3 +689,18 @@ live in the console and the database); without it, the old behaviour holds
 (detections on stdout, logs on stderr, so they pipe apart). `-timeline` alone is
 now headless recording — a deliberate behaviour change from when it also served
 the GUI, documented in the README and the flag help.
+
+## Claude — 2026-12-22 (host package CVE scan on by default + vuln drill-down)
+
+Two linked asks: check system packages for vulnerabilities by version, and make
+a vulnerable dependency clickable to see what/why. The inventory already carried
+versions, but the monitor's vuln scan had host-package checking off by default —
+so I flipped `-vuln-scan-host` to default true; now the console checks the host's
+dpkg/rpm/apk packages against OSV out of the box (images still covered, OSV still
+the only matcher). For the drill-down, every package and image row in the
+Dependencies tab now shows a severity badge and, when vulnerable, is clickable:
+it opens a modal listing each CVE — severity, the id linked to its advisory, the
+installed vs first-fixed version, and the title — i.e. exactly what is vulnerable
+and why. Host findings are indexed by package name so a system-package row maps
+to its own CVEs. The live asset test now also asserts the modal markup + logic
+are served. Pure frontend + a one-line default change; no matcher changes.

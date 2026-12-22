@@ -722,17 +722,62 @@ function renderVulnBar() {
 }
 
 // vulnIndex builds per-target {count, worst, bySeverity} and the flat finding list.
+function worstSev(summary) {
+  for (const s of SEV_ORDER) if ((summary || {})[s]) return s;
+  return null;
+}
 function vulnIndex() {
-  const byTarget = {}; const all = [];
+  const byTarget = {}; const all = []; const byPkg = {}; let hostScanned = false;
   if (vulnData && vulnData.targets) {
     for (const t of vulnData.targets) {
-      byTarget[t.target] = { summary: t.summary || {}, count: (t.vulns || []).length, worst: null };
-      for (const s of SEV_ORDER) if ((t.summary || {})[s]) { byTarget[t.target].worst = s; break; }
-      for (const v of (t.vulns || [])) all.push(v);
+      const vulns = t.vulns || [];
+      byTarget[t.target] = { summary: t.summary || {}, count: vulns.length, worst: worstSev(t.summary), vulns };
+      for (const v of vulns) all.push(v);
+      if (t.kind === "host") {
+        hostScanned = true;
+        // Index host-package findings by package name so a system-package row
+        // can show and open exactly what affects it.
+        for (const v of vulns) {
+          const k = (v.pkg || "").toLowerCase();
+          if (!k) continue;
+          (byPkg[k] = byPkg[k] || []).push(v);
+        }
+      }
     }
   }
-  return { byTarget, all };
+  return { byTarget, all, byPkg, hostScanned };
 }
+
+// openVulnDetail shows every CVE affecting one dependency: what, how bad, the
+// installed vs fixed version, the advisory title and a link to it ("why").
+function openVulnDetail(title, vulns) {
+  const body = $("vulnModalBody"); body.textContent = "";
+  $("vulnModalTitle").textContent = title;
+  const sorted = (vulns || []).slice().sort((a, b) =>
+    (SEV_ORDER.indexOf(a.severity) - SEV_ORDER.indexOf(b.severity)) || (a.id || "").localeCompare(b.id || ""));
+  if (!sorted.length) { body.appendChild(el("p", "muted", "No known vulnerabilities.")); }
+  for (const v of sorted) {
+    const card = el("div", "vuln-card");
+    const head = el("div", "vuln-card-head");
+    head.appendChild(el("span", "badge " + sevClass(v.severity), v.severity || "unknown"));
+    if (v.url) {
+      const a = el("a", "vuln-id", v.id || "-");
+      a.href = v.url; a.target = "_blank"; a.rel = "noreferrer noopener";
+      head.appendChild(a);
+    } else { head.appendChild(el("span", "vuln-id", v.id || "-")); }
+    card.appendChild(head);
+    if (v.title) card.appendChild(el("div", "vuln-title", v.title));
+    const fix = el("div", "vuln-fix");
+    fix.appendChild(el("span", "muted", "installed "));
+    fix.appendChild(el("span", null, v.installed || "?"));
+    fix.appendChild(el("span", "muted", v.fixed ? " · fixed in " : " · no fixed version"));
+    if (v.fixed) fix.appendChild(el("span", "vuln-fixed", v.fixed));
+    card.appendChild(fix);
+    body.appendChild(card);
+  }
+  $("vulnModal").classList.remove("hidden");
+}
+function closeVulnDetail() { $("vulnModal").classList.add("hidden"); }
 function renderDeps() {
   const q = $("dq").value.trim().toLowerCase();
   const kind = $("dkind").value;
@@ -754,6 +799,20 @@ function renderDeps() {
     tr.appendChild(cell(p.name));
     tr.appendChild(cell(p.version || "-", "nowrap"));
     tr.appendChild(cell(p.arch || "-", "nowrap"));
+    // Vulnerability badge for this system package (host scan).
+    const vtd = el("td", "nowrap");
+    const pv = vi.byPkg[(p.name || "").toLowerCase()];
+    if (pv && pv.length) {
+      const summary = {}; for (const v of pv) summary[v.severity] = (summary[v.severity] || 0) + 1;
+      const b = el("span", "badge clickable " + sevClass(worstSev(summary) || "unknown"), String(pv.length));
+      b.title = "click to see what is vulnerable and why";
+      tr.classList.add("clickable");
+      tr.addEventListener("click", () => openVulnDetail(`${p.name} ${p.version || ""}`.trim(), pv));
+      vtd.appendChild(b);
+    } else {
+      vtd.appendChild(el("span", "muted", vi.hostScanned ? "clean" : "-"));
+    }
+    tr.appendChild(vtd);
     ptb.appendChild(tr);
   }
   $("dpkgCount").textContent = `(${pkgs.length})`;
@@ -774,10 +833,13 @@ function renderDeps() {
     tr.appendChild(cell(im.containers ? String(im.containers) : "-", "nowrap"));
     // Vulnerability badge for this image, if a scan covered it.
     const vtd = el("td", "nowrap");
-    const info = vi.byTarget[imageRefJS(im)];
+    const ref = imageRefJS(im);
+    const info = vi.byTarget[ref];
     if (info && info.count > 0) {
-      const b = el("span", "badge " + sevClass(info.worst || "unknown"), String(info.count));
-      b.title = SEV_ORDER.filter((s) => info.summary[s]).map((s) => `${s}: ${info.summary[s]}`).join(", ");
+      const b = el("span", "badge clickable " + sevClass(info.worst || "unknown"), String(info.count));
+      b.title = "click to see what is vulnerable and why";
+      tr.classList.add("clickable");
+      tr.addEventListener("click", () => openVulnDetail(ref, info.vulns));
       vtd.appendChild(b);
     } else if (info) {
       vtd.appendChild(el("span", "muted", "clean"));
@@ -1213,6 +1275,10 @@ $("twindow").addEventListener("change", loadTrends);
 $("dq").addEventListener("input", () => soon(renderDeps));
 $("dkind").addEventListener("change", renderDeps);
 $("drefresh").addEventListener("click", loadDeps);
+// Vulnerability drill-down modal: close on ✕, backdrop click, or Escape.
+$("vulnModalClose").addEventListener("click", closeVulnDetail);
+$("vulnModal").addEventListener("click", (e) => { if (e.target === $("vulnModal")) closeVulnDetail(); });
+window.addEventListener("keydown", (e) => { if (e.key === "Escape") closeVulnDetail(); });
 
 // Changing a filter or the page size returns to the first page.
 const renderBrowserFirstPage = () => { browserPage = 0; renderBrowser(); };

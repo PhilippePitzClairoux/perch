@@ -238,3 +238,27 @@ td.peer { color: var(--response); white-space: nowrap; }
 .sqlresult:empty { display: none; }
 .sqlresult table { width: 100%; }
 .sqlresult th { position: sticky; top: 0; background: var(--panel2); z-index: 1; }
+
+/* Vulnerability drill-down modal (Dependencies tab) */
+tr.clickable { cursor: pointer; }
+tr.clickable:hover td { background: var(--panel2); }
+.badge.clickable { cursor: pointer; }
+.modal { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: flex;
+  align-items: center; justify-content: center; z-index: 50; }
+.modal.hidden { display: none; }
+.modal-box { background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+  width: min(760px, 92vw); max-height: 82vh; display: flex; flex-direction: column; }
+.modal-head { display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 14px; border-bottom: 1px solid var(--border); }
+.modal-head h3 { margin: 0; font-size: 14px; word-break: break-all; }
+.modal-head button { background: transparent; border: none; color: var(--muted); font-size: 16px; }
+.modal-head button:hover { color: var(--fg); border: none; }
+.modal-body { padding: 10px 14px; overflow: auto; }
+.vuln-card { border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; }
+.vuln-card-head { display: flex; align-items: center; gap: 8px; }
+.vuln-id { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; }
+a.vuln-id { color: var(--accent); text-decoration: none; }
+a.vuln-id:hover { text-decoration: underline; }
+.vuln-title { margin: 4px 0; font-size: 13px; }
+.vuln-fix { font-size: 12px; }
+.vuln-fixed { color: var(--low); font-family: ui-monospace, Menlo, Consolas, monospace; }

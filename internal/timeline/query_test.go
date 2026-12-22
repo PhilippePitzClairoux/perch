@@ -122,6 +122,12 @@ func TestServerServesConsole(t *testing.T) {
 	if js := httpGet(t, base+"/app.js"); !strings.Contains(js, "renderSqlCharts") {
 		t.Fatal("app.js not served with the new charts")
 	}
+	if idx := httpGet(t, base+"/"); !strings.Contains(idx, "vulnModal") {
+		t.Fatal("index.html missing the vulnerability drill-down modal")
+	}
+	if js := httpGet(t, base+"/app.js"); !strings.Contains(js, "openVulnDetail") {
+		t.Fatal("app.js missing the vulnerability drill-down logic")
+	}
 	req, _ := http.NewRequest("POST", base+"/api/query",
 		strings.NewReader(`{"sql":"SELECT kind, count(*) c FROM events GROUP BY kind"}`))
 	req.Header.Set("Content-Type", "application/json")
