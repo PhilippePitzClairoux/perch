@@ -17,7 +17,7 @@ Directories are searched recursively for `*.yml` / `*.yaml`. One file can hold s
 ```yaml
 id: SUDO_SHELL_ESCAPE                 # required, unique, letters/digits/_ . -
 name: Root shell spawned from a pager or editor
-description: optional free text
+description: what it means when this fires   # shown with the alert in the console
 severity: high                        # info|low|medium (default)|high|critical
 mitre: [T1548.003]
 enabled: true                         # set false to keep a rule on disk but off

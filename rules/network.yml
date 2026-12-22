@@ -3,6 +3,10 @@
 
 id: LATERAL_SSH_SWEEP
 name: One process connecting to SSH on many internal hosts
+description: >
+  One process connected to SSH on at least ten internal machines within a
+  minute. Attackers and worms do this to spread through a network. Ansible and
+  similar administration tools look the same.
 severity: high
 mitre: [T1021.004, T1046]
 event: net
@@ -21,6 +25,10 @@ message: "{name} connected to SSH on {count} distinct internal hosts in 60s"
 ---
 id: DOWNLOADER_ODD_PORT
 name: curl/wget to a public address on a non-web port
+description: >
+  curl or wget contacted a public address on a port that is not normally used
+  for the web. Malware is often fetched from such improvised servers. Some
+  legitimate services also use unusual ports.
 severity: low
 mitre: [T1105, T1571]
 event: net
@@ -36,6 +44,11 @@ message: "{comm} fetching from {dst}:{dst_port}: {cmdline}"
 ---
 id: INTERPRETER_LISTENING_PUBLICLY
 name: Scripting runtime listening on all interfaces
+description: >
+  A Python, Perl, Ruby or PHP program accepts connections on all network
+  interfaces, so other machines can reach it. It may be a backdoor or a quick
+  file server. Development servers and real applications in these languages
+  cause it too.
 severity: medium
 mitre: [T1571]
 event: net
@@ -68,6 +81,11 @@ dedup_key: "{pid}|{dst}"
 ---
 id: CRYPTO_MINING_POOL_CONNECT
 name: Connection to a common cryptocurrency mining pool port
+description: >
+  A program connected to a public address on a port that cryptocurrency mining
+  pools often use. Unwanted miners burn your processor time and mean that
+  someone could run programs here. The port alone is no proof, as other
+  services use the same numbers.
 severity: medium
 mitre: [T1496]
 event: net
@@ -83,6 +101,10 @@ dedup_key: "{pid}|{dst_port}"
 ---
 id: TOR_NETWORK_CONNECT
 name: Connection to a Tor relay or control port
+description: >
+  A program connected to a port used by the Tor anonymity network. Malware
+  uses Tor to hide who controls it. Expected if someone here uses Tor or Tor
+  Browser.
 severity: medium
 mitre: [T1090.003]
 event: net

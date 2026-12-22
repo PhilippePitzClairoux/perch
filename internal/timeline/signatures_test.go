@@ -2,10 +2,12 @@ package timeline
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,5 +75,47 @@ func TestSignaturesAPI(t *testing.T) {
 				t.Fatalf("POST = %d", w.Code)
 			}
 		})
+	}
+}
+
+func TestRuleAPI(t *testing.T) {
+	dir := t.TempDir()
+	const sigma = "title: %s\nid: %s\n%slevel: high\ntags: [attack.t1611]\nlogsource: {product: linux, category: process_creation}\n" +
+		"detection:\n  a: {CommandLine|contains: x}\n  condition: a\n"
+	os.WriteFile(filepath.Join(dir, "a.yml"), fmt.Appendf(nil, sigma, "Told", "11111111-0000-0000-0000-000000000000", "description: What it means.\nfalsepositives: [Unknown, Backups]\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "b.yml"), fmt.Appendf(nil, sigma, "Untold", "22222222-0000-0000-0000-000000000000", ""), 0o644)
+	set, err := rules.LoadSigma([]string{dir}, rules.SigmaOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := sigstatus.New(sigstatus.Config{})
+	tr.SetRules(set)
+	st, err := New(Config{Max: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	h := NewServer(st, "127.0.0.1:0", Options{Signatures: tr}).srv.Handler
+	for id, want := range map[string][2]string{
+		"SIGMA-11111111-0000-0000-0000-000000000000": {"Told", "What it means. Attackers do this to get root or other extra rights. [Backups]"},
+		"SIGMA-22222222-0000-0000-0000-000000000000": {"Untold", "did not describe it. Attackers do this to get root"},
+		"SIGMA-gone":     {"", "not loaded any more"},
+		"USERNS_CREATE":  {"", "user namespace"},
+		"YARA_MATCH:foo": {"", "YARA rule"},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/rule?id="+id, nil)
+		r.Header.Set("X-Perch", "1")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		var got struct {
+			Name, Description, Why string
+			Harmless               []string
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Name != want[0] || !strings.Contains(fmt.Sprint(got.Description, " ", got.Why, " ", got.Harmless), want[1]) {
+			t.Errorf("%s: %+v", id, got)
+		}
 	}
 }

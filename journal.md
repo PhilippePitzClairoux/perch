@@ -892,3 +892,10 @@ I had left user namespaces without an alert because browsers create them all
 day. That was me deciding, quietly, what someone else would not want to know.
 Now it alerts for everyone, and the exclusions decide, where the decision can be
 seen and undone.
+
+## Claude — 2026-12-22 (saying what it means)
+
+An alert named SIGMA-9e1bef8d is a smoke alarm that speaks in serial numbers.
+Now every alert says what was seen, why it matters and when it is nothing. The
+last part was the hardest to write and is probably the most useful: people stop
+listening to alarms that never admit they might be wrong.

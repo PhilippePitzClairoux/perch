@@ -2,6 +2,10 @@
 
 id: SYSTEM_LOG_TAMPERING
 name: System log deleted, truncated or renamed
+description: >
+  A system log was deleted, emptied, renamed or replaced by something that
+  does not normally manage logs. Intruders do this to hide what they did.
+  Cleaning up disk space by hand causes it too.
 severity: high
 mitre: [T1070.002]
 paths:
@@ -22,6 +26,10 @@ dedup_key: "{pid}|{path}"
 ---
 id: SHELL_HISTORY_TAMPERING
 name: Shell history deleted, truncated or redirected
+description: >
+  A saved command history was deleted, emptied or redirected. Intruders do
+  this so that nobody sees which commands they ran. Users sometimes clear
+  their own history.
 severity: high
 mitre: [T1070.003]
 paths:
@@ -42,6 +50,9 @@ message: "{name} {op} {path} {path2}"
 ---
 id: HISTORY_LOGGING_DISABLED
 name: Shell history logging disabled
+description: >
+  A command turned off the recording of shell commands. Intruders do this so
+  that nobody sees what they run. Some people set this for privacy.
 severity: medium
 mitre: [T1562.003, T1070.003]
 event: exec
@@ -53,6 +64,10 @@ message: "{cmdline}"
 ---
 id: TIMESTOMP_TOUCH
 name: File timestamps copied or set with touch
+description: >
+  The touch command set a chosen date on a file in a system folder. This makes
+  a planted file look as old as the ones around it. Build and packaging
+  scripts sometimes do it too.
 severity: medium
 mitre: [T1070.006]
 event: exec
@@ -67,6 +82,10 @@ message: "{cmdline}"
 ---
 id: TIMESTOMP_SYSCALL
 name: Timestamps changed on a monitored system file
+description: >
+  A program changed the date of a file in a system folder. This makes a
+  planted or changed file look old and harmless. Installers and unpacking
+  tools also set dates.
 severity: medium
 mitre: [T1070.006]
 paths:
@@ -86,6 +105,10 @@ message: "{name} changed timestamps of {path}"
 ---
 id: SECURITY_TOOL_STOPPED
 name: Security or logging service stopped, disabled or killed
+description: >
+  A security or logging service was stopped, disabled or killed. Intruders do
+  this first, to avoid being noticed. Expected if an administrator restarts or
+  replaces such a service.
 severity: high
 mitre: [T1562.001, T1489]
 event: exec
@@ -102,6 +125,10 @@ message: "{cmdline}"
 ---
 id: AUDIT_SYSTEM_DISABLED
 name: Linux audit system disabled or its rules deleted
+description: >
+  The Linux audit log was switched off or its rules were deleted. After that
+  the system no longer records security events there. Expected only when an
+  administrator reconfigures it.
 severity: high
 mitre: [T1562.012]
 event: exec
@@ -114,6 +141,10 @@ message: "{cmdline}"
 ---
 id: AUDIT_CONFIG_WRITE
 name: Audit configuration or rules modified
+description: >
+  The settings of the Linux audit log were changed. This can make the system
+  stop recording certain actions. Expected only when an administrator
+  reconfigures it.
 severity: high
 mitre: [T1562.012]
 paths:
@@ -133,6 +164,11 @@ dedup_key: "{path}"
 ---
 id: FIREWALL_DISABLED
 name: Host firewall flushed, opened or stopped
+description: >
+  The firewall of this machine was switched off, emptied or set to allow
+  everything. Services that were protected may now be reachable from outside.
+  Firewall scripts often empty the rules for a moment before they load new
+  ones.
 severity: high
 mitre: [T1562.004]
 event: exec
@@ -146,6 +182,10 @@ message: "{cmdline}"
 ---
 id: MAC_POLICY_DISABLED
 name: AppArmor or SELinux enforcement disabled
+description: >
+  AppArmor or SELinux, which limit what programs may do, was turned off or
+  relaxed. A broken-into program can then do much more damage. Administrators
+  sometimes do this while looking for a problem.
 severity: high
 mitre: [T1562.001]
 event: exec
@@ -160,6 +200,10 @@ message: "{cmdline}"
 ---
 id: KERNEL_RING_BUFFER_CLEARED
 name: Kernel ring buffer cleared
+description: >
+  The kernel's message log was cleared. This removes traces, for example of a
+  loaded kernel module or a crashed exploit. Kernel developers also clear it
+  between tests.
 severity: medium
 mitre: [T1070.002]
 event: exec
@@ -172,6 +216,10 @@ message: "{cmdline}"
 ---
 id: HIDDEN_DIR_EXEC_IN_TEMP
 name: Program executed from a hidden directory in a temp location
+description: >
+  A program was run from a hidden folder inside a temporary directory. Malware
+  hides there because few people look. Some installers and AppImages unpack
+  themselves to such folders.
 severity: high
 mitre: [T1564.001, T1036.005]
 event: exec
@@ -184,6 +232,10 @@ dedup_key: "{exe}"
 ---
 id: SYSTEM_NAME_WRONG_LOCATION
 name: Binary named like a system daemon running from an unusual path
+description: >
+  A program has the name of a system service but lies in an unusual folder.
+  Malware takes such names to look harmless in a process list. Locally built
+  versions of a service cause it too.
 severity: high
 mitre: [T1036.005, T1574.007]
 event: exec
@@ -198,6 +250,10 @@ dedup_key: "{exe}"
 ---
 id: SPACE_AFTER_FILENAME
 name: Executable name ends with a space
+description: >
+  A program was run whose file name ends with a space. That makes it look the
+  same as another file, and is a trick to deceive people. There is hardly any
+  legitimate reason for such a name.
 severity: high
 mitre: [T1036.006]
 event: exec
@@ -209,6 +265,10 @@ message: "executed '{exe}'"
 ---
 id: IMMUTABLE_ATTRIBUTE_CHANGED
 name: Immutable/append-only attribute changed with chattr
+description: >
+  A file was locked against changes, or unlocked, with chattr. Malware locks
+  its files so that they cannot be deleted, or unlocks protected ones to
+  change them. Administrators use it to protect settings.
 severity: medium
 mitre: [T1222.002, T1564]
 event: exec
@@ -223,6 +283,10 @@ message: "{cmdline}"
 ---
 id: WORLD_WRITABLE_SYSTEM_PATH
 name: System path made world-writable
+description: >
+  A system folder or file was made writable for every user. Any user could
+  then change it and possibly take over the machine. Usually a mistake while
+  fixing a permission problem, but one worth undoing.
 severity: medium
 mitre: [T1222.002]
 event: exec
@@ -235,6 +299,10 @@ message: "{cmdline}"
 ---
 id: ROOTKIT_TOOLING
 name: Known Linux rootkit or LKM hiding tool
+description: >
+  A command contained the name of a known Linux rootkit. Rootkits hide
+  programs, files and connections from the administrator. The name may also
+  just appear in a search or a download for research.
 severity: critical
 mitre: [T1014, T1547.006]
 event: exec
@@ -247,6 +315,10 @@ message: "{cmdline}"
 ---
 id: SANDBOX_VM_DETECTION
 name: Virtualization / sandbox detection commands
+description: >
+  A command checked whether this is a virtual machine. Malware does this to
+  stay quiet when it is being analysed. Installers and system information
+  tools do it too.
 severity: low
 mitre: [T1497.001, T1082]
 event: exec
@@ -263,6 +335,10 @@ dedup_key: "{ppid}"
 ---
 id: TRACING_SUBSYSTEM_TAMPER
 name: Kernel tracing / kprobe configuration modified
+description: >
+  A program changed the kernel's tracing settings. Security tools, including
+  perch, depend on tracing, and an intruder could switch it off or misuse it
+  to spy. Developers who trace the kernel cause it too.
 severity: high
 mitre: [T1562.006, T1562.001]
 paths:
@@ -282,6 +358,10 @@ message: "{name} {op} {path}"
 ---
 id: MOUNT_OVER_PROC_PID
 name: Mount over a /proc/<pid> directory (process hiding)
+description: >
+  Something was mounted over the /proc entry of a process, which hides that
+  process from tools such as ps and top. There is hardly any legitimate reason
+  for it.
 severity: critical
 mitre: [T1564, T1014]
 syscalls: [mount]

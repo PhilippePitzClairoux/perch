@@ -197,6 +197,7 @@ func NewServer(store *Store, addr string, opt Options) *Server {
 	mux.HandleFunc("/api/browser", s.handleBrowser)
 	mux.HandleFunc("/api/hosts", s.handleHosts)
 	mux.HandleFunc("/api/signatures", s.handleSignatures)
+	mux.HandleFunc("/api/rule", s.handleRule)
 	mux.HandleFunc("/api/settings", s.handleSettings)
 	mux.HandleFunc("/api/restart", s.handleRestart)
 	mux.HandleFunc("/api/series", s.handleSeries)

@@ -2,6 +2,10 @@
 
 id: SETUID_BIT_SET_SYSCALL
 name: setuid/setgid bit set with chmod
+description: >
+  A file was changed so that whoever starts it gets the rights of its owner,
+  often root. An intruder can leave a way back to root like this. Expected for
+  a few system programs and during installation.
 severity: high
 mitre: [T1548.001, T1222.002]
 syscalls: [chmod, fchmodat, fchmodat2]
@@ -21,6 +25,10 @@ message: "{name} set setuid/setgid bits ({syscall}): {cmdline}"
 ---
 id: SUDOEDIT_HEAP_OVERFLOW
 name: sudoedit invoked like CVE-2021-3156 (Baron Samedit)
+description: >
+  sudoedit was started in the way that attacks an old hole in sudo
+  (CVE-2021-3156), which gives root. Normal use does not look like this. Make
+  sure that sudo is up to date.
 severity: critical
 mitre: [T1068]
 event: exec
@@ -35,6 +43,10 @@ message: "{cmdline}"
 ---
 id: PKEXEC_EMPTY_ARGV
 name: pkexec executed without argv (CVE-2021-4034 PwnKit)
+description: >
+  pkexec was started in the way that attacks an old hole in it (CVE-2021-4034,
+  PwnKit), which gives root. Normal programs never do this. Make sure that
+  polkit is up to date.
 severity: critical
 mitre: [T1068]
 event: exec
@@ -47,6 +59,10 @@ message: "pkexec with argc=0 from {parent.name} ({parent.cmdline})"
 ---
 id: DANGEROUS_CAPABILITY_SET
 name: Privileged file capability granted with setcap
+description: >
+  A program file was given part of the rights of root. Whoever can run it may
+  be able to take over the system. Some tools need such a right, for example
+  for tracing or backups.
 severity: high
 mitre: [T1548]
 event: exec
@@ -61,6 +77,11 @@ message: "{cmdline}"
 ---
 id: USERNS_ROOT_BY_UNPRIVILEGED
 name: Unprivileged user maps itself to root in a new user namespace
+description: >
+  A normal user started a shell or program that is root inside its own
+  separate environment. That is not root on this system, but it opens parts of
+  the kernel that exploits need. Container tools and developers use it as
+  well.
 severity: medium
 mitre: [T1068, T1611]
 event: exec
@@ -75,6 +96,10 @@ message: "{user}: {cmdline}"
 ---
 id: CGROUP_RELEASE_AGENT_ESCAPE
 name: cgroup release_agent abuse (container escape)
+description: >
+  A command uses release_agent, a kernel feature that runs a program on the
+  host. It is a well-known way to break out of a container. There is hardly
+  any other use for it.
 severity: critical
 mitre: [T1611]
 event: exec
@@ -86,6 +111,10 @@ message: "{cmdline}"
 ---
 id: KERNEL_HELPER_PATH_WRITE
 name: core_pattern / modprobe / uevent helper path overwritten
+description: >
+  A setting was changed that tells the kernel which program to run as root in
+  certain situations, such as a crash. Exploits and container escapes point it
+  at their own program. Crash reporting tools change it too.
 severity: critical
 mitre: [T1611, T1068]
 paths:
@@ -104,6 +133,10 @@ message: "{name} wrote {path}"
 ---
 id: DOCKER_SOCKET_ABUSE
 name: Container runtime API reached directly over its socket
+description: >
+  A command controls Docker or a similar service directly through its socket.
+  Whoever can do this is effectively root on the machine. Some administration
+  scripts do it on purpose.
 severity: high
 mitre: [T1611, T1552.007]
 event: exec
@@ -115,6 +148,10 @@ message: "{cmdline}"
 ---
 id: PROC_MEM_WRITE
 name: Another process's memory written through /proc/<pid>/mem
+description: >
+  A program opened the memory of a process for writing. That can inject code
+  into a trusted program. Debuggers and some language runtimes do it
+  legitimately.
 severity: critical
 mitre: [T1055.009]
 paths:
@@ -131,6 +168,10 @@ message: "{name} opened {path} for writing"
 ---
 id: PTRACE_RESTRICTION_RELAXED
 name: Kernel hardening sysctl weakened
+description: >
+  A kernel protection setting was changed. These settings make exploits harder
+  and keep programs from spying on each other. Developers sometimes relax them
+  for debugging; set them back afterwards.
 severity: high
 mitre: [T1562.001, T1055.008]
 paths:

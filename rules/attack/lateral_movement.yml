@@ -2,6 +2,10 @@
 
 id: SSH_PASSWORD_ON_CMDLINE
 name: SSH used with a password on the command line
+description: >
+  sshpass was used to log in with a password from a script. Attackers use it
+  to try passwords or spread to other machines. In your own scripts it is a
+  risk, too, as others may see the password; keys are safer.
 severity: medium
 mitre: [T1021.004, T1078]
 event: exec
@@ -14,6 +18,10 @@ dedup_key: "{ppid}"
 ---
 id: SSH_NONINTERACTIVE_SPRAY
 name: Non-interactive SSH to many hosts with host key checking disabled
+description: >
+  Several SSH connections without the check of the server's identity were made
+  in a short time. Worms spread like this. Automation scripts often use the
+  same options.
 severity: medium
 mitre: [T1021.004]
 event: exec
@@ -27,6 +35,10 @@ message: "{count} SSH sessions with host key checking disabled from {parent.name
 ---
 id: TOOL_PUSHED_TO_REMOTE_TEMP
 name: File copied to a remote host's temp directory
+description: >
+  A file was copied into a temporary folder on another machine. Attackers
+  bring their tools to the next machine this way. Administrators copy files
+  there as well.
 severity: low
 mitre: [T1570]
 event: exec
@@ -40,6 +52,10 @@ dedup_key: "{ppid}"
 ---
 id: REMOTE_EXEC_FRAMEWORK
 name: Remote execution framework used
+description: >
+  A tool that runs commands on many other machines was started. Attackers use
+  Impacket and similar tools to spread. pssh and pdsh are also normal
+  administration tools.
 severity: medium
 mitre: [T1021, T1072]
 event: exec

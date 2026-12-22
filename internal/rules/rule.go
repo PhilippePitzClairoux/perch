@@ -47,6 +47,9 @@ type Rule struct {
 	Format string
 	// Tags are the rule's own labels (Sigma rules only).
 	Tags []string
+	// Harmless lists what else can cause an alert, according to the author
+	// (Sigma rules only).
+	Harmless []string
 	// Partial says which part of the rule cannot be checked, if any.
 	Partial string
 }

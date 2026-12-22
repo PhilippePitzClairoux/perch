@@ -539,7 +539,7 @@ cmd/perch            CLI (run, scan, quarantine, block, intel, mitre, stop)
 
 ### Adding a rule
 
-Write a YAML rule if you can ([RULES.md](RULES.md)). For a Go rule, implement `detect.Rule` (`Meta()`) plus one or more of `ExecRule`, `NetRule`, `SyscallRule`, `FileRule`, `SecurityRule` or `AnyRule`, then add it to `DefaultRules()` in `internal/detect/rules.go`. If a rule needs a syscall's arguments, add the syscall to `defaultWatch()` in `cmd/perch/run.go`. It is then sent to userspace as an `event.Syscall`.
+Write a YAML rule if you can ([RULES.md](RULES.md)). Give it a `description` that a non-expert understands: the console shows it with every alert. For a Go rule, implement `detect.Rule` (`Meta()`) plus one or more of `ExecRule`, `NetRule`, `SyscallRule`, `FileRule`, `SecurityRule` or `AnyRule`, then add it to `DefaultRules()` in `internal/detect/rules.go` and describe it in `internal/detect/descriptions.go`. If a rule needs a syscall's arguments, add the syscall to `defaultWatch()` in `cmd/perch/run.go`. It is then sent to userspace as an `event.Syscall`.
 
 ## Design notes & limitations
 

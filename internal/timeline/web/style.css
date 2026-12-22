@@ -105,6 +105,8 @@ td.summary { white-space: pre-wrap; word-break: break-word; max-width: 60ch; }
 .detail.hidden { display: none; }
 .close { position: absolute; top: 8px; right: 10px; padding: 2px 9px; font-size: 16px; }
 .detail h3 { margin: 0 0 8px; font-size: 14px; }
+.detail .about { line-height: 1.5; }
+.detail .about p { margin: 0 0 10px; }
 .kv { display: grid; grid-template-columns: 110px 1fr; gap: 2px 10px; margin-bottom: 12px; }
 .kv div.k { color: var(--muted); }
 .kv div.v { word-break: break-word; white-space: pre-wrap; }

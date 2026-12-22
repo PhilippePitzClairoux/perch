@@ -2,6 +2,10 @@
 
 id: SENSITIVE_DATA_ARCHIVED_TO_TEMP
 name: Sensitive directories archived into a temp location
+description: >
+  Files from places such as /etc, /home or a database directory were packed
+  into an archive in a temporary folder. Attackers collect data like this
+  before they copy it out. Manual backups look the same.
 severity: medium
 mitre: [T1560.001, T1074.001, T1005, T1119]
 event: exec
@@ -19,6 +23,10 @@ message: "{cmdline}"
 ---
 id: SCREEN_CAPTURE
 name: Screen captured from a script or remote session
+description: >
+  A tool that takes screenshots or records the screen was started from outside
+  the normal desktop. Spyware does this to see what you do. Your own
+  screenshot scripts and key bindings can cause it too.
 severity: medium
 mitre: [T1113]
 event: exec
@@ -37,6 +45,10 @@ dedup_key: "{ppid}"
 ---
 id: AUDIO_VIDEO_CAPTURE
 name: Microphone or camera recorded from a script or remote session
+description: >
+  A tool that records from the microphone or camera was started from outside
+  the normal desktop applications. It could be used to listen in or watch.
+  Your own recording scripts can cause it.
 severity: medium
 mitre: [T1123, T1125]
 event: exec
@@ -53,6 +65,9 @@ dedup_key: "{ppid}"
 ---
 id: CLIPBOARD_READ_FROM_SCRIPT
 name: Clipboard contents read outside an interactive desktop
+description: >
+  A script read the clipboard. It often holds passwords or other things you
+  just copied. Many harmless desktop scripts read it as well.
 severity: low
 mitre: [T1115]
 event: exec
@@ -71,6 +86,10 @@ dedup_key: "{ppid}"
 ---
 id: DATABASE_DUMPED_TO_TEMP
 name: Database dumped into a temp location or piped to the network
+description: >
+  The content of a database was exported to a temporary folder or straight to
+  a network tool. This is a common way to steal data. Manual exports by an
+  administrator look the same.
 severity: medium
 mitre: [T1005, T1074.001]
 event: exec

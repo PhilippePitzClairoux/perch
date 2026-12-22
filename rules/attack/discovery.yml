@@ -5,6 +5,10 @@
 
 id: PRIVESC_ENUMERATION_SCRIPT
 name: Privilege escalation enumeration script
+description: >
+  A script that searches the system for ways to become root, such as LinPEAS,
+  was started. Intruders run these right after they get in. Expected only
+  during a security test.
 severity: high
 mitre: [T1082, T1083, T1069.001, T1518]
 event: exec
@@ -17,6 +21,10 @@ message: "{cmdline}"
 ---
 id: SUID_BINARY_SEARCH
 name: Search for setuid/setgid or capability binaries
+description: >
+  A command searched for programs that run with special rights. Intruders look
+  for one they can misuse to become root. Security checks by an administrator
+  do the same.
 severity: medium
 mitre: [T1083, T1548.001]
 event: exec
@@ -33,6 +41,10 @@ dedup_key: "{ppid}"
 ---
 id: NETWORK_SCANNER
 name: Network scanning tool executed
+description: >
+  A tool that searches a network for machines and open ports, such as nmap,
+  was started. Intruders use it to find their next target. Administrators use
+  it to check their own network.
 severity: medium
 mitre: [T1046, T1018]
 event: exec
@@ -47,6 +59,10 @@ dedup_key: "{ppid}|{name}"
 ---
 id: SECURITY_SOFTWARE_DISCOVERY
 name: Processes or services searched for security software
+description: >
+  A command looked for security software on this machine. Intruders want to
+  know what could detect them. Checking on such a service yourself looks the
+  same.
 severity: medium
 mitre: [T1518.001]
 event: exec
@@ -61,6 +77,10 @@ dedup_key: "{ppid}"
 ---
 id: CONTAINER_ENVIRONMENT_DISCOVERY
 name: Container or cluster environment probed
+description: >
+  A command checked whether it runs in a container, or what it may do in a
+  Kubernetes cluster. Intruders do this to plan their next step. Many start-up
+  scripts make the same check.
 severity: low
 mitre: [T1613, T1082]
 event: exec
@@ -77,6 +97,10 @@ dedup_key: "{ppid}"
 ---
 id: KUBERNETES_SECRETS_LISTED
 name: Kubernetes secrets read with kubectl
+description: >
+  Secrets such as passwords and tokens were read from a Kubernetes cluster.
+  Whoever sees them can use the services they belong to. Cluster
+  administrators do this in their normal work.
 severity: high
 mitre: [T1552.007, T1613]
 event: exec
@@ -89,6 +113,10 @@ message: "{cmdline}"
 ---
 id: EXTERNAL_IP_LOOKUP
 name: Public IP address / geolocation lookup
+description: >
+  A command asked a website for the public address of this machine. Malware
+  does this to report where it runs. Dynamic DNS scripts and curious users do
+  it too.
 severity: medium
 mitre: [T1016, T1614]
 event: exec
@@ -101,6 +129,10 @@ dedup_key: "{ppid}"
 ---
 id: PASSWORD_POLICY_DISCOVERY
 name: Password policy inspected
+description: >
+  A command looked up the rules for passwords on this system. That helps to
+  guess passwords without locking accounts. Administrators check these
+  settings too.
 severity: low
 mitre: [T1201]
 event: exec
@@ -115,6 +147,10 @@ dedup_key: "{ppid}"
 ---
 id: ACCOUNT_ENUMERATION
 name: Local accounts and groups enumerated
+description: >
+  A command listed the users or groups of this system. Intruders do this to
+  find accounts worth attacking. It is also very common in scripts and daily
+  administration.
 severity: low
 mitre: [T1087.001, T1069.001]
 event: exec
@@ -133,6 +169,10 @@ dedup_key: "{ppid}"
 ---
 id: PING_SWEEP
 name: Many hosts pinged in a short time
+description: >
+  Many different addresses were pinged within seconds from the same place.
+  This finds out which machines exist on a network. Monitoring scripts do it
+  as well.
 severity: medium
 mitre: [T1018]
 event: exec
@@ -145,6 +185,9 @@ message: "{count} distinct ping targets from {parent.name}({ppid})"
 ---
 id: SERVICE_ENUMERATION
 name: Running services enumerated
+description: >
+  A command listed the services on this machine. Intruders do this to find
+  something to attack or switch off. It is also everyday administration.
 severity: low
 mitre: [T1007]
 event: exec
@@ -164,6 +207,10 @@ dedup_key: "{ppid}"
 ---
 id: SENSITIVE_FILE_SEARCH
 name: File system searched for keys, wallets or secrets
+description: >
+  A command searched large parts of the disk for keys, passwords or wallets.
+  Intruders do this to find login data. A developer looking for a file of
+  their own can cause it too.
 severity: medium
 mitre: [T1083, T1552.001, T1552.004]
 event: exec
@@ -180,6 +227,10 @@ dedup_key: "{ppid}"
 ---
 id: NETWORK_CONNECTIONS_DISCOVERY
 name: Network connections listed from a non-interactive context
+description: >
+  A program, not a person at a shell, listed the network connections of this
+  machine. Intruders do this to find other systems to attack. Monitoring
+  scripts do it too.
 severity: low
 mitre: [T1049]
 event: exec

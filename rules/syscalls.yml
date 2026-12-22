@@ -23,6 +23,10 @@ message: "{name} called userfaultfd as uid {uid}"
 ---
 id: PROCESS_VM_WRITEV
 name: Cross-process memory write
+description: >
+  A program wrote directly into the memory of another one. That can inject
+  code into a trusted program or change what it does. Debuggers, some game
+  tools and sandboxes do this legitimately.
 severity: high
 mitre: [T1055]
 syscalls: [process_vm_writev]
@@ -38,6 +42,10 @@ dedup_key: "{pid}|{arg0}"
 ---
 id: KEXEC_LOAD
 name: New kernel loaded via kexec
+description: >
+  A program loaded a new kernel to be started without a normal reboot. This
+  skips the checks of the boot process and can put a manipulated kernel in
+  place. Expected for crash dump services (kdump) and fast reboots.
 severity: critical
 mitre: [T1014, T1542]
 syscalls: [kexec_load, kexec_file_load]
@@ -50,6 +58,10 @@ message: "{syscall} called by {name} ({cmdline})"
 ---
 id: NAMESPACE_JOIN
 name: Process joined another namespace (setns)
+description: >
+  A process moved into another namespace, for example that of a container or
+  of the host. It is how container tools work, and also a step in escaping
+  from a container.
 severity: low
 mitre: [T1611]
 syscalls: [setns]

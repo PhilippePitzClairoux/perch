@@ -444,3 +444,44 @@ var catalog = []Technique{
 	t("T1491", "Defacement", im),
 	t("T1491.001", "Internal Defacement", im),
 }
+
+// purposes says in plain words what an attacker wants to achieve with each
+// tactic. "stealth" and "defense-impairment" are the parts that newer versions
+// of ATT&CK split defense-evasion into.
+var purposes = map[string]string{
+	"reconnaissance":       "to collect information about a target",
+	"resource-development": "to prepare tools for an attack",
+	"initial-access":       "to get into a system",
+	"execution":            "to run their own commands or programs",
+	"persistence":          "to keep access even after a restart",
+	"privilege-escalation": "to get root or other extra rights",
+	"defense-evasion":      "to avoid being noticed",
+	"stealth":              "to avoid being noticed",
+	"defense-impairment":   "to weaken protection and monitoring",
+	"credential-access":    "to steal passwords or keys",
+	"discovery":            "to find out more about the system and its surroundings",
+	"lateral-movement":     "to spread to other machines",
+	"collection":           "to gather data worth stealing",
+	"command-and-control":  "to control the machine from outside",
+	"exfiltration":         "to copy data out",
+	"impact":               "to destroy or misuse the system or its data",
+}
+
+// Purpose says what an attacker wants with the given tactics (short names), as
+// in "Attackers do this to ...". It is "" if none is known.
+func Purpose(tactics []string) string {
+	var out []string
+	for _, t := range tactics {
+		if p := purposes[t]; p != "" && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	switch n := len(out); n {
+	case 0:
+		return ""
+	case 1:
+		return "Attackers do this " + out[0] + "."
+	default:
+		return "Attackers do this " + strings.Join(out[:n-1], ", ") + " or " + out[n-1] + "."
+	}
+}

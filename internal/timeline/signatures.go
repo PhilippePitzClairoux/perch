@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
+	"github.com/perch/perch/internal/detect"
+	"github.com/perch/perch/internal/mitre"
 	"github.com/perch/perch/internal/scan"
 	"github.com/perch/perch/internal/sigstatus"
 )
@@ -149,4 +152,50 @@ func (s *Server) handleSignatures(w http.ResponseWriter, r *http.Request) {
 		resp.HitsError = true
 	}
 	writeJSON(w, resp)
+}
+
+// handleRule explains the rule with the given ID. Alerts do not carry the
+// description, so this also works for old ones.
+func (s *Server) handleRule(w http.ResponseWriter, r *http.Request) {
+	id := r.URL.Query().Get("id")
+	rule, loaded := s.opt.Signatures.Rule(id)
+	resp := struct {
+		ID          string   `json:"id"`
+		Name        string   `json:"name,omitempty"`
+		Description string   `json:"description"`
+		Why         string   `json:"why,omitempty"`      // for rules written elsewhere
+		Harmless    []string `json:"harmless,omitempty"` // known false positives
+	}{ID: id, Name: rule.Name, Description: strings.TrimSpace(rule.Description), Harmless: rule.Harmless}
+	if rule.Engine == sigstatus.Sigma || rule.Engine == sigstatus.Yara || resp.Description == "" {
+		resp.Why = mitre.Purpose(tactics(rule))
+	}
+	if resp.Description == "" {
+		resp.Description = detect.Describe(id)
+	}
+	if resp.Description == "" && loaded {
+		resp.Description = "The author of this rule did not describe it."
+	} else if resp.Description == "" {
+		resp.Description = "The rule behind this alert is not loaded any more, so there is no description of it."
+	}
+	writeJSON(w, resp)
+}
+
+// tactics returns the ATT&CK tactics a rule is tagged with, or else those of
+// its techniques.
+func tactics(rule sigstatus.Rule) []string {
+	var out []string
+	for _, t := range rule.Tags {
+		if t, ok := strings.CutPrefix(strings.ToLower(t), "attack."); ok && mitre.Purpose([]string{t}) != "" {
+			out = append(out, t)
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+	for _, id := range rule.MITRE {
+		if t, ok := mitre.Lookup(id); ok {
+			out = append(out, t.Tactics...)
+		}
+	}
+	return out
 }

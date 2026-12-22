@@ -4,6 +4,10 @@
 
 id: SERVER_SPAWNS_DOWNLOADER
 name: Network service spawned a downloader or network tool (exploitation)
+description: >
+  A web server, database or similar service started a shell, download or
+  network tool. This often means that an attacker is running commands through
+  a security hole in it. Some web applications call such tools on purpose.
 severity: high
 mitre: [T1190, T1105]
 event: exec
@@ -21,6 +25,10 @@ message: "{parent.name}({ppid}) spawned {name}: {cmdline}"
 ---
 id: DATABASE_SPAWNS_PROCESS
 name: Database server spawned a process (COPY PROGRAM / UDF / module abuse)
+description: >
+  A database server started another program. Databases rarely do this, but
+  attackers can use a stolen database login to run commands. Backup and
+  maintenance extensions may do it too.
 severity: critical
 mitre: [T1190, T1059.004]
 event: exec
@@ -34,6 +42,10 @@ message: "{parent.name} spawned {name}: {cmdline}"
 ---
 id: JAVA_JNDI_EXPLOIT_PATTERN
 name: Process launched with a JNDI / Log4Shell style payload
+description: >
+  A command line contains the text of a Log4Shell attack, which makes
+  vulnerable Java programs load code from a stranger's server. The text can
+  also come from a security scanner that tests for the hole.
 severity: critical
 mitre: [T1190, T1203]
 event: exec
@@ -45,6 +57,10 @@ message: "{cmdline}"
 ---
 id: SSH_LOGIN_AS_SERVICE_ACCOUNT
 name: Interactive SSH session for a system service account
+description: >
+  Someone logged in over SSH with an account meant for a service. Nobody
+  should need that, so the account may have been given a key or password by an
+  intruder. Some setups allow it on purpose.
 severity: high
 mitre: [T1078.001, T1078.003, T1133]
 event: exec

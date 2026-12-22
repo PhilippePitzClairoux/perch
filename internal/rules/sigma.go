@@ -49,7 +49,9 @@ type sigmaSpec struct {
 	Description string   `yaml:"description"`
 	Level       string   `yaml:"level"`
 	Tags        []string `yaml:"tags"`
-	Logsource   struct {
+	// FalsePositives should be a list, but must not make a rule fail.
+	FalsePositives any `yaml:"falsepositives"`
+	Logsource      struct {
 		Product  string `yaml:"product"`
 		Category string `yaml:"category"`
 		Service  string `yaml:"service"`
@@ -222,6 +224,8 @@ func compileSigma(s sigmaSpec, opts SigmaOptions) (*Rule, error) {
 		},
 		Format: "sigma",
 		Tags:   s.Tags,
+
+		Harmless: harmless(s.FalsePositives),
 	}
 	if !idRe.MatchString(r.meta.ID) {
 		r.meta.ID = "SIGMA-" + slug(s.Title)
@@ -680,4 +684,24 @@ func slug(s string) string {
 		return "UNTITLED"
 	}
 	return strings.ToUpper(s)
+}
+
+// harmless returns the useful entries of falsepositives: many rules only say
+// "Unknown".
+func harmless(v any) []string {
+	list, ok := v.([]any)
+	if !ok {
+		list = []any{v}
+	}
+	var out []string
+	for _, x := range list {
+		s, _ := x.(string)
+		s = strings.TrimSpace(s)
+		switch strings.ToLower(strings.TrimRight(s, ".")) {
+		case "", "unknown", "unlikely", "none", "n/a", "rare", "low", "high", "medium":
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
 }

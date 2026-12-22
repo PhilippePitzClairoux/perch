@@ -3,6 +3,10 @@
 
 id: INTERPRETER_SCRIPT_FROM_TMP
 name: Interpreter running a script from a world-writable directory
+description: >
+  A script was run from /tmp, /var/tmp or /dev/shm. Any user can write there,
+  so attackers like to drop their scripts in these places. Installers and
+  build tools do this as well.
 severity: medium
 mitre: [T1059.006, T1059]
 event: exec
@@ -31,6 +35,10 @@ message: "{exe} started with argv[0] disguised as a kernel thread: {cmdline}"
 ---
 id: CRON_SPAWNS_DOWNLOADER
 name: Scheduled task downloading content
+description: >
+  A scheduled job started a download tool such as curl or wget. Malware uses
+  this to fetch itself again after it was removed. Check whether you know the
+  job; backups and update scripts also do this.
 severity: high
 mitre: [T1053.003, T1105]
 event: exec
@@ -63,6 +71,11 @@ message: "root shell via {parent.name} (sudo escape): {parent.cmdline}"
 ---
 id: SERVICE_ACCOUNT_SHELL
 name: Interactive shell under a system service account
+description: >
+  An interactive shell is running under an account meant for a service, such
+  as www-data. Nobody normally logs in with those, so it can mean that the
+  service was broken into. An administrator testing something as that user
+  looks the same.
 severity: medium
 mitre: [T1078.003, T1059.004]
 event: exec

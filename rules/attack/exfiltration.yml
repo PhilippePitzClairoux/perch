@@ -2,6 +2,10 @@
 
 id: CURL_WGET_FILE_UPLOAD
 name: File uploaded with curl or wget
+description: >
+  curl or wget sent a file from this machine to a server. This is a simple way
+  to steal data. Scripts that use web services upload files as well; check
+  where it went.
 severity: medium
 mitre: [T1048, T1567]
 event: exec
@@ -18,6 +22,9 @@ message: "{cmdline}"
 ---
 id: CLOUD_STORAGE_EXFIL_TOOL
 name: Cloud storage sync / upload tool used
+description: >
+  A tool copied files to cloud storage. Data thieves and ransomware groups
+  often use rclone for this. Harmless if it is your own backup or sync.
 severity: medium
 mitre: [T1567.002]
 event: exec
@@ -34,6 +41,10 @@ message: "{cmdline}"
 ---
 id: DATA_PIPED_TO_NETCAT
 name: File or archive streamed to a raw network tool
+description: >
+  A file or archive was sent straight through a raw network connection. This
+  is a simple way to steal data without a trace in web logs. Administrators
+  sometimes copy files between machines like this.
 severity: high
 mitre: [T1048.003, T1041]
 event: exec
@@ -45,6 +56,9 @@ message: "{cmdline}"
 ---
 id: DNS_EXFIL_PATTERN
 name: Data encoded into DNS lookups
+description: >
+  A command puts data into DNS lookups. DNS is allowed almost everywhere, so
+  this smuggles data past firewalls. There is hardly any legitimate use.
 severity: high
 mitre: [T1048, T1071.004, T1132.001]
 event: exec
@@ -56,6 +70,10 @@ message: "{cmdline}"
 ---
 id: DATA_SPLIT_FOR_EXFIL
 name: Archive split into fixed-size chunks in a temp directory
+description: >
+  An archive was cut into pieces in a temporary folder. Data thieves do this
+  so that the uploads are small and stand out less. Splitting a large file for
+  storage looks the same.
 severity: medium
 mitre: [T1030, T1029]
 event: exec

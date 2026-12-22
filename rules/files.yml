@@ -5,6 +5,11 @@
 
 id: CLOUD_CREDENTIALS_READ
 name: Cloud / cluster credentials read by an unexpected program
+description: >
+  A program other than the usual cloud tools read root's AWS, Google Cloud,
+  Azure or Kubernetes credentials. Whoever has these files can act in your
+  cloud account from anywhere. Backup jobs and your own scripts can cause this
+  too.
 severity: high
 mitre: [T1552.001]
 paths:
@@ -24,6 +29,10 @@ dedup_key: "{pid}|{path}"
 ---
 id: K8S_SERVICE_ACCOUNT_TOKEN
 name: Kubernetes service-account token read by a shell tool
+description: >
+  A shell tool such as cat or curl read the token that a pod uses to talk to
+  the Kubernetes API. Applications read it themselves; reading it by hand is a
+  typical step after breaking into a container.
 severity: high
 mitre: [T1528, T1552.007]
 paths:
@@ -40,6 +49,11 @@ message: "{name} read {path} ({cmdline})"
 ---
 id: DOCKER_DAEMON_CONFIG_WRITE
 name: Docker daemon configuration modified
+description: >
+  Something changed a file in /etc/docker. These settings can expose the
+  Docker API to the network or allow untrusted registries, which can give root
+  on the host. Expected when an administrator or a package update changes
+  Docker's setup.
 severity: medium
 mitre: [T1543, T1610]
 paths:

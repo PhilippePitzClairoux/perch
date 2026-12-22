@@ -2,6 +2,10 @@
 
 id: PYTHON_INLINE_EXEC
 name: Python one-liner executing decoded or dynamic code
+description: >
+  Python code given directly on the command line decodes or starts something
+  else. Attackers write it this way so that no file is left behind. Installers
+  and developer tools use the same technique.
 severity: medium
 mitre: [T1059.006, T1140]
 event: exec
@@ -16,6 +20,10 @@ message: "python inline code: {cmdline}"
 ---
 id: SCRIPT_INLINE_SOCKET
 name: Perl/Ruby/PHP/Lua one-liner opening a network socket
+description: >
+  Perl, Ruby, PHP, Lua or Node code given directly on the command line opens a
+  network connection. This is a common form of reverse shell, which gives
+  someone elsewhere control. Quick connection tests look the same.
 severity: high
 mitre: [T1059, T1095]
 event: exec
@@ -31,6 +39,10 @@ message: "{name} inline network code: {cmdline}"
 ---
 id: AWK_SHELL_OR_SOCKET
 name: awk spawning a shell or using /inet sockets
+description: >
+  awk, normally a text tool, was used to start a shell or open a network
+  connection. This is a trick to get around restrictions. There is little
+  legitimate use for it.
 severity: high
 mitre: [T1059.004, T1095]
 event: exec
@@ -44,6 +56,10 @@ message: "awk shell/socket: {cmdline}"
 ---
 id: GTFOBINS_SHELL_ESCAPE
 name: Shell spawned through a GTFOBins-style escape
+description: >
+  An ordinary tool such as find, tar or vim was used in a way that starts a
+  shell. This gets around restrictions, for example when the tool may be run
+  as root. Some scripts use find with a shell legitimately.
 severity: high
 mitre: [T1059.004, T1548]
 event: exec
@@ -55,6 +71,9 @@ message: "shell escape: {cmdline}"
 ---
 id: AT_JOB_SCHEDULED
 name: Job scheduled with at/batch
+description: >
+  A command was scheduled to run later with at or batch. Malware can use this
+  to come back after it was removed. Harmless if you scheduled the job.
 severity: medium
 mitre: [T1053.002]
 event: exec
@@ -68,6 +87,10 @@ message: "{name} job scheduled: {cmdline}"
 ---
 id: SYSTEMD_RUN_TRANSIENT_TIMER
 name: Transient systemd timer or service created with systemd-run
+description: >
+  A temporary service or timer was created with systemd-run. It leaves no file
+  behind, so it is a discreet way to keep something running. Desktop
+  environments and administration scripts use it too.
 severity: medium
 mitre: [T1053.006, T1543.002]
 event: exec
@@ -81,6 +104,10 @@ message: "systemd-run: {cmdline}"
 ---
 id: CRONTAB_INSTALLED_FROM_FILE
 name: Crontab replaced from a file or stdin
+description: >
+  The list of scheduled jobs of a user was replaced from a file or another
+  command. Malware uses this to be started again and again. Setup scripts and
+  administrators do the same.
 severity: medium
 mitre: [T1053.003]
 event: exec
@@ -94,6 +121,11 @@ message: "crontab installed: {cmdline} (cwd {cwd})"
 ---
 id: PRIVILEGED_CONTAINER_START
 name: Container started with host-level privileges
+description: >
+  A container was started with rights that reach beyond it, such as
+  --privileged or access to the whole disk. Anything in such a container can
+  take over the host. Some system tools need it; check that you trust the
+  image.
 severity: high
 mitre: [T1610, T1611]
 event: exec
@@ -109,6 +141,10 @@ message: "privileged container: {cmdline}"
 ---
 id: CONTAINER_EXEC_SHELL
 name: Interactive shell opened inside a container
+description: >
+  Someone opened a shell inside a running container. Intruders do this to look
+  around and change things. It is also how developers and administrators
+  troubleshoot.
 severity: low
 mitre: [T1609]
 event: exec
@@ -123,6 +159,10 @@ message: "container shell: {cmdline}"
 ---
 id: COMPILE_IN_TEMP
 name: Compiler producing output in a world-writable directory
+description: >
+  A program was compiled into a temporary folder. Exploits are often built on
+  the attacked machine like this. Installers and package builds do it all the
+  time.
 severity: low
 mitre: [T1027.004]
 event: exec
@@ -136,6 +176,10 @@ message: "compile into temp dir: {cmdline}"
 ---
 id: COMPILE_BY_SERVICE
 name: Compiler run by a network service (exploit compilation)
+description: >
+  A compiler was started by a web server, database or similar service.
+  Services rarely compile anything, so an attacker may be building an exploit
+  through it. Some Node.js and Java applications compile parts of themselves.
 severity: high
 mitre: [T1027.004, T1190]
 event: exec
@@ -149,6 +193,10 @@ message: "{name} run under a server process: {cmdline}"
 ---
 id: DYNAMIC_LOADER_DIRECT_EXEC
 name: Program executed through the dynamic loader
+description: >
+  A program was started indirectly through the system's loader (ld-linux).
+  This can run files that are not marked as executable or lie on a disk where
+  running programs is forbidden. Some portable applications start this way.
 severity: medium
 mitre: [T1202, T1574]
 event: exec
@@ -164,6 +212,10 @@ message: "binary run via loader (bypasses noexec/exec checks): {cmdline}"
 ---
 id: BUSYBOX_NETWORK_APPLET
 name: busybox network applet (nc/telnetd/httpd) used
+description: >
+  busybox was used as a network tool or server. Attackers use it when nothing
+  else is installed, for example for a backdoor. Expected on small systems and
+  in containers that are built on busybox.
 severity: medium
 mitre: [T1059.004, T1095]
 event: exec
@@ -177,6 +229,10 @@ message: "busybox {argv1}: {cmdline}"
 ---
 id: EXEC_WITH_EMPTY_ARGV
 name: Program executed with an empty argv (PwnKit-style)
+description: >
+  A program was started without even its own name as an argument. Normal
+  programs never do this, but some exploits do, such as PwnKit
+  (CVE-2021-4034), which gives root.
 severity: high
 mitre: [T1068]
 event: exec
@@ -188,6 +244,10 @@ message: "{exe} executed with argc=0 by {parent.name}"
 ---
 id: SHELL_FROM_PACKAGE_INSTALL
 name: Package install script fetching or running remote code
+description: >
+  While installing a package with npm, pip or a similar tool, a script
+  downloaded or decoded something. Malicious packages attack this way. Many
+  honest packages also download a part of themselves.
 severity: high
 mitre: [T1195.002, T1105]
 event: exec
@@ -202,6 +262,10 @@ message: "{name} run by a package installer ({ancestors.name}): {cmdline}"
 ---
 id: NODE_INLINE_EXEC
 name: Node.js inline code spawning shells or sockets
+description: >
+  JavaScript given directly on the command line starts programs or opens
+  connections. Attackers write it this way so that no file is left behind.
+  Build tools do it occasionally.
 severity: medium
 mitre: [T1059.007]
 event: exec
@@ -216,6 +280,10 @@ message: "{cmdline}"
 ---
 id: SYSTEMD_SERVICE_STARTED_FROM_TEMP_UNIT
 name: Transient or freshly written service started with systemd-run/systemctl
+description: >
+  systemd was told to start something from a temporary folder, or a shell or
+  download command. Malware uses this to run in the background as a service.
+  Some administration scripts do it too.
 severity: medium
 mitre: [T1569, T1543.002]
 event: exec

@@ -74,6 +74,7 @@ type Rule struct {
 	Source      string   `json:"source"`
 	MITRE       []string `json:"mitre,omitempty"`
 	Tags        []string `json:"tags,omitempty"`
+	Harmless    []string `json:"harmless,omitempty"` // known false positives
 	Syscalls    []string `json:"syscalls,omitempty"`
 	Paths       []string `json:"paths,omitempty"`
 	// Muted says why a loaded rule cannot raise an alert, if it cannot.
@@ -173,7 +174,7 @@ func (t *Tracker) SetRules(rs *rules.Set) {
 			key = Sigma
 		}
 		e := t.rule(key, r.Meta())
-		e.Source, e.Tags, e.Syscalls = r.File, r.Tags, r.Syscalls()
+		e.Source, e.Tags, e.Harmless, e.Syscalls = r.File, r.Tags, r.Harmless, r.Syscalls()
 		for _, p := range r.Paths() {
 			e.Paths = append(e.Paths, p.Prefix)
 		}
@@ -210,6 +211,23 @@ func (t *Tracker) HostnamesUnavailable() {
 			}
 		}
 	}
+}
+
+// Rule returns the loaded rule whose alerts have this ID.
+func (t *Tracker) Rule(id string) (Rule, bool) {
+	if t == nil {
+		return Rule{}, false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, s := range t.sets {
+		for _, r := range s.rules {
+			if r.ID == id {
+				return r, true
+			}
+		}
+	}
+	return Rule{}, false
 }
 
 // SetYara records the compiled YARA rules, at startup and after each refresh.

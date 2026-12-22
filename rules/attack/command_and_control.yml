@@ -2,6 +2,10 @@
 
 id: TUNNELING_TOOL
 name: Reverse tunnel / pivoting tool executed
+description: >
+  A tool that builds network tunnels, such as ngrok, chisel or frp, was
+  started. It can open a way into your network that bypasses the firewall.
+  Developers also use these tools to share a local service.
 severity: high
 mitre: [T1572, T1090]
 event: exec
@@ -15,6 +19,10 @@ dedup_key: "{pid}"
 ---
 id: SSH_PORT_FORWARD_TUNNEL
 name: SSH remote/dynamic port forwarding or reverse tunnel
+description: >
+  SSH was started with port forwarding. That can give outsiders access to
+  internal services, or hide traffic. Administrators and developers use it
+  every day.
 severity: medium
 mitre: [T1572, T1090]
 event: exec
@@ -28,6 +36,10 @@ dedup_key: "{pid}"
 ---
 id: TOR_OR_PROXYCHAINS
 name: Tor or proxychains used to anonymise traffic
+description: >
+  A program that sends traffic through Tor or a chain of proxies was started.
+  It hides where connections go. Expected if someone here uses these tools on
+  purpose.
 severity: medium
 mitre: [T1090.003]
 event: exec
@@ -40,6 +52,10 @@ dedup_key: "{ppid}|{name}"
 ---
 id: REMOTE_ACCESS_SOFTWARE
 name: Remote desktop / remote access tool started
+description: >
+  A remote control program such as AnyDesk, TeamViewer or a VNC server was
+  started. Intruders and support scammers install these to keep access,
+  because they are not malware as such. Harmless if you use the tool yourself.
 severity: medium
 mitre: [T1219]
 event: exec
@@ -52,6 +68,10 @@ dedup_key: "{name}"
 ---
 id: DOWNLOAD_TO_TEMP_AND_EXECUTE
 name: File downloaded into a temp directory and made executable
+description: >
+  One command downloaded a file to a temporary folder and made it executable
+  or ran it. That is the standard way to get malware onto a machine. Some
+  installers work like this too.
 severity: high
 mitre: [T1105, T1059.004]
 event: exec
@@ -63,6 +83,10 @@ message: "{cmdline}"
 ---
 id: DIRECT_DNS_TO_PUBLIC_RESOLVER
 name: Scripting tool sending DNS directly to a public resolver
+description: >
+  A script or shell tool asked a public DNS server directly instead of using
+  this system's settings. This can bypass DNS filters or smuggle data out
+  inside lookups. Troubleshooting with dig or nslookup causes it too.
 severity: low
 mitre: [T1071.004]
 event: net
@@ -79,6 +103,10 @@ dedup_key: "{pid}|{dst}"
 ---
 id: FILE_TRANSFER_SERVICE_DOWNLOAD
 name: Download from a paste or file sharing service by a shell tool
+description: >
+  A command line tool downloaded something from a paste or file sharing site.
+  Attackers keep their scripts there because no account or server is needed.
+  Many projects also publish their install scripts on such sites.
 severity: medium
 mitre: [T1105, T1102]
 event: exec
@@ -92,6 +120,10 @@ message: "{cmdline}"
 ---
 id: OPENSSL_ENCRYPTED_SHELL
 name: Encrypted reverse shell over openssl/socat TLS
+description: >
+  A shell was connected to the network through an encrypted openssl or socat
+  connection. This gives someone elsewhere control of the machine while hiding
+  it from network monitoring. There is hardly any legitimate use.
 severity: high
 mitre: [T1573.002, T1059.004]
 event: exec

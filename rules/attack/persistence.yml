@@ -4,6 +4,10 @@
 
 id: SYSTEMD_TIMER_CREATED
 name: systemd timer unit written
+description: >
+  A systemd timer, which starts something at set times, was created or
+  changed. Malware uses timers to be started again after a restart. Expected
+  when you set up a scheduled job.
 severity: medium
 mitre: [T1053.006]
 paths:
@@ -28,6 +32,10 @@ dedup_key: "{path}"
 ---
 id: UDEV_RULE_WRITE
 name: udev rule written (executes commands on device events)
+description: >
+  A rule for connected devices (udev) was created or changed. Such rules can
+  start programs as root, for example whenever a device appears. Drivers and
+  hardware tools install their own rules.
 severity: high
 mitre: [T1546.017]
 paths:
@@ -48,6 +56,10 @@ dedup_key: "{path}"
 ---
 id: XDG_AUTOSTART_WRITE
 name: XDG autostart entry written
+description: >
+  An entry was added or changed that starts a program when a user logs in to
+  the desktop. Malware uses this to come back after every login. Many
+  applications add themselves here too.
 severity: medium
 mitre: [T1547.013]
 paths:
@@ -67,6 +79,10 @@ dedup_key: "{path}"
 ---
 id: RC_SCRIPT_WRITE
 name: SysV / rc boot script written
+description: >
+  A script that runs as root when the system starts was created or changed.
+  Malware uses this to survive a restart. Software installed without the
+  package manager does it as well.
 severity: high
 mitre: [T1037.004]
 paths:
@@ -93,6 +109,10 @@ dedup_key: "{path}"
 ---
 id: PACKAGE_MANAGER_HOOK_WRITE
 name: Package manager hook / plugin configuration written
+description: >
+  A setting was changed that can make the package manager run extra commands.
+  They then run as root at every update, which hides them well. Some system
+  tools add such hooks legitimately.
 severity: high
 mitre: [T1546.016]
 paths:
@@ -115,6 +135,10 @@ dedup_key: "{path}"
 ---
 id: PAM_MODULE_WRITE
 name: PAM module library written (authentication backdoor)
+description: >
+  A file that checks passwords at login was added or changed outside of a
+  package update. A manipulated one can let an intruder in with a secret
+  password or record yours. Treat it as serious unless you installed it.
 severity: critical
 mitre: [T1556.003]
 paths:
@@ -137,6 +161,10 @@ dedup_key: "{path}"
 ---
 id: SSH_RC_WRITE
 name: SSH rc file written (runs on every SSH login)
+description: >
+  A file was created or changed whose commands run at every SSH login. Hardly
+  anyone uses it, which makes it a good hiding place. Expected only if you set
+  it up yourself.
 severity: high
 mitre: [T1546, T1098.004]
 paths:
@@ -156,6 +184,10 @@ dedup_key: "{path}"
 ---
 id: LD_SO_CONF_WRITE
 name: Dynamic linker search path configuration written
+description: >
+  The list of folders from which programs load their libraries was changed. An
+  intruder could make all programs load a manipulated library. Manually
+  installed software, such as graphics drivers, adds entries too.
 severity: high
 mitre: [T1574.006]
 paths:
@@ -174,6 +206,10 @@ dedup_key: "{path}"
 ---
 id: SHELL_PROFILE_WRITE
 name: System-wide or user shell startup file written
+description: >
+  A file was changed whose commands run whenever a shell starts or ends.
+  Malware uses it to be started again, or to replace commands such as sudo.
+  Developer tools often add lines here as well.
 severity: medium
 mitre: [T1546.004]
 paths:
@@ -203,6 +239,10 @@ dedup_key: "{path}"
 ---
 id: KERNEL_MODULE_FILE_WRITE
 name: Kernel module or module autoload configuration written
+description: >
+  A kernel module, or the list of modules to load, was changed outside of a
+  package update. Modules have full control over the system, and rootkits use
+  them to survive a restart. Drivers built locally (DKMS) cause it too.
 severity: high
 mitre: [T1547.006]
 paths:
@@ -225,6 +265,10 @@ dedup_key: "{path}"
 ---
 id: AT_CRON_SPOOL_WRITE
 name: at / anacron job files written directly
+description: >
+  A scheduled job was written directly to disk instead of with the usual
+  command. This can avoid the traces that the command leaves. Expected only
+  from administration tools or a restored backup.
 severity: medium
 mitre: [T1053.002, T1053.003]
 paths:
@@ -244,6 +288,10 @@ dedup_key: "{path}"
 ---
 id: SHELL_TRAP_PERSISTENCE
 name: Shell trap registering a command
+description: >
+  A shell was told to run a download or network command when a certain event
+  happens, for example on exit. It is a hidden way to start malware. Some
+  scripts use traps with such commands to clean up.
 severity: medium
 mitre: [T1546.005]
 event: exec
@@ -255,6 +303,10 @@ message: "trap handler: {cmdline}"
 ---
 id: WEB_SHELL_WRITTEN
 name: Script file written into a web root by the web server
+description: >
+  The web server wrote a script into its own website folder. After an attack
+  this is often a web shell, a page through which commands can be run. Updates
+  and plugins of systems such as WordPress write scripts too.
 severity: high
 mitre: [T1505.003]
 paths:
@@ -277,6 +329,10 @@ dedup_key: "{path}"
 ---
 id: SYSTEM_BINARY_REPLACED
 name: Binary in a system directory written outside package management
+description: >
+  A program in a system folder was added or changed without the package
+  manager. An intruder may have swapped a trusted program for a manipulated
+  one. Software you install by hand causes it too.
 severity: high
 mitre: [T1554, T1036.005]
 paths:
@@ -300,6 +356,10 @@ dedup_key: "{path}"
 ---
 id: ROOT_CERTIFICATE_INSTALLED
 name: Certificate added to the system trust store
+description: >
+  A certificate was added to those that this system trusts. Its owner can
+  pretend to be any website and read encrypted traffic. Companies and
+  development tools such as mkcert add their own.
 severity: medium
 mitre: [T1553.004]
 paths:
@@ -321,6 +381,10 @@ dedup_key: "{path}"
 ---
 id: SERVICE_FROM_TEMP_DIR
 name: systemd unit enabled or linked from a temporary directory
+description: >
+  A service was set up from a file in a temporary folder. Any user can write
+  there, and proper services do not live there, so malware is likely. Quick
+  tests by an administrator look the same.
 severity: high
 mitre: [T1543.002]
 event: exec
@@ -333,6 +397,10 @@ message: "{cmdline}"
 ---
 id: ACCOUNT_CREATED_OR_PRIVILEGED
 name: Local account created, or given uid 0 / admin group
+description: >
+  A user account was created or given administrator rights. Intruders create
+  accounts so that they can return. Harmless if you or an administrator did
+  it.
 severity: medium
 mitre: [T1136.001, T1098]
 event: exec
@@ -350,6 +418,10 @@ message: "{name}: {cmdline}"
 ---
 id: BINFMT_MISC_REGISTER
 name: binfmt_misc handler registered (interpreter hijack / persistence)
+description: >
+  The kernel was told to open certain files with a chosen program. This can
+  secretly run an attacker's program whenever such a file is started.
+  Emulators such as QEMU and Wine use it legitimately.
 severity: high
 mitre: [T1546]
 paths:
@@ -366,6 +438,10 @@ message: "{name} registered a binfmt_misc handler"
 ---
 id: BOOT_SECTOR_OR_LOADER_WRITE
 name: Boot sector, bootloader or EFI files modified outside package tools
+description: >
+  A file needed to start the system was changed outside of a package update.
+  Malware that sits there runs before everything else and survives a
+  reinstallation of programs. Building your own kernel causes it too.
 severity: high
 mitre: [T1542.003, T1542]
 paths:
@@ -384,6 +460,10 @@ dedup_key: "{pid}"
 ---
 id: MBR_WRITE
 name: Master boot record overwritten with dd
+description: >
+  A command overwrote the first block of a disk, which is needed to start from
+  it. That makes the system unusable or plants malware that starts first. Also
+  done when setting up a disk by hand.
 severity: critical
 mitre: [T1542.003, T1561.002]
 event: exec
@@ -398,6 +478,10 @@ message: "{cmdline}"
 ---
 id: BROWSER_EXTENSION_SIDELOADED
 name: Browser extension written by a process other than the browser
+description: >
+  A program other than the browser added a browser extension or changed the
+  browser's rules. Extensions can read passwords and everything on the pages
+  you visit. Companies set such rules on purpose.
 severity: medium
 mitre: [T1176]
 paths:

@@ -150,7 +150,9 @@ async function loadTimeline() {
     if (r.severity) sevTd.appendChild(el("span", "badge sev-" + r.severity, r.severity));
     if (r.excluded) { sevTd.appendChild(document.createTextNode(" ")); sevTd.appendChild(el("span", "badge excluded", "excl")); }
     tr.appendChild(sevTd);
-    tr.appendChild(cell(r.type || ""));
+    const type = cell(r.kind === "alert" && opaqueRule(r.type) ? ruleName(r) : r.type || "");
+    if (r.kind === "alert") type.title = ruleName(r) + "\n" + r.type;
+    tr.appendChild(type);
     tr.appendChild(cell(r.pid ? String(r.pid) : "", "nowrap"));
     tr.appendChild(cell(r.comm || ""));
     const sumTd = el("td", "summary");
@@ -176,13 +178,53 @@ async function loadTimeline() {
   if (hideExcl && exclN) $("meta").textContent += ` · ${exclN} excluded hidden`;
   loadStats();
 }
+// ruleInfo returns the name and description of a rule, null if unavailable.
+const ruleInfos = new Map();
+function ruleInfo(id) {
+  if (!ruleInfos.has(id)) {
+    const p = api("/api/rule?id=" + encodeURIComponent(id)).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    ruleInfos.set(id, p);
+    p.then((i) => { if (!i) ruleInfos.delete(id); }); // try again next time
+  }
+  return ruleInfos.get(id);
+}
+
+// Sigma rules are identified by a UUID, which tells nobody anything.
+const opaqueRule = (id) => /^SIGMA-/.test(id || "");
+
+// ruleName is the name to show for the rule of an alert.
+function ruleName(r) {
+  const rule = (parsedRaw(r) || {}).rule;
+  return (rule && rule.name) || r.type || "";
+}
+
+// nameRules writes rule IDs into node, with names in place of opaque ones.
+function nameRules(node, ids) {
+  node.textContent = ids.join(", ");
+  if (!ids.some(opaqueRule)) return;
+  node.title = ids.join("\n");
+  Promise.all(ids.map((id) => (opaqueRule(id) && !/[*?]/.test(id) ? ruleInfo(id) : null))).then((infos) => {
+    node.textContent = ids.map((id, i) => (infos[i] && infos[i].name) || id).join(", ");
+  });
+}
+
 function selectRecord(r, tr) {
   selected = r.seq;
   for (const e of $("rows").querySelectorAll("tr.sel")) e.classList.remove("sel");
   if (tr) tr.classList.add("sel");
   const detail = $("detail"), body = $("detailBody");
   detail.classList.remove("hidden"); body.textContent = "";
-  body.appendChild(el("h3", null, `${r.kind} · ${r.type || ""}`));
+  body.appendChild(el("h3", null, r.kind === "alert" ? ruleName(r) : `${r.kind} · ${r.type || ""}`));
+  if (r.kind === "alert") {
+    const about = el("div", "about");
+    body.appendChild(about);
+    ruleInfo(r.type).then((i) => {
+      if (!i) { about.appendChild(el("p", null, "The description could not be loaded.")); return; }
+      about.appendChild(el("p", null, i.description));
+      if (i.why) about.appendChild(el("p", null, i.why));
+      if (i.harmless) about.appendChild(el("p", null, "Known harmless causes: " + i.harmless.join("; ")));
+    });
+  }
   const copyBtn = el("button", "mini", "Copy JSON");
   copyBtn.title = "copy this record's JSON to the clipboard";
   copyBtn.addEventListener("click", () => copyRecordJSON(r, copyBtn));
@@ -196,6 +238,7 @@ function selectRecord(r, tr) {
   const kv = el("div", "kv");
   const add = (k, v) => { if (v === undefined || v === null || v === "") return;
     kv.appendChild(el("div", "k", k)); kv.appendChild(el("div", "v", String(v))); };
+  if (r.kind === "alert") add("rule", r.type);
   add("seq", r.seq); add("time", fmtTime(r.time)); add("severity", r.severity);
   if (r.excluded) add("excluded", "yes — " + (r.raw && r.raw.excluded_by ? r.raw.excluded_by : "operator exclusion"));
   add("pid", r.pid); add("ppid", r.ppid); add("uid", r.uid); add("comm", r.comm);
@@ -1139,7 +1182,9 @@ async function loadExclusions() {
     const tr = el("tr", "excl-row");
     tr.title = "click to edit this exclusion";
     tr.appendChild(cell(e.id || "—"));
-    tr.appendChild(cell((e.rules || []).join(", ")));
+    const rules = el("td");
+    nameRules(rules, e.rules || []);
+    tr.appendChild(rules);
     tr.appendChild(cell((e.comm || []).join(", ")));
     tr.appendChild(cell((e.exe || []).join(", ")));
     tr.appendChild(cell((e.cmdline || []).join(", ")));
@@ -1280,7 +1325,9 @@ async function loadSuggestions() {
     card.title = "click to fill in the form with this suggestion";
     card.addEventListener("click", () => fillFromSuggestion(c));
     card.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && ev.target === card) { ev.preventDefault(); fillFromSuggestion(c); } });
-    card.appendChild(el("div", "sugg-rule", c.rule));
+    const rule = el("div", "sugg-rule");
+    nameRules(rule, [c.rule]);
+    card.appendChild(rule);
     const prog = el("div", "sugg-prog", (c.exe || ("comm:" + (c.comm || "?"))) + (c.container ? " in " + c.container : ""));
     if (c.members && c.members.length) prog.title = c.members.join("\n");
     card.appendChild(prog);
@@ -1491,6 +1538,7 @@ function sigDetail(r) {
   add("partial", r.partial);
   add("id", r.id);
   add("description", r.description);
+  add("harmless causes", r.harmless);
   add("techniques", r.mitre);
   add("tags", r.tags);
   add("syscalls", r.syscalls);

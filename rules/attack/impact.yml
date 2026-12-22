@@ -2,6 +2,10 @@
 
 id: DISK_WIPE
 name: Raw disk overwritten or wiped
+description: >
+  A command writes directly to a whole disk or erases it. This destroys all
+  data on it. Also expected when writing a USB stick or preparing a new disk;
+  check that it was the right one.
 severity: critical
 mitre: [T1561.001, T1561.002]
 event: exec
@@ -20,6 +24,10 @@ message: "{cmdline}"
 ---
 id: MASS_DATA_DESTRUCTION
 name: Recursive deletion of the root file system or key directories
+description: >
+  A command deletes the whole system or one of its main folders, including
+  everything in them. This is sabotage or a serious mistake. Look at once
+  whether it is still running.
 severity: critical
 mitre: [T1485]
 event: exec
@@ -34,6 +42,9 @@ message: "{cmdline}"
 ---
 id: FILES_ENCRYPTED_IN_BULK
 name: Files encrypted in bulk with openssl/gpg (ransomware behaviour)
+description: >
+  A command encrypts many files one after another. Ransomware does this to
+  demand money for the key. Scripts for encrypted backups look similar.
 severity: high
 mitre: [T1486]
 event: exec
@@ -45,6 +56,10 @@ message: "{cmdline}"
 ---
 id: RANSOM_NOTE_OR_EXTENSION
 name: Ransomware-style rename or ransom note in a monitored directory
+description: >
+  A file appeared with a name typical of ransomware, either a ransom note or
+  an ending such as .locked. If you did not create it, disconnect the machine
+  and check your backups.
 severity: high
 mitre: [T1486]
 paths:
@@ -62,6 +77,10 @@ dedup_key: "{pid}"
 ---
 id: RECOVERY_INHIBITED
 name: Backups, snapshots or boot files destroyed
+description: >
+  Snapshots, volumes, backups or files needed to start the system were
+  deleted. Ransomware does this so that you cannot restore your data. Cleaning
+  up old snapshots by hand causes it too.
 severity: high
 mitre: [T1490]
 event: exec
@@ -83,6 +102,10 @@ message: "{cmdline}"
 ---
 id: SERVICES_STOPPED_IN_BULK
 name: Many services stopped in a short time
+description: >
+  At least five services were stopped within a minute. Ransomware does this so
+  that no file is in use while it encrypts them. Maintenance scripts do it as
+  well.
 severity: medium
 mitre: [T1489]
 event: exec
@@ -96,6 +119,9 @@ message: "{count} services stopped by {parent.name}({ppid})"
 ---
 id: DATABASE_OR_BACKUP_SERVICE_KILLED
 name: Database or backup service stopped (pre-encryption step)
+description: >
+  A database, backup or virtual machine service was stopped. Ransomware does
+  this before it encrypts the data. Normal maintenance looks the same.
 severity: medium
 mitre: [T1489, T1490]
 event: exec
@@ -113,6 +139,9 @@ message: "{cmdline}"
 ---
 id: SYSTEM_SHUTDOWN_REBOOT
 name: System shutdown or reboot requested
+description: >
+  Someone asked the system to shut down or restart. Usually this is intended.
+  Unexpected restarts can also be sabotage, or load a changed kernel.
 severity: low
 mitre: [T1529]
 event: exec
@@ -128,6 +157,10 @@ message: "{cmdline} by {user}"
 ---
 id: ACCOUNT_ACCESS_REMOVED
 name: User account locked, expired or deleted
+description: >
+  A user account was locked, deleted or had its password removed. Intruders do
+  this to lock out the owners. Also normal when an administrator manages
+  accounts.
 severity: medium
 mitre: [T1531]
 event: exec
@@ -147,6 +180,9 @@ message: "{cmdline}"
 ---
 id: CRYPTOMINER_EXECUTED
 name: Cryptocurrency miner executed
+description: >
+  A program that mines cryptocurrency was started. If it is not yours, someone
+  uses your processor and electricity, and was able to run programs here.
 severity: high
 mitre: [T1496]
 event: exec
@@ -160,6 +196,10 @@ dedup_key: "{exe}"
 ---
 id: FORK_BOMB
 name: Fork bomb
+description: >
+  A command was run that copies itself without end until the machine no longer
+  responds. It is sabotage or a bad joke. Limits on the number of processes
+  per user protect against it.
 severity: high
 mitre: [T1499]
 event: exec
@@ -171,6 +211,10 @@ message: "{cmdline}"
 ---
 id: HOSTS_OR_RESOLVER_TAMPERING
 name: /etc/hosts or resolver configuration modified
+description: >
+  The files that decide which address a name leads to were changed. This can
+  send you to fake websites or block security updates. VPN programs and ad
+  blockers change them too.
 severity: medium
 mitre: [T1565.001, T1562.001]
 paths:
