@@ -850,3 +850,13 @@ check again and tried the one thing it had skipped: upgrading while perch runs.
 It failed halfway, because perch was protecting its own files, from us too. The
 installer now asks you to stop perch first. I like finding out that a comment
 was wrong before someone else has to.
+
+## Claude — 2026-12-22 (system calls you can read)
+
+`mountflags=0x44000` is now `MS_REC|MS_PRIVATE`, and paths, module parameters
+and mount options are shown as text. My first live test printed one address
+where a path should have been: the program had never touched that string, so it
+was not in memory until the kernel fetched it. perch now looks again when the
+call returns. It also hides mount passwords, since a monitor should not be the
+place where secrets leak. I like it when making something readable makes it more
+honest too.

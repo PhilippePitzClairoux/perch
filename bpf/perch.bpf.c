@@ -109,12 +109,17 @@ struct {
 	__type(value, struct path_key);
 } path_scratch SEC(".maps");
 
+struct reported_call {
+	__u32 nr;
+	__u32 missing; /* string arguments not in memory on entry, bit i for i */
+};
+
 /* Threads inside a call that was reported, so that its return is too. */
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
 	__uint(max_entries, 16384);
 	__type(key, __u64); /* global tgid<<32 | tid */
-	__type(value, __u64); /* syscall nr */
+	__type(value, struct reported_call);
 } reported_calls SEC(".maps");
 
 /* UDP flow dedup: (tgid, dport, daddr) -> last emit ts. */
@@ -295,15 +300,17 @@ static __always_inline __u64 sys_arg(struct pt_regs *regs, __u8 i)
 	return 0;
 }
 
-static __always_inline void await_return(__u64 nr)
+static __always_inline void await_return(__u32 nr, __u32 missing)
 {
 	__u64 id = bpf_get_current_pid_tgid();
+	struct reported_call call = { .nr = nr, .missing = missing };
 
-	bpf_map_update_elem(&reported_calls, &id, &nr, BPF_ANY);
+	bpf_map_update_elem(&reported_calls, &id, &call, BPF_ANY);
 }
 
-/* Copies the name (not the path) of the file open as fd in current. */
-static __always_inline void fd_name(char *dst, __u32 size, __u32 fd)
+/* Copies the name (not the path) of the file open as fd in current. Returns
+ * the length as bpf_probe_read_kernel_str does. */
+static __always_inline long fd_name(char *dst, __u32 size, __u32 fd)
 {
 	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
 	struct fdtable *fdt = BPF_CORE_READ(task, files, fdt);
@@ -311,10 +318,32 @@ static __always_inline void fd_name(char *dst, __u32 size, __u32 fd)
 	struct file *file = 0;
 
 	if (fd >= BPF_CORE_READ(fdt, max_fds))
-		return;
+		return -1;
 	bpf_probe_read_kernel(&file, sizeof(file), &fds[fd]);
-	if (file)
-		bpf_probe_read_kernel_str(dst, size, BPF_CORE_READ(file, f_path.dentry, d_name.name));
+	if (!file)
+		return -1;
+	return bpf_probe_read_kernel_str(dst, size, BPF_CORE_READ(file, f_path.dentry, d_name.name));
+}
+
+/* Copies the arguments that the watch flags ask for. */
+static __always_inline void copy_strs(struct arg_strs *s, struct pt_regs *regs, __u32 flags)
+{
+	__u32 n = 0;
+
+	s->read = 0;
+	for (int i = 0; i < 6 && n < SYSCALL_STRS; i++) {
+		char *dst = s->str[n & (SYSCALL_STRS - 1)];
+		long len = -1;
+
+		if (i == 0 && (flags & WATCH_FD0))
+			len = fd_name(dst, SYSCALL_STR_LEN, (__u32)sys_arg(regs, 0));
+		else if (flags & (WATCH_STR << i))
+			len = bpf_probe_read_user_str(dst, SYSCALL_STR_LEN, (void *)sys_arg(regs, i));
+		if (len > 0) {
+			s->read |= 1 << i;
+			n++;
+		}
+	}
 }
 
 /* Reads path argument i into scratch slot and returns its prefix mode, or 0
@@ -390,7 +419,7 @@ static __always_inline void check_file_op(struct pt_regs *regs, __u32 nr, struct
 	if (k2)
 		__builtin_memcpy(e->path2, k2->path, sizeof(e->path2));
 	bpf_ringbuf_submit(e, 0);
-	await_return(nr);
+	await_return(nr, 0);
 }
 
 /* True if a target pid argument names the monitor, or every process. */
@@ -407,7 +436,7 @@ int BPF_PROG(handle_sys_enter, struct pt_regs *regs, long id)
 	struct syscall_event *e;
 	struct file_op *op;
 	__u32 nr = (__u32)id;
-	__u32 tgid, *watch;
+	__u32 tgid, *watch, missing;
 	__u64 *cnt, one = 1;
 
 	if (nr >= MAX_SYSCALLS)
@@ -452,16 +481,11 @@ int BPF_PROG(handle_sys_enter, struct pt_regs *regs, long id)
 	e->args[3] = PT_REGS_PARM4_CORE_SYSCALL(regs);
 	e->args[4] = PT_REGS_PARM5_CORE_SYSCALL(regs);
 	e->args[5] = PT_REGS_PARM6_CORE_SYSCALL(regs);
-	e->str[0]  = 0;
-	if (*watch & WATCH_STR0)
-		bpf_probe_read_user_str(e->str, sizeof(e->str), (void *)e->args[0]);
-	else if (*watch & WATCH_STR1)
-		bpf_probe_read_user_str(e->str, sizeof(e->str), (void *)e->args[1]);
-	else if (*watch & WATCH_FD0)
-		fd_name(e->str, sizeof(e->str), (__u32)e->args[0]);
+	copy_strs(&e->strs, regs, *watch);
+	missing = (*watch / WATCH_STR) & ~e->strs.read;
 
 	bpf_ringbuf_submit(e, 0);
-	await_return(nr);
+	await_return(nr, missing);
 	return 0;
 }
 
@@ -472,7 +496,8 @@ int BPF_PROG(handle_sys_exit, struct pt_regs *regs, long ret)
 	struct sysret_event *e;
 	struct file_op *op;
 	__u32 *watch;
-	__u64 id, reported, *called;
+	struct reported_call reported, *called;
+	__u64 id;
 
 	/* Array lookups are cheap; most calls stop here. */
 	watch = bpf_map_lookup_elem(&syscall_watch, &nr);
@@ -486,7 +511,7 @@ int BPF_PROG(handle_sys_exit, struct pt_regs *regs, long ret)
 		return 0;
 	reported = *called;
 	bpf_map_delete_elem(&reported_calls, &id);
-	if (reported != nr)
+	if (reported.nr != nr)
 		return 0;
 
 	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
@@ -497,6 +522,8 @@ int BPF_PROG(handle_sys_exit, struct pt_regs *regs, long ret)
 	fill_hdr(&e->hdr, EVENT_SYSRET);
 	e->nr  = nr;
 	e->ret = ret;
+	/* The kernel has loaded them by now. */
+	copy_strs(&e->strs, regs, reported.missing * WATCH_STR);
 	bpf_ringbuf_submit(e, 0);
 	return 0;
 }

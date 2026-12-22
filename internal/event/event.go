@@ -4,6 +4,7 @@ package event
 
 import (
 	"fmt"
+	"maps"
 	"net/netip"
 	"os"
 	"strings"
@@ -131,7 +132,10 @@ type Syscall struct {
 	Nr   uint64    `json:"nr"`
 	Name string    `json:"name"`
 	Args [6]uint64 `json:"args"`
-	Str  string    `json:"str,omitempty"`
+	// Strings holds the string arguments that could be read, by position.
+	Strings map[int]string `json:"strings,omitempty"`
+	// Str is the first of them.
+	Str string `json:"str,omitempty"`
 	// Ret is the return value (-errno on failure); nil if the call had not
 	// returned when it was reported.
 	Ret *int64 `json:"ret,omitempty"`
@@ -146,11 +150,15 @@ type Syscall struct {
 
 // Call describes the system call.
 func (e *Syscall) Call() *syscalls.Call {
-	s := e.Str
-	if e.ModuleFile != "" {
-		s = e.ModuleFile
+	strs := e.Strings
+	if e.ModuleFile != "" { // the path, where only the name was captured
+		strs = maps.Clone(strs)
+		if strs == nil {
+			strs = map[int]string{}
+		}
+		strs[0] = e.ModuleFile
 	}
-	return syscalls.Describe(e.Nr, e.Args, s, "", e.Ret)
+	return syscalls.Describe(e.Nr, e.Args, strs, e.Ret)
 }
 
 // ModuleName is the best known name of the module being loaded or unloaded.
@@ -162,15 +170,9 @@ func (e *Syscall) ModuleName() string {
 }
 
 func (e *Syscall) String() string {
-	s := fmt.Sprintf("SYSCALL %s %s(%#x, %#x, %#x, %#x)", e.prefix(), e.Name, e.Args[0], e.Args[1], e.Args[2], e.Args[3])
-	if e.Str != "" {
-		s += fmt.Sprintf(" str=%q", e.Str)
-	}
+	s := fmt.Sprintf("SYSCALL %s %s", e.prefix(), e.Call())
 	if e.Module != "" {
 		s += fmt.Sprintf(" module=%q", e.Module)
-	}
-	if e.Ret != nil {
-		s += fmt.Sprintf(" ret=%d", *e.Ret)
 	}
 	return s
 }
@@ -244,7 +246,7 @@ type File struct {
 
 // Call describes the system call.
 func (e *File) Call() *syscalls.Call {
-	return syscalls.Describe(e.Nr, e.Args, e.Path, e.Path2, e.Ret)
+	return syscalls.DescribeFile(e.Nr, e.Args, e.Path, e.Path2, e.Flags, e.Ret)
 }
 
 // FileOp maps a syscall name to the operation kind reported in File.Op.

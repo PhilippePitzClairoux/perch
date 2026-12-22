@@ -902,13 +902,13 @@ func trunc(s string, n int) string {
 // defaultWatch lists syscalls that are emitted as individual events. Keep
 // these rare: every call crosses into userspace.
 func defaultWatch() map[string]uint32 {
-	e, s0 := probe.WatchEmit, probe.WatchStr0
+	e := probe.WatchEmit
 	return map[string]uint32{
 		"ptrace":            e,
 		"init_module":       e,
-		"finit_module":      e | probe.WatchFD0,
-		"delete_module":     e | s0,
-		"memfd_create":      e | s0,
+		"finit_module":      e,
+		"delete_module":     e,
+		"memfd_create":      e,
 		"setuid":            e,
 		"setgid":            e,
 		"setreuid":          e,

@@ -10,7 +10,9 @@
 #define TASK_COMM_LEN   16
 #define PATH_LEN        256
 #define ARGS_LEN        1024
-#define SYSCALL_STR_LEN 64
+#define SYSCALL_STR_LEN 128
+#define SYSCALL_STRS    4
+#define MODULE_NAME_BUF 64
 #define MAX_SYSCALLS    512
 
 enum event_type {
@@ -35,8 +37,6 @@ enum net_dir {
 /* Flags stored per syscall number in the syscall_watch map (set from Go). */
 enum watch_flags {
 	WATCH_EMIT = 1 << 0, /* emit an EVENT_SYSCALL with raw args        */
-	WATCH_STR0 = 1 << 1, /* additionally copy arg0 as a user string    */
-	WATCH_STR1 = 1 << 2, /* additionally copy arg1 as a user string    */
 	/*
 	 * Emit only when the target pid argument names the monitor itself (or
 	 * is -1, "every process"). Lets frequent syscalls such as kill() be
@@ -45,6 +45,7 @@ enum watch_flags {
 	WATCH_SELF0 = 1 << 3, /* target pid in arg0 */
 	WATCH_SELF1 = 1 << 4, /* target pid in arg1 */
 	WATCH_FD0   = 1 << 5, /* copy the name of the file open as arg0 */
+	WATCH_STR   = 1 << 8, /* << i: copy arg i as a user string      */
 };
 
 /*
@@ -105,11 +106,18 @@ struct fork_event {
 	struct event_hdr hdr; /* describes the child; ppid is the forking process */
 };
 
+/* String arguments copied from a call. */
+struct arg_strs {
+	__u8 read; /* bit i: argument i was copied */
+	__u8 _pad[7];
+	char str[SYSCALL_STRS][SYSCALL_STR_LEN]; /* in argument order */
+};
+
 struct syscall_event {
 	struct event_hdr hdr;
 	__u64 nr;
 	__u64 args[6];
-	char  str[SYSCALL_STR_LEN];
+	struct arg_strs strs;
 };
 
 /* Sent when a call reported by a syscall_event or file_event returns. */
@@ -117,11 +125,12 @@ struct sysret_event {
 	struct event_hdr hdr;
 	__u64 nr;
 	__s64 ret;
+	struct arg_strs strs; /* those that could not be read on entry */
 };
 
 struct module_event {
 	struct event_hdr hdr;
-	char name[SYSCALL_STR_LEN];
+	char name[MODULE_NAME_BUF];
 };
 
 struct net_event {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -77,12 +78,15 @@ func TestDecode(t *testing.T) {
 	s.Hdr.Type = uint32(event.TypeSyscall)
 	s.Nr = 101
 	s.Args[0] = 16
-	setStr(s.Str[:], "x")
+	s.Strs.Read = 1<<1 | 1<<3 // argument 0 could not be read
+	setStr(s.Strs.Str[0][:], "x")
+	setStr(s.Strs.Str[1][:], strings.Repeat("y", 127))
 	ev, err = p.decode(encode(t, &s))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if se := ev.(*event.Syscall); se.Name != "ptrace" || se.Args[0] != 16 || se.Str != "x" {
+	if se := ev.(*event.Syscall); se.Name != "ptrace" || se.Args[0] != 16 || se.Str != "x" ||
+		len(se.Strings) != 2 || se.Strings[1] != "x" || se.Strings[3] != strings.Repeat("y", 127)+"…" {
 		t.Fatalf("bad syscall decode: %+v", se)
 	}
 

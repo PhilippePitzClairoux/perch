@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"os"
+	"slices"
 	"time"
 	"unsafe"
 
@@ -24,14 +26,10 @@ import (
 // Watch flags, mirroring enum watch_flags in bpf/perch.h.
 const (
 	WatchEmit = uint32(perchWatchFlagsWATCH_EMIT)
-	WatchStr0 = uint32(perchWatchFlagsWATCH_STR0)
-	WatchStr1 = uint32(perchWatchFlagsWATCH_STR1)
 	// WatchSelf0/1 emit only calls whose arg0/arg1 pid targets the
 	// monitor itself (or -1): kill(), tgkill(), pidfd_open(), ...
 	WatchSelf0 = uint32(perchWatchFlagsWATCH_SELF0)
 	WatchSelf1 = uint32(perchWatchFlagsWATCH_SELF1)
-	// WatchFD0 captures the name of the file open as arg0.
-	WatchFD0 = uint32(perchWatchFlagsWATCH_FD0)
 )
 
 const argNone = 0xff
@@ -189,6 +187,11 @@ func (p *Probe) configure(cfg Config) error {
 			return fmt.Errorf("unknown syscall %q", name)
 		}
 		key := uint32(nr)
+		strs, fd := syscalls.StringArgs(name)
+		flags |= uint32(strs) * uint32(perchWatchFlagsWATCH_STR)
+		if fd {
+			flags |= uint32(perchWatchFlagsWATCH_FD0)
+		}
 		if err := p.objs.SyscallWatch.Put(key, flags); err != nil {
 			return fmt.Errorf("watch %s: %w", name, err)
 		}
@@ -427,13 +430,10 @@ func (p *Probe) decode(raw []byte) (event.Event, error) {
 			Nr:     e.Nr,
 			Name:   syscalls.Name(e.Nr),
 			Args:   e.Args,
-			Str:    cstr(e.Str[:]),
 		}
-		switch s.Name {
-		case "finit_module":
-			s.ModuleFile = s.Str
-		case "delete_module":
-			s.Module = s.Str
+		addStrings(s, argStrings(&e.Strs, s.Name))
+		if s.Name == "finit_module" {
+			s.ModuleFile = s.Strings[0]
 		}
 		return s, nil
 
@@ -442,7 +442,7 @@ func (p *Probe) decode(raw []byte) (event.Event, error) {
 		if err := load(raw, &e); err != nil {
 			return nil, err
 		}
-		return &sysRet{Header: p.hdr(&e.Hdr), nr: e.Nr, ret: e.Ret}, nil
+		return &sysRet{Header: p.hdr(&e.Hdr), nr: e.Nr, ret: e.Ret, strs: argStrings(&e.Strs, syscalls.Name(e.Nr))}, nil
 
 	case event.Type(perchEventTypeEVENT_MODULE):
 		var e perchModuleEvent
@@ -491,6 +491,45 @@ func (p *Probe) decode(raw []byte) (event.Event, error) {
 
 	default:
 		return nil, fmt.Errorf("unknown event type %d", typ)
+	}
+}
+
+// argStrings returns the strings copied from a call's arguments, by position.
+func argStrings(a *perchArgStrs, name string) map[int]string {
+	var out map[int]string
+	n := 0
+	for i := 0; i < 6 && n < len(a.Str); i++ {
+		if a.Read&(1<<i) == 0 {
+			continue
+		}
+		s := cstr(a.Str[n][:])
+		if len(s) == len(a.Str[n])-1 {
+			s += "…" // cut off
+		}
+		if name == "mount" && i == 4 {
+			s = syscalls.RedactMountData(s)
+		}
+		if out == nil {
+			out = map[int]string{}
+		}
+		out[i] = s
+		n++
+	}
+	return out
+}
+
+// addStrings adds string arguments to an event.
+func addStrings(s *event.Syscall, strs map[int]string) {
+	if len(strs) == 0 {
+		return
+	}
+	if s.Strings == nil {
+		s.Strings = map[int]string{}
+	}
+	maps.Copy(s.Strings, strs)
+	s.Str = s.Strings[slices.Min(slices.Collect(maps.Keys(s.Strings)))]
+	if s.Name == "delete_module" {
+		s.Module = s.Strings[0]
 	}
 }
 

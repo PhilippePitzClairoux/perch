@@ -133,7 +133,7 @@ Per event type:
 | `fork` | common fields only (the child; `ppid` is the forking process) |
 | `net` | `dir` (connect, accept, listen, udp_send), `initiated` (bool: connect or udp_send), `protocol` (tcp, udp), `src` `src_port` `dst` `dst_port`, `dst_loopback` `dst_private` `src_loopback` (bool) |
 | `file` | `path`, `path2` (rename/link destination, symlink target), `op` (open, unlink, rename, link, symlink, chmod, chown, utime, truncate, mknod), `syscall`, `flags` (open flags, int), `mode` (chmod/creat mode, int), `write` (bool: any modification, or an open for write/create/truncate) |
-| `syscall` | `syscall` (name), `nr`, `arg0`–`arg5` (raw integers), `str` (string argument, where captured), `ret` `status` `success` (see below), `module` (kernel module being loaded or unloaded: its name, or else its file), `module_file` (file given to `finit_module`) |
+| `syscall` | `syscall` (name), `nr`, `arg0`–`arg5` (raw integers), `str` (first string argument, where captured, e.g. the source of a `mount`), `ret` `status` `success` (see below), `module` (kernel module being loaded or unloaded: its name, or else its file), `module_file` (file given to `finit_module`) |
 | `enforce` | `action` (deny_exec, deny_mmap, deny_open, deny_signal, deny_ptrace, deny_write), `object` (file name), `ino`, `target` (pid for signals/ptrace) |
 
 `file` and `syscall` events also have the result of the call: `ret` (int, `-errno` on failure), `success` (bool) and `status` (text such as `failed: EPERM (operation not permitted)`). `ret` and `success` are absent if the call had not returned after 250 ms. `file` events have `nr` too.

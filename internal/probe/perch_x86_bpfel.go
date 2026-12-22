@@ -13,6 +13,13 @@ import (
 	"github.com/cilium/ebpf"
 )
 
+type perchArgStrs struct {
+	_    structs.HostLayout
+	Read uint8
+	Pad  [7]uint8
+	Str  [4][128]int8
+}
+
 type perchEventHdr struct {
 	_        structs.HostLayout
 	Type     uint32
@@ -132,19 +139,26 @@ const (
 	perchPathModePATH_WRITE perchPathMode = 2
 )
 
+type perchReportedCall struct {
+	_       structs.HostLayout
+	Nr      uint32
+	Missing uint32
+}
+
 type perchSyscallEvent struct {
 	_    structs.HostLayout
 	Hdr  perchEventHdr
 	Nr   uint64
 	Args [6]uint64
-	Str  [64]int8
+	Strs perchArgStrs
 }
 
 type perchSysretEvent struct {
-	_   structs.HostLayout
-	Hdr perchEventHdr
-	Nr  uint64
-	Ret int64
+	_    structs.HostLayout
+	Hdr  perchEventHdr
+	Nr   uint64
+	Ret  int64
+	Strs perchArgStrs
 }
 
 type perchUdpKey struct {
@@ -159,11 +173,10 @@ type perchWatchFlags uint32
 
 const (
 	perchWatchFlagsWATCH_EMIT  perchWatchFlags = 1
-	perchWatchFlagsWATCH_STR0  perchWatchFlags = 2
-	perchWatchFlagsWATCH_STR1  perchWatchFlags = 4
 	perchWatchFlagsWATCH_SELF0 perchWatchFlags = 8
 	perchWatchFlagsWATCH_SELF1 perchWatchFlags = 16
 	perchWatchFlagsWATCH_FD0   perchWatchFlags = 32
+	perchWatchFlagsWATCH_STR   perchWatchFlags = 256
 )
 
 // Names of all BPF objects in the ELF.

@@ -19,6 +19,8 @@ type sysRet struct {
 	event.Header
 	nr  uint64
 	ret int64
+	// strs holds the string arguments that were not in memory on entry.
+	strs map[int]string
 }
 
 func (r *sysRet) String() string { return fmt.Sprintf("SYSRET nr=%d ret=%d", r.nr, r.ret) }
@@ -75,6 +77,7 @@ func (j *joiner) push(ev event.Event, now time.Time) []event.Event {
 		if h != nil && h.nr == e.nr {
 			if h.sys != nil {
 				h.sys.Ret = &e.ret
+				addStrings(h.sys, e.strs)
 			}
 			if h.file != nil {
 				h.file.Ret = &e.ret
