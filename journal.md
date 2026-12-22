@@ -488,3 +488,17 @@ it works it's noisy — 41% unknown severity, every finding with no fixed versio
 which is the real substance behind "it's lacking." Wrote docs/vuln-rework.md with
 the evidence and a dependency-ordered plan (V1 unblocks the rest). Holding at the
 plan; no implementation until the user approves.
+
+## Claude — 2026-12-21 (V1: vulndb CLI correctness)
+
+Shipped V1 of the vuln rework — the fix for the symptom the user actually hit.
+The flag-order bug was a one-liner in spirit: lift the subcommand verb out of
+the args before fs.Parse, because Go's flag package stops dead at the first
+positional. What took judgement was the second half — the root-owned default
+dir. I didn't want `sync` and `scan` to silently disagree, so both now resolve
+their default through one defaultVulnDBDir() that probes writability (without
+creating anything it might not use) and falls back to the user cache dir for
+non-root. Tested both flag orders as a non-root user: the documented
+`vulndb sync -dir X -ecosystems Alpine` now actually writes X, and the default
+lands in ~/.cache/perch/vulndb instead of failing on /var/lib/perch. One track
+down; V2 (the range model) is the real correctness core.

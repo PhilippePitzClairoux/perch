@@ -957,7 +957,7 @@ func runDeps(args []string) error {
 	vuln := fs.Bool("vuln", false, "scan images for known vulnerabilities")
 	vulnHost := fs.Bool("vuln-host", false, "with -vuln, also scan the host package database")
 	native := fs.Bool("native", false, "with -vuln, use the embedded OSV scanner (no trivy; run 'perch vulndb sync' first)")
-	vulndbDir := fs.String("vulndb", filepath.Join(defaultStateDir, "vulndb"), "OSV index directory for -native")
+	vulndbDir := fs.String("vulndb", defaultVulnDBDir(), "OSV index directory for -native")
 	trivyPath := fs.String("trivy-path", "", "path to the trivy binary (default: 'trivy' on PATH)")
 	allowPull := fs.Bool("pull", false, "with -vuln (trivy), allow pulling images from a remote registry when absent locally (default: scan only local images)")
 	lockfiles := fs.String("lockfiles", "", "also scan language dependency lockfiles (package-lock.json, requirements.txt, go.sum) under this directory against the offline OSV index")
@@ -1224,18 +1224,28 @@ func printVulns(rep *deps.VulnReport) {
 
 // runVulnDB manages the embedded scanner's offline OSV vulnerability index.
 func runVulnDB(args []string) error {
+	// The subcommand verb comes first in the documented form
+	// (`vulndb sync -dir X -ecosystems Y`). Go's flag package stops parsing at
+	// the first non-flag token, so if the verb is left in the slice every flag
+	// after it is silently ignored — which previously made `-dir`/`-ecosystems`
+	// no-ops and sent every sync to the root-owned default dir. Lift the verb
+	// out before parsing so the flags are honored wherever they appear.
+	var verb string
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		verb, args = args[0], args[1:]
+	}
 	fs := flag.NewFlagSet("vulndb", flag.ExitOnError)
-	dir := fs.String("dir", filepath.Join(defaultStateDir, "vulndb"), "OSV index cache directory")
+	dir := fs.String("dir", defaultVulnDBDir(), "OSV index cache directory")
 	ecos := fs.String("ecosystems", strings.Join(deps.DefaultOSVEcosystems, ","), "comma-separated OSV ecosystems to sync (e.g. Debian,Ubuntu,Alpine)")
 	force := fs.Bool("force", false, "overwrite the local index even if an ecosystem's advisory count collapsed (regression guard against a poisoned/truncated download)")
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: perch vulndb sync|info [-dir DIR] [-ecosystems LIST]")
+		fmt.Fprintln(os.Stderr, "usage: perch vulndb sync|info [-dir DIR] [-ecosystems LIST] [-force]")
 		fmt.Fprintln(os.Stderr, "manage the offline OSV database used by 'deps -vuln -native' and '-vuln-scan -vuln-native'")
 		fs.PrintDefaults()
 	}
 	fs.Parse(args)
 
-	switch fs.Arg(0) {
+	switch verb {
 	case "sync":
 		var ecoList []string
 		for _, e := range strings.Split(*ecos, ",") {
@@ -1252,6 +1262,11 @@ func runVulnDB(args []string) error {
 		}
 		idx, err := deps.SyncOSV(ctx, *dir, ecoList, nil, opts...)
 		if err != nil {
+			if errors.Is(err, os.ErrPermission) {
+				return fmt.Errorf("cannot write the OSV index to %s: %w\n"+
+					"  choose a writable location with -dir (e.g. -dir %s) or run as root",
+					*dir, err, fallbackVulnDBDir())
+			}
 			return err
 		}
 		fmt.Printf("done: %d advisories across %s, synced %s\n",
@@ -1268,7 +1283,7 @@ func runVulnDB(args []string) error {
 		return nil
 	default:
 		fs.Usage()
-		return fmt.Errorf("unknown vulndb subcommand %q", fs.Arg(0))
+		return fmt.Errorf("unknown vulndb subcommand %q", verb)
 	}
 }
 

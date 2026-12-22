@@ -20,6 +20,55 @@ import (
 
 const defaultStateDir = "/var/lib/perch"
 
+// defaultVulnDBDir picks where the offline OSV index lives by default. The
+// system state dir (/var/lib/perch) is preferred so the daemon and the CLI
+// agree on one location, but it is root-owned; when it is not writable — the
+// common case for an unprivileged `perch vulndb sync` — fall back to the user's
+// cache dir so a non-root user can still build and then use an index. An
+// explicit -dir/-vulndb always overrides this. Both `vulndb` and `deps -native`
+// resolve their default through here, so a manual sync and a manual scan land
+// in the same place.
+func defaultVulnDBDir() string {
+	if dirWritable(defaultStateDir) {
+		return filepath.Join(defaultStateDir, "vulndb")
+	}
+	return fallbackVulnDBDir()
+}
+
+// fallbackVulnDBDir is the unprivileged default: the user's cache directory.
+func fallbackVulnDBDir() string {
+	if cache, err := os.UserCacheDir(); err == nil {
+		return filepath.Join(cache, "perch", "vulndb")
+	}
+	return filepath.Join(os.TempDir(), "perch", "vulndb")
+}
+
+// dirWritable reports whether dir can be written to or created, by probing the
+// nearest existing ancestor with a temp file. It never creates dir itself, so
+// it has no side effect on a path the caller may not end up using.
+func dirWritable(dir string) bool {
+	for d := dir; ; {
+		if fi, err := os.Stat(d); err == nil {
+			if !fi.IsDir() {
+				return false
+			}
+			f, err := os.CreateTemp(d, ".perch-wtest-*")
+			if err != nil {
+				return false
+			}
+			name := f.Name()
+			f.Close()
+			os.Remove(name)
+			return true
+		}
+		parent := filepath.Dir(d)
+		if parent == d {
+			return false
+		}
+		d = parent
+	}
+}
+
 // ruleFlags are shared by run and mitre.
 type ruleFlags struct {
 	ruleFiles    *string
