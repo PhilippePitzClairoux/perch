@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/perch/perch/internal/config"
+	"github.com/perch/perch/internal/timeline"
 )
 
 // This file groups the many `perch run` flags into cohesive clusters, each with
@@ -225,7 +226,7 @@ func addTimelineFlags(fs *flag.FlagSet) *timelineFlags {
 		max:         fs.Int("timeline-max", 50000, "events kept in memory for the GUI (all are still written to the database)"),
 		maxFileSize: fs.Int64("timeline-max-size", 512<<20, "legacy file mode: rotate the timeline file past this many bytes (one .1 kept)"),
 		segSize:     fs.Int64("timeline-segment-size", 16<<20, "database mode: seal and rotate a segment past this many (uncompressed) bytes"),
-		keepBytes:   fs.Int64("timeline-keep-bytes", 512<<20, "database mode: cap the total compressed size of retained segments; older segments are pruned"),
+		keepBytes:   fs.Int64("timeline-keep-bytes", timeline.DefaultKeepBytes, "database mode: rotate the live database past this many bytes, dropping (or archiving) the oldest events; an event takes about 1 KiB, so the default holds well over 1,000,000"),
 		maxAge:      fs.Duration("timeline-max-age", 0, "database mode: drop (or archive) segments whose newest record is older than this (0 = no age limit)"),
 		archive:     fs.Bool("timeline-archive", false, "database mode: fold pruned segments into monthly .tar.gz archives instead of deleting them"),
 	}

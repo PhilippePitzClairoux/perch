@@ -68,8 +68,8 @@ type Config struct {
 	// SegmentBytes seals and rotates a database segment past this size
 	// (store mode; default 16 MiB).
 	SegmentBytes int64
-	// KeepBytes caps the total compressed size of retained segments
-	// (store mode; default 512 MiB). Older segments are pruned/archived.
+	// KeepBytes caps the live database (store mode; default
+	// DefaultKeepBytes). The oldest records are deleted or archived.
 	KeepBytes int64
 	// MaxAge drops (or archives) segments whose newest record is older than
 	// this (store mode; 0 = off).
@@ -91,6 +91,10 @@ type Config struct {
 	// MaxFileBytes is then measured against the compressed size. Legacy mode.
 	Compress bool
 }
+
+// DefaultKeepBytes has room for well over a million records, which take about
+// 1 KiB each.
+const DefaultKeepBytes = 2 << 30
 
 // Store is a thread-safe timeline.
 type Store struct {
@@ -131,6 +135,9 @@ func (c *countWriter) Write(p []byte) (int, error) {
 func New(cfg Config) (*Store, error) {
 	if cfg.Max <= 0 {
 		cfg.Max = 50000
+	}
+	if cfg.KeepBytes <= 0 {
+		cfg.KeepBytes = DefaultKeepBytes
 	}
 	if cfg.MaxFileBytes <= 0 {
 		cfg.MaxFileBytes = 512 << 20
@@ -358,8 +365,11 @@ func (s *Store) SearchDisk(f Filter) Result {
 		}
 		res.Total++
 		r.index()
+		// Totals are only counted this far, but a page is always filled if
+		// there is anything older to fill it with.
+		more := res.Total < 500000
 		if !f.match(&r) {
-			return true
+			return more || len(res.Records) < limit
 		}
 		res.Matched++
 		if skipped < f.Offset {
@@ -370,9 +380,7 @@ func (s *Store) SearchDisk(f Filter) Result {
 			r.search = ""
 			res.Records = append(res.Records, r)
 		}
-		// Keep counting Total/Matched past the page so the GUI can show totals,
-		// but cap the walk generously to avoid unbounded work on huge archives.
-		return res.Total < 500000
+		return more || len(res.Records) < limit
 	})
 	return res
 }
@@ -588,6 +596,7 @@ func (s *Store) Query(f Filter) Result {
 type Stats struct {
 	Total      int               `json:"total"`
 	Capacity   int               `json:"capacity"`
+	Stored     int64             `json:"stored,omitempty"` // in the live database, about
 	Kinds      map[string]uint64 `json:"kinds"`
 	Severities map[string]uint64 `json:"severities"`
 	Types      []TypeCount       `json:"types"`
@@ -717,9 +726,10 @@ func (s *Store) Stats() Stats {
 	if s == nil {
 		return Stats{}
 	}
+	stored := s.log.Live()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	st := Stats{Total: s.n, Capacity: s.max, Kinds: map[string]uint64{}, Severities: map[string]uint64{}}
+	st := Stats{Total: s.n, Capacity: s.max, Stored: stored, Kinds: map[string]uint64{}, Severities: map[string]uint64{}}
 	for k, v := range s.kinds {
 		st.Kinds[k] = v
 	}

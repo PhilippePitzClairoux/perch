@@ -349,6 +349,44 @@ func (l *Log) Close() error {
 
 // ---------------------------------------------------------------- retention
 
+// usedBytes is the size of the live database without its free pages. The file
+// itself does not shrink when rows are deleted, only later (see vacuum).
+func (l *Log) usedBytes() int64 {
+	var pages, free, size int64
+	l.db.QueryRow(`PRAGMA page_count`).Scan(&pages)
+	l.db.QueryRow(`PRAGMA freelist_count`).Scan(&free)
+	l.db.QueryRow(`PRAGMA page_size`).Scan(&size)
+	return (pages - free) * size
+}
+
+// vacuum returns free pages to the file system. The pragma frees one page per
+// step, so its (empty) rows have to be read to the end.
+func (l *Log) vacuum() {
+	rows, err := l.db.Query(`PRAGMA incremental_vacuum`)
+	if err != nil {
+		return
+	}
+	for rows.Next() {
+	}
+	rows.Close()
+}
+
+// Live returns about how many records the live database holds. It is cheap,
+// unlike the exact count in Stats.
+func (l *Log) Live() int64 {
+	if l == nil {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.db == nil {
+		return 0
+	}
+	var n sql.NullInt64
+	l.db.QueryRow(`SELECT (SELECT max(seq) FROM events) - (SELECT min(seq) FROM events) + 1`).Scan(&n)
+	return n.Int64
+}
+
 func (l *Log) evictLocked() {
 	l.sinceEvict = 0
 	l.lastEvict = time.Now()
@@ -357,13 +395,13 @@ func (l *Log) evictLocked() {
 		l.archiveWhere("ts < ?", cutoff)
 	}
 	// Size-based: archive the oldest rows in chunks until under the cap.
-	for l.cfg.MaxTotalBytes > 0 && fileSize(filepath.Join(l.dir, logFileName)) > l.cfg.MaxTotalBytes {
+	for l.cfg.MaxTotalBytes > 0 && l.usedBytes() > l.cfg.MaxTotalBytes {
 		if !l.archiveOldestChunk() {
 			break
 		}
 	}
 	l.pruneArchives()
-	l.db.Exec(`PRAGMA incremental_vacuum`)
+	l.vacuum()
 	l.setMeta("archived_records", fmt.Sprintf("%d", l.archived))
 }
 
@@ -401,7 +439,7 @@ func (l *Log) archiveOldestChunk() bool {
 	if cnt == 0 {
 		return false
 	}
-	size := fileSize(filepath.Join(l.dir, logFileName))
+	size := l.usedBytes()
 	avg := size / max64(cnt, 1)
 	chunk := l.cfg.SegmentBytes / max64(avg, 1)
 	if chunk < 1 {

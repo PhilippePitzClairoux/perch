@@ -472,7 +472,8 @@ async function loadStats() {
     box.appendChild(c);
   };
   const setFilter = (id, val) => { $(id).value = val; loadTimeline(); };
-  chip("records", `${s.total}/${s.capacity}`);
+  if (s.stored) chip("in database", s.stored.toLocaleString());
+  chip("in memory", `${s.total.toLocaleString()} of max ${s.capacity.toLocaleString()}`);
   const k = s.kinds || {};
   if (k.alert) chip("alerts", k.alert, () => setFilter("kind", "alert"));
   if (k.event) chip("events", k.event, () => setFilter("kind", "event"));
