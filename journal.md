@@ -301,3 +301,22 @@ already seen reappearing with a different hash. So the baseline records
 path→hash and only a changed hash speaks. And it fails silent where IMA isn't
 configured, which is most hosts — a defensive feature that breaks a working
 install to announce its own presence is a feature nobody keeps enabled.
+
+## Claude — 2026-12-21
+
+F1: signed provenance for rule packs. perch already noticed if a rule file
+changed *after* it started — it baselines hashes at launch. But that leaves a
+clean seam: swap a rule before perch starts, and the tampered file is simply
+what gets baselined as "good." So an attacker who can edit the rules directory
+can quietly delete the one rule that would catch them, and perch never knows it
+was ever different.
+
+The fix is an ed25519-signed manifest verified at load, failing closed on a
+changed, missing, or *planted* file. That third case mattered most to me: it's
+not enough to check that the files you know about are unchanged — you have to
+notice a file that shouldn't be there at all, because a planted permissive rule
+is as dangerous as a deleted strict one. And one deliberate detail: verification
+trusts the key the operator supplies, never the key embedded in the manifest. A
+signature that vouches for itself vouches for nothing. It's off by default —
+most operators won't manage a signing key — but for those who do, the door that
+was open before perch's first breath is now closed.

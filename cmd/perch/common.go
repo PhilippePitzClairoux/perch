@@ -22,27 +22,65 @@ const defaultStateDir = "/var/lib/perch"
 
 // ruleFlags are shared by run and mitre.
 type ruleFlags struct {
-	ruleFiles   *string
-	sigmaFiles  *string
-	sigmaAll    *bool
-	sigmaMinSev *string
-	noBuiltin   *bool
+	ruleFiles    *string
+	sigmaFiles   *string
+	sigmaAll     *bool
+	sigmaMinSev  *string
+	noBuiltin    *bool
+	rulesPubkey  *string
+	rulesManifst *string
 }
 
 func addRuleFlags(fs *flag.FlagSet) *ruleFlags {
 	return &ruleFlags{
-		ruleFiles:   fs.String("rules", "", "YAML rule files or directories (comma separated)"),
-		sigmaFiles:  fs.String("sigma", "", "Sigma rule files or directories (comma separated); unsupported rules are skipped"),
-		sigmaAll:    fs.Bool("sigma-all-statuses", false, "also import deprecated/unsupported Sigma rules"),
-		sigmaMinSev: fs.String("sigma-min-severity", "low", "skip Sigma rules below this level"),
-		noBuiltin:   fs.Bool("no-builtin", false, "disable the built-in Go rules"),
+		ruleFiles:    fs.String("rules", "", "YAML rule files or directories (comma separated)"),
+		sigmaFiles:   fs.String("sigma", "", "Sigma rule files or directories (comma separated); unsupported rules are skipped"),
+		sigmaAll:     fs.Bool("sigma-all-statuses", false, "also import deprecated/unsupported Sigma rules"),
+		sigmaMinSev:  fs.String("sigma-min-severity", "low", "skip Sigma rules below this level"),
+		noBuiltin:    fs.Bool("no-builtin", false, "disable the built-in Go rules"),
+		rulesPubkey:  fs.String("rules-pubkey", "", "verify -rules against a signed manifest using this ed25519 public-key file before loading (off by default; fails closed on any mismatch — see 'perch rules sign')"),
+		rulesManifst: fs.String("rules-manifest", "", "signed manifest to verify with -rules-pubkey (default <rules-dir>/manifest.sig)"),
 	}
+}
+
+// verifyRuleProvenance checks the rule paths against a signed manifest before
+// they are loaded, using the ed25519 public key in pubkeyFile. manifestPath may
+// be empty, in which case it defaults to <first-rules-dir>/manifest.sig.
+func verifyRuleProvenance(paths []string, pubkeyFile, manifestPath string) error {
+	keyData, err := os.ReadFile(pubkeyFile)
+	if err != nil {
+		return fmt.Errorf("rules-pubkey: %w", err)
+	}
+	pub, err := rules.ParsePublicKey(string(keyData))
+	if err != nil {
+		return err
+	}
+	if manifestPath == "" {
+		base := paths[0]
+		if st, err := os.Stat(base); err == nil && !st.IsDir() {
+			base = filepath.Dir(base)
+		}
+		manifestPath = filepath.Join(base, "manifest.sig")
+	}
+	sm, err := rules.LoadSignedManifest(manifestPath)
+	if err != nil {
+		return fmt.Errorf("rules-pubkey set but manifest unreadable: %w", err)
+	}
+	if err := rules.VerifyRules(paths, pub, sm); err != nil {
+		return err
+	}
+	return nil
 }
 
 // load reads YAML and Sigma rules into one set.
 func (f *ruleFlags) load() (*rules.Set, error) {
 	set := &rules.Set{}
 	if paths := splitList(*f.ruleFiles); len(paths) > 0 {
+		if *f.rulesPubkey != "" {
+			if err := verifyRuleProvenance(paths, *f.rulesPubkey, *f.rulesManifst); err != nil {
+				return nil, err
+			}
+		}
 		s, err := rules.Load(paths)
 		if err != nil {
 			return nil, fmt.Errorf("loading rules:\n%w", err)

@@ -218,6 +218,16 @@ upstream.
 
 ## Track F — rule / intel provenance
 
+> **Status: implemented.** `internal/rules/provenance.go` builds a manifest of
+> per-file SHA-256 over the rule pack, signs it with ed25519, and verifies both
+> the signature and every file hash (catching changed, missing *and* planted
+> files) before any rule loads. CLI: `perch rules keygen|sign|verify`. Wired
+> into rule loading via `-rules-pubkey` (+ optional `-rules-manifest`, default
+> `<rules-dir>/manifest.sig`); off unless a public key is configured, and fails
+> closed on any mismatch. The trusted key is the one the operator supplies, not
+> the key embedded in the manifest. (Scope note: covers the `-rules` YAML pack;
+> downloaded intel feeds are third-party and unsigned, so not in scope here.)
+
 - **F1 · ed25519 signed manifest + load-time verification.** A manifest of
   per-file SHA-256 signed with ed25519; a `perch rules sign` subcommand;
   load-time verification gated by `-rules-pubkey` (off unless a key is

@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -26,6 +29,7 @@ import (
 	"github.com/perch/perch/internal/mitre"
 	"github.com/perch/perch/internal/proc"
 	"github.com/perch/perch/internal/response"
+	"github.com/perch/perch/internal/rules"
 	"github.com/perch/perch/internal/scan"
 	"github.com/perch/perch/internal/suggest"
 )
@@ -1300,5 +1304,120 @@ func runMitre(args []string) error {
 		return cov.Layer(w, *name)
 	}
 	cov.Report(os.Stdout, *gaps)
+	return nil
+}
+
+// runRules manages signed rule-pack provenance: keygen, sign, verify.
+func runRules(args []string) error {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "usage: perch rules keygen|sign|verify")
+		fmt.Fprintln(os.Stderr, "  keygen  generate an ed25519 signing keypair")
+		fmt.Fprintln(os.Stderr, "  sign    hash a rule pack and write a signed manifest")
+		fmt.Fprintln(os.Stderr, "  verify  check a rule pack against a signed manifest")
+		return fmt.Errorf("missing subcommand")
+	}
+	switch args[0] {
+	case "keygen":
+		return runRulesKeygen(args[1:])
+	case "sign":
+		return runRulesSign(args[1:])
+	case "verify":
+		return runRulesVerify(args[1:])
+	default:
+		return fmt.Errorf("unknown rules subcommand %q", args[0])
+	}
+}
+
+func runRulesKeygen(args []string) error {
+	fs := flag.NewFlagSet("rules keygen", flag.ExitOnError)
+	privOut := fs.String("priv", "", "write the private key (hex seed, 0600) here (default: stdout)")
+	pubOut := fs.String("pub", "", "write the public key (hex) here (default: stderr)")
+	fs.Parse(args)
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return err
+	}
+	privHex := hex.EncodeToString(priv.Seed())
+	pubHex := hex.EncodeToString(pub)
+	if *privOut != "" {
+		if err := os.WriteFile(*privOut, []byte(privHex+"\n"), 0o600); err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "private key written to %s (0600) — keep it secret and off the monitored host\n", *privOut)
+	} else {
+		fmt.Println(privHex)
+	}
+	if *pubOut != "" {
+		if err := os.WriteFile(*pubOut, []byte(pubHex+"\n"), 0o644); err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "public key written to %s — pass it to perch via -rules-pubkey\n", *pubOut)
+	} else {
+		fmt.Fprintf(os.Stderr, "public key: %s\n", pubHex)
+	}
+	return nil
+}
+
+func runRulesSign(args []string) error {
+	fs := flag.NewFlagSet("rules sign", flag.ExitOnError)
+	keyFile := fs.String("key", "", "ed25519 private-key file (hex seed, from 'rules keygen')")
+	out := fs.String("out", "", "write the signed manifest here (default: <first-dir>/manifest.sig)")
+	fs.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: perch rules sign -key PRIV [-out manifest.sig] <rule-dir|file>...")
+	}
+	fs.Parse(args)
+	if *keyFile == "" || fs.NArg() == 0 {
+		fs.Usage()
+		return fmt.Errorf("need -key and at least one rule path")
+	}
+	keyData, err := os.ReadFile(*keyFile)
+	if err != nil {
+		return err
+	}
+	priv, err := rules.ParsePrivateKey(string(keyData))
+	if err != nil {
+		return err
+	}
+	paths := fs.Args()
+	sm, err := rules.SignRules(paths, priv)
+	if err != nil {
+		return err
+	}
+	dest := *out
+	if dest == "" {
+		base := paths[0]
+		if st, err := os.Stat(base); err == nil && !st.IsDir() {
+			base = filepath.Dir(base)
+		}
+		dest = filepath.Join(base, "manifest.sig")
+	}
+	b, err := json.MarshalIndent(sm, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(dest, append(b, '\n'), 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("signed %d rule file(s) → %s\n", len(sm.Manifest.Files), dest)
+	return nil
+}
+
+func runRulesVerify(args []string) error {
+	fs := flag.NewFlagSet("rules verify", flag.ExitOnError)
+	pubFile := fs.String("pubkey", "", "ed25519 public-key file (hex)")
+	manifest := fs.String("manifest", "", "signed manifest (default: <first-dir>/manifest.sig)")
+	fs.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: perch rules verify -pubkey PUB [-manifest manifest.sig] <rule-dir|file>...")
+	}
+	fs.Parse(args)
+	if *pubFile == "" || fs.NArg() == 0 {
+		fs.Usage()
+		return fmt.Errorf("need -pubkey and at least one rule path")
+	}
+	paths := fs.Args()
+	if err := verifyRuleProvenance(paths, *pubFile, *manifest); err != nil {
+		return err
+	}
+	fmt.Println("ok: rule pack matches the signed manifest")
 	return nil
 }

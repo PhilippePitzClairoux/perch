@@ -53,6 +53,8 @@ func main() {
 		err = runBrowser(args)
 	case "vulndb":
 		err = runVulnDB(args)
+	case "rules":
+		err = runRules(args)
 	case "mitre", "coverage":
 		err = runMitre(args)
 	case "report":
@@ -91,6 +93,7 @@ commands:
   deps         inventory system packages and container images (docker/podman/k8s); -vuln scans for CVEs
   browser      list URLs visited from browsers (Chrome/Chromium/Edge/Brave/Vivaldi/Opera, Firefox)
   vulndb       sync | info  (manage the offline OSV database for the embedded scanner)
+  rules        keygen | sign | verify  (signed provenance for rule packs)
   mitre        ATT&CK coverage report (-gaps) or Navigator layer (-layer FILE)
   report       summarise a timeline NDJSON file (counts, top rules/processes)
   ps           snapshot the live process tree from /proc
