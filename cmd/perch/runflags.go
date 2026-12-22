@@ -3,12 +3,91 @@ package main
 import (
 	"flag"
 	"time"
+
+	"github.com/perch/perch/internal/config"
 )
 
 // This file groups the many `perch run` flags into cohesive clusters, each with
 // its own struct and an add* constructor, mirroring addRuleFlags/addIntelFlags.
-// runMonitor wires them with one line per cluster instead of a single wall of
-// flag declarations. Flag names, defaults and help text are unchanged.
+// A new flag also needs a place in settingGroups (settings.go).
+
+// runFlags is every flag of `perch run`.
+type runFlags struct {
+	core      *coreFlags
+	rules     *ruleFlags
+	intel     *intelFlags
+	scan      *scanFlags
+	respond   *respondFlags
+	integrity *integrityFlags
+	attest    *attestFlags
+	behavior  *behaviorFlags
+	timeline  *timelineFlags
+	vuln      *vulnFlags
+	config    *string
+}
+
+func newRunFlags(h flag.ErrorHandling) (*flag.FlagSet, *runFlags) {
+	fs := flag.NewFlagSet("run", h)
+	return fs, &runFlags{
+		core: addCoreFlags(fs), rules: addRuleFlags(fs), intel: addIntelFlags(fs), scan: addScanFlags(fs),
+		respond: addRespondFlags(fs), integrity: addIntegrityFlags(fs), attest: addAttestFlags(fs),
+		behavior: addBehaviorFlags(fs), timeline: addTimelineFlags(fs), vuln: addVulnFlags(fs),
+		config: fs.String("config", config.DefaultPath, "configuration file; created with recommended settings if the default one is missing. Flags on the command line win over it ('' = none)"),
+	}
+}
+
+// coreFlags controls output, collection and general behaviour.
+type coreFlags struct {
+	jsonOut      *bool
+	showEvents   *string
+	pidFilter    *uint
+	minSev       *string
+	disable      *string
+	dedup        *time.Duration
+	statsEvery   *time.Duration
+	top          *int
+	rateLimit    *float64
+	extraWatch   *string
+	extraPaths   *string
+	listRules    *bool
+	validate     *bool
+	listFields   *string
+	verbose      *bool
+	stateDir     *string
+	ctlPath      *string
+	exclFile     *string
+	showExcluded *bool
+	resolveHosts *bool
+	trackBrowser *bool
+	inContainers *bool
+}
+
+func addCoreFlags(fs *flag.FlagSet) *coreFlags {
+	return &coreFlags{
+		jsonOut:      fs.Bool("json", false, "emit JSON lines instead of text"),
+		showEvents:   fs.String("events", "", "raw event types to print: comma list of exec,exit,fork,net,file,syscall,enforce or 'all'"),
+		pidFilter:    fs.Uint("pid", 0, "only print raw events for this pid (alerts unaffected)"),
+		minSev:       fs.String("min-severity", "low", "minimum alert severity: info|low|medium|high|critical"),
+		disable:      fs.String("disable", "", "comma separated rule IDs to disable"),
+		dedup:        fs.Duration("dedup", time.Minute, "suppress repeated identical alerts within this window"),
+		statsEvery:   fs.Duration("stats", 0, "print syscall statistics at this interval (0 = off)"),
+		top:          fs.Int("top", 8, "number of entries in statistics output"),
+		rateLimit:    fs.Float64("syscall-rate", 100000, "SYSCALL_FLOOD threshold in syscalls/sec per process (0 = off)"),
+		extraWatch:   fs.String("watch", "", "extra syscalls to emit as events (comma separated names)"),
+		extraPaths:   fs.String("paths", "", "extra sensitive path prefixes to monitor for any access (comma separated)"),
+		listRules:    fs.Bool("list-rules", false, "list detection rules and exit"),
+		validate:     fs.Bool("validate", false, "load and validate -rules/-sigma, then exit (no root needed)"),
+		listFields:   fs.String("list-fields", "", "print the fields rules can match for an event type (exec|exit|fork|net|file|syscall|enforce|any) and exit"),
+		verbose:      fs.Bool("v", false, "verbose logging"),
+		stateDir:     fs.String("state-dir", defaultStateDir, "directory for quarantine, blocklist and intel cache"),
+		ctlPath:      fs.String("control", defaultControlSocket, "control socket for \"perch stop\" ('' = off)"),
+		exclFile:     fs.String("exclusions", "", "YAML exclusions (allowlist) file; suppresses matching alerts and response (default <state-dir>/exclusions.yml)"),
+		showExcluded: fs.Bool("show-excluded", false, "print the full detail of excluded alerts (they are otherwise shown as a one-line INFO false-positive marker)"),
+		resolveHosts: fs.Bool("resolve-hosts", true, "resolve contacted remote IPs to hostnames via reverse DNS for the Hosts/Trends views (best-effort)"),
+		trackBrowser: fs.Bool("browser", false, "track URLs visited from browsers: read the users' browser history (Chrome/Chromium/Edge/Brave/Vivaldi/Opera, Firefox) and serve them in the GUI (sensitive personal data; off by default)"),
+		inContainers: fs.Bool("containers", true, "watch processes in containers too; =false ignores them entirely, blocklist included"),
+	}
+}
 
 // scanFlags controls on-execution image scanning.
 type scanFlags struct {

@@ -4,7 +4,7 @@ BEACON     := bin/perch-beacon
 BPF_SRC    := bpf/perch.bpf.c bpf/enforce.bpf.c bpf/common.h bpf/perch.h
 GEN        := internal/probe/perch_x86_bpfel.go
 
-.PHONY: all build build-yara build-pure beacon beacon-tpm beacon-pi generate vmlinux run simulate test clean
+.PHONY: install all build build-yara build-pure beacon beacon-tpm beacon-pi generate vmlinux run simulate test clean
 
 all: build
 
@@ -17,6 +17,10 @@ build: $(GEN)
 
 # Alias kept for compatibility; identical to the default build.
 build-yara: build
+
+# Install the binary, rules and configuration to the places perch uses.
+install: build
+	sudo ./scripts/install.sh
 
 # Build without YARA, for hosts that lack libyara. YARA scanning is stubbed out;
 # every other feature is identical. Still cgo-enabled because the SQLite store
@@ -59,7 +63,7 @@ vmlinux bpf/vmlinux.h:
 	bpftool btf dump file /sys/kernel/btf/vmlinux format c > bpf/vmlinux.h
 
 run: build
-	sudo ./$(BIN) run -rules rules -sigma sigma -yara rules/yara
+	sudo ./$(BIN) run -config '' -rules rules -sigma sigma -yara rules/yara
 
 simulate:
 	./scripts/simulate.sh

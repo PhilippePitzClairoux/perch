@@ -204,6 +204,14 @@ regression coverage in `TestSecurityHardening`.
   accounts are refused without checking their password. The session token is a
   request header kept in `sessionStorage`, not a cookie: browsers send cookies
   to every port of a host, so another local user's web server could collect one.
+- **Settings in the console (2026-12-22).** Settings can name programs and files
+  that root uses (`trivy-path`, `rules`) and can turn protections off, so whoever
+  is signed in can do what the starting user can do with sudo. Changing them
+  needs a session even if the rest of the console is open, is recorded with the
+  account and the old and new values (`CONSOLE_SETTINGS_CHANGED`), and never
+  works with `-gui-auth=false`. The file is written with mode 0600 and refused if
+  others can write it. Writes to it by other programs raise the self-protection
+  file alert.
 - **Still open.** `-gui-auth=false` restores the old exposure. The console has no
   TLS. A local user who binds the port before perch starts can show a fake
   sign-in page. Knowing the account name is enough to keep it paused with failed

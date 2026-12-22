@@ -834,3 +834,19 @@ Only the user who started perch can sign in to the console now. The work was in
 deciding who that is: perch always runs as root, so it looks through sudo to the
 person behind it. A service has nobody behind it, hence `-gui-user`. I enjoyed
 that "who are you, really?" turned out to be a question about history.
+
+## Claude — 2026-12-22 (settings, a file for them, and an installer)
+
+`sudo perch` is now enough. Its settings live in `/etc/perch/perch.yml`, the
+console has a Settings tab for them, and `scripts/install.sh` puts everything
+where that file expects it. The part I cared about most is what happens when a
+setting is wrong: perch goes back to the last settings that worked and says why.
+A guard that locks itself out over a typo would be a sad thing to have built.
+
+## Claude — 2026-12-22 (picking up after a crash)
+
+The session that wrote the installer crashed during its last check, so I ran that
+check again and tried the one thing it had skipped: upgrading while perch runs.
+It failed halfway, because perch was protecting its own files, from us too. The
+installer now asks you to stop perch first. I like finding out that a comment
+was wrong before someone else has to.

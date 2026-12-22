@@ -113,6 +113,7 @@ function refresh() {
   else if (view === "browser") loadBrowser();
   else if (view === "signatures") loadSignatures();
   else if (view === "exclusions") loadExclusions();
+  else if (view === "settings") loadSettings();
 }
 
 // --------------------------------------------------------------- timeline
@@ -1683,6 +1684,159 @@ $("exclForm").addEventListener("submit", async (ev) => {
   else xMsg(msg, false);
 });
 $("xCancel").addEventListener("click", () => { clearExclForm(); xMsg("", true); });
+// --------------------------------------------------------------- settings
+let setData = null;
+const setEdits = new Map(); // name -> new value, null = back to default
+
+async function loadSettings() {
+  // Never redraw under someone who is typing.
+  if (setEdits.size || (setData && $("setGroups").contains(document.activeElement))) return;
+  try {
+    const r = await api("/api/settings");
+    if (!r.ok) throw new Error(await r.text());
+    setData = await r.json();
+  } catch (e) { setMsg("could not load the settings: " + e.message, false); return; }
+  renderSettings();
+}
+function setMsg(text, ok) { const m = $("setMsg"); m.textContent = text; m.className = "excl-msg" + (ok ? " ok" : text ? " err" : ""); }
+
+function renderSettings() {
+  const s = setData.settings, q = $("setQ").value.trim().toLowerCase(), only = $("setChanged").checked;
+  $("setInfo").textContent = !s.path ? "perch was started without a configuration file, so settings can only be changed on the command line."
+    : !setData.writable ? "Saved in " + s.path + ". Sign-in is off (gui-auth), so settings are read-only here."
+    : "Saved in " + s.path + ". Changes apply when perch restarts.";
+  const notice = $("setNotice");
+  notice.textContent = s.error ? "The configuration file has a problem, fix it by hand: " + s.error
+    : s.rejected ? "perch could not start with the last changes and went back to the previous settings. Reason: " + s.rejected + " (your version was kept in " + s.path + ".rejected)" : "";
+  notice.classList.toggle("hidden", !notice.textContent);
+  const box = $("setGroups"); box.textContent = "";
+  for (const g of s.groups) {
+    const rows = g.settings.filter((x) => (!q || (x.name + " " + x.help + " " + g.title).toLowerCase().includes(q)) &&
+      (!only || x.in_file || x.fixed || setEdits.has(x.name)));
+    if (!rows.length) continue;
+    box.appendChild(el("h3", "excl-h", g.title));
+    const panel = el("div", "set-group");
+    for (const x of rows) panel.appendChild(settingRow(x));
+    box.appendChild(panel);
+  }
+  if (!box.childNodes.length) box.appendChild(el("p", "muted", "No matching settings."));
+  settingButtons();
+}
+
+function settingRow(x) {
+  const row = el("div", "set-row");
+  const locked = x.fixed || !setData.writable || !setData.settings.path || !!setData.settings.error;
+  const text = el("div", "set-text");
+  const label = el("label", "set-name", x.name); label.htmlFor = "set-" + x.name;
+  const tags = el("span", "set-tags");
+  text.append(label, tags, el("div", "set-help", x.help.replace(/ \(comma[- ]separated\)|^comma separated /g, "")));
+  const field = el("div", "set-field");
+  const initial = () => {
+    const v = setEdits.get(x.name);
+    return v === undefined ? x.value : v === null ? x.default : v;
+  };
+  const items = (v) => v.split(",").map((i) => i.trim()).filter(Boolean);
+  let input, read, write;
+  if (x.kind === "bool") {
+    input = el("input"); input.type = "checkbox";
+    read = () => String(input.checked); write = (v) => { input.checked = v === "true"; };
+  } else if (x.kind === "list" && x.choices) {
+    input = el("div", "set-checks"); input.setAttribute("role", "group"); input.setAttribute("aria-label", x.name);
+    const boxes = x.choices.map((c) => {
+      const l = el("label", "chk"), b = el("input"); b.type = "checkbox"; b.value = c;
+      l.append(b, document.createTextNode(" " + c)); input.appendChild(l); return b;
+    });
+    read = () => boxes.filter((b) => b.checked).map((b) => b.value).join(",");
+    write = (v) => { const on = items(v); for (const b of boxes) b.checked = on.includes(b.value); };
+  } else if (x.kind === "list") {
+    input = el("textarea"); input.placeholder = "one per line"; input.spellcheck = false;
+    read = () => items(input.value.replace(/\n/g, ",")).join(",");
+    write = (v) => { const l = items(v); input.value = l.join("\n"); input.rows = Math.max(1, Math.min(8, l.length)); };
+  } else if (x.choices) {
+    input = el("select");
+    for (const c of x.choices) { const o = el("option", null, c); o.value = c; input.appendChild(o); }
+    read = () => input.value; write = (v) => { input.value = v.toLowerCase(); };
+  } else {
+    input = el("input"); input.type = x.kind === "number" ? "number" : "text"; input.spellcheck = false;
+    if (x.kind === "number") input.step = "any";
+    input.placeholder = x.default || "not set";
+    read = () => input.value.trim(); write = (v) => { input.value = v; };
+  }
+  input.id = "set-" + x.name;
+  write(initial());
+  for (const c of input.matches("div") ? input.querySelectorAll("input") : [input]) c.disabled = locked;
+  const reset = el("button", "mini", "default");
+  reset.title = "use the default: " + (x.default || "not set");
+  const mark = () => {
+    tags.textContent = "";
+    const e = setEdits.get(x.name), edited = setEdits.has(x.name);
+    if (edited) tags.appendChild(el("span", "badge sev-medium", "unsaved"));
+    else if (x.pending) tags.appendChild(el("span", "badge sev-low", "after restart"));
+    if (x.fixed) tags.appendChild(el("span", "badge", "set on the command line"));
+    row.classList.toggle("edited", edited);
+    reset.classList.toggle("hidden", locked || e === null || (!x.in_file && !edited));
+  };
+  input.addEventListener(input.matches("select,div") || x.kind === "bool" ? "change" : "input", () => {
+    const v = read();
+    if (v === x.value) setEdits.delete(x.name);
+    else setEdits.set(x.name, v === "" && x.kind !== "list" && x.default !== "" && x.name !== "timeline-addr" && x.name !== "control" ? null : v);
+    mark(); settingButtons(); setMsg("", true);
+  });
+  reset.addEventListener("click", () => {
+    if (x.in_file) setEdits.set(x.name, null); else setEdits.delete(x.name);
+    write(x.default); mark(); settingButtons();
+  });
+  mark();
+  field.append(input, reset);
+  if (x.not_found) field.appendChild(el("div", "set-missing", "not found, skipped: " + x.not_found.join(", ")));
+  row.append(text, field);
+  return row;
+}
+
+function settingButtons() {
+  const n = setEdits.size;
+  $("setSave").classList.toggle("hidden", !n);
+  $("setSave").textContent = "Save " + n + (n === 1 ? " change" : " changes");
+  $("setDiscard").classList.toggle("hidden", !n);
+  $("setRestart").classList.toggle("hidden", !!n || !setData.writable || !setData.settings.pending);
+}
+
+const CONSOLE_SETTINGS = ["gui", "gui-auth", "gui-user", "timeline-addr"];
+$("setSave").addEventListener("click", async () => {
+  const touched = CONSOLE_SETTINGS.filter((n) => setEdits.has(n));
+  if (touched.length && !confirm("You are changing how this console is reached (" + touched.join(", ") +
+    "). After a restart you may no longer be able to open it here. Save anyway?")) return;
+  $("setSave").disabled = true;
+  const [ok, msg] = await post("/api/settings", { set: Object.fromEntries(setEdits) });
+  $("setSave").disabled = false;
+  if (!ok) { setMsg(msg, false); return; }
+  setEdits.clear(); document.activeElement.blur();
+  await loadSettings();
+  setMsg(setData.settings.pending ? "saved — restart perch to apply" : "saved", true);
+});
+$("setDiscard").addEventListener("click", () => { setEdits.clear(); setMsg("", true); renderSettings(); });
+$("setQ").addEventListener("input", () => { if (setData) renderSettings(); });
+$("setChanged").addEventListener("change", () => { if (setData) renderSettings(); });
+$("setRestart").addEventListener("click", async () => {
+  if (!confirm("Restart perch now? Monitoring pauses for a few seconds and you will need to sign in again.")) return;
+  $("setRestart").disabled = true;
+  const [ok, msg] = await post("/api/restart", {});
+  if (!ok) { setMsg(msg, false); $("setRestart").disabled = false; return; }
+  setMsg("restarting…", true);
+  // The new process does not know this session: a 401 means it is up.
+  const headers = { "X-Perch-Session": sessionStorage.getItem("perch-session") || "" };
+  for (let i = 0; i < 120; i++) {
+    await new Promise((r) => setTimeout(r, 1000));
+    let r; try { r = await fetch("/api/settings", { headers }); } catch { continue; }
+    if (r.status !== 401 && !(r.ok && (await r.json()).started !== setData.started)) continue;
+    setMsg("", true); $("setRestart").disabled = false;
+    await loadSettings();
+    if (!setData.settings.rejected) setMsg("perch restarted", true);
+    return;
+  }
+  setMsg("perch has not come back at this address; check its log", false); $("setRestart").disabled = false;
+});
+
 $("sMin").addEventListener("change", loadSuggestions);
 $("bMin").addEventListener("change", loadBundles);
 

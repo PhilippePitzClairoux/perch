@@ -6,6 +6,7 @@
 // Subcommands:
 //
 //	perch [run] [flags]      monitor (default)
+//	perch config ...         create or check the configuration file
 //	perch scan [flags] PATH  scan files or running processes
 //	perch quarantine ...     list/restore/delete quarantined files
 //	perch block ...          manage the executable blocklist
@@ -35,7 +36,9 @@ func main() {
 	var err error
 	switch cmd {
 	case "run":
-		err = runMonitor(args)
+		err = superviseMonitor(args)
+	case "config":
+		err = runConfig(args)
 	case "scan":
 		err = runScan(args)
 	case "quarantine", "q":
@@ -85,6 +88,7 @@ func usage() {
 
 commands:
   run          monitor the host (default when no command is given)
+  config       init | check  (create or validate the configuration file)
   scan         scan files, directories or running processes (hash/intel, YARA, package integrity)
   quarantine   list | restore ID [-to PATH] | delete ID | add PATH
   block        list | add (-path P | -sha256 H) [-reason R] | remove PATH|SHA256 | export FILE | import FILE

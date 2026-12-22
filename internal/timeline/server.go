@@ -90,6 +90,9 @@ type Options struct {
 
 	// Auth, if set, makes everything but the login page require a session.
 	Auth Authenticator
+
+	// Settings, if set, serves perch's configuration at /api/settings.
+	Settings Settings
 }
 
 // exclusionsChanged notifies the monitor that the exclusions file was written,
@@ -106,6 +109,7 @@ type Server struct {
 	srv   *http.Server
 	addr  string
 	opt   Options
+	gate  *authGate // nil without sign-in
 
 	depsMu    sync.Mutex
 	depsCache deps.Inventory
@@ -150,13 +154,14 @@ func NewServer(store *Store, addr string, opt Options) *Server {
 	}
 	mux := http.NewServeMux()
 	var handler http.Handler = mux
+	var gate *authGate
 	if opt.Auth != nil {
-		g := newAuthGate(opt.Auth, store)
-		mux.HandleFunc("/api/login", g.handleLogin)
-		mux.HandleFunc("/api/logout", g.handleLogout)
-		handler = g.require(mux)
+		gate = newAuthGate(opt.Auth, store)
+		mux.HandleFunc("/api/login", gate.handleLogin)
+		mux.HandleFunc("/api/logout", gate.handleLogout)
+		handler = gate.require(mux)
 	}
-	s := &Server{store: store, addr: addr, opt: opt, startedAt: time.Now(), srv: &http.Server{
+	s := &Server{store: store, addr: addr, opt: opt, gate: gate, startedAt: time.Now(), srv: &http.Server{
 		Handler:           secure(handler, hostAllower(addr)),
 		ReadHeaderTimeout: 10 * time.Second,
 	}}
@@ -192,6 +197,8 @@ func NewServer(store *Store, addr string, opt Options) *Server {
 	mux.HandleFunc("/api/browser", s.handleBrowser)
 	mux.HandleFunc("/api/hosts", s.handleHosts)
 	mux.HandleFunc("/api/signatures", s.handleSignatures)
+	mux.HandleFunc("/api/settings", s.handleSettings)
+	mux.HandleFunc("/api/restart", s.handleRestart)
 	mux.HandleFunc("/api/series", s.handleSeries)
 	mux.HandleFunc("/api/query", s.handleQuery)
 	mux.HandleFunc("/api/export", s.handleExport)

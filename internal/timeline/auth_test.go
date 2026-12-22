@@ -56,7 +56,7 @@ func TestConsoleAuth(t *testing.T) {
 	// The real server: every route but the page and the probe is closed.
 	for _, p := range []string{"/api/events", "/api/stats", "/api/processes", "/api/connections", "/api/exclusions",
 		"/api/exclusions/delete", "/api/suggestions", "/api/deps", "/api/vulns", "/api/browser", "/api/hosts", "/api/series",
-		"/api/query", "/api/export", "/api/signatures", "/api/logout", "/metrics", "//api/events", "/api/login/../events", "/nope"} {
+		"/api/query", "/api/export", "/api/signatures", "/api/settings", "/api/restart", "/api/logout", "/metrics", "//api/events", "/api/login/../events", "/nope"} {
 		for _, m := range []string{"GET", "POST"} {
 			if w := do(srv.srv.Handler, m, p, "bogus", "{}"); w.Code != http.StatusUnauthorized {
 				t.Errorf("%s %s = %d", m, p, w.Code)

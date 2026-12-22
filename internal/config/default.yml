@@ -1,0 +1,29 @@
+# perch configuration. Each line is a flag of "perch run" without its dash
+# (see "perch run -h"). Flags on the command line win over this file. The
+# Settings tab of the web console edits it too. Changes apply when perch
+# restarts. Rule and signature paths that do not exist are skipped.
+
+# Detection rules and signatures
+rules:
+  - /var/lib/perch/rules/
+sigma:
+  - /var/lib/perch/sigma/sigma/rules/linux/
+yara:
+  - /var/lib/perch/rules/yara
+clamav:
+  - /var/lib/perch/clamav
+suggest-exclusions: true
+show-excluded: true
+
+# Web console and recording
+gui: true
+timeline: true
+timeline-compress: true
+
+# Self-protection
+protect: true
+
+# Extra collection
+resolve-hosts: true
+vuln-scan: true
+browser: true

@@ -120,6 +120,16 @@ func (g *authGate) valid(token string) bool {
 	return true
 }
 
+// user returns the account a live session belongs to.
+func (g *authGate) user(token string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if s, ok := g.sessions[sha256.Sum256([]byte(token))]; ok && !expired(s, g.now()) {
+		return s.user
+	}
+	return ""
+}
+
 func expired(s *session, now time.Time) bool {
 	return now.Sub(s.used) >= sessionIdle || now.Sub(s.created) >= sessionMax
 }

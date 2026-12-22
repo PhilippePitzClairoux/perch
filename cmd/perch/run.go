@@ -48,43 +48,13 @@ import (
 )
 
 func runMonitor(args []string) error {
-	fs := flag.NewFlagSet("run", flag.ExitOnError)
-	var (
-		jsonOut    = fs.Bool("json", false, "emit JSON lines instead of text")
-		showEvents = fs.String("events", "", "raw event types to print: comma list of exec,exit,fork,net,file,syscall,enforce or 'all'")
-		pidFilter  = fs.Uint("pid", 0, "only print raw events for this pid (alerts unaffected)")
-		minSev     = fs.String("min-severity", "low", "minimum alert severity: info|low|medium|high|critical")
-		disable    = fs.String("disable", "", "comma separated rule IDs to disable")
-		dedup      = fs.Duration("dedup", time.Minute, "suppress repeated identical alerts within this window")
-		statsEvery = fs.Duration("stats", 0, "print syscall statistics at this interval (0 = off)")
-		top        = fs.Int("top", 8, "number of entries in statistics output")
-		rateLimit  = fs.Float64("syscall-rate", 100000, "SYSCALL_FLOOD threshold in syscalls/sec per process (0 = off)")
-		extraWatch = fs.String("watch", "", "extra syscalls to emit as events (comma separated names)")
-		extraPaths = fs.String("paths", "", "extra sensitive path prefixes to monitor for any access (comma separated)")
-		listRules  = fs.Bool("list-rules", false, "list detection rules and exit")
-		validate   = fs.Bool("validate", false, "load and validate -rules/-sigma, then exit (no root needed)")
-		listFields = fs.String("list-fields", "", "print the fields rules can match for an event type (exec|exit|fork|net|file|syscall|enforce|any) and exit")
-		verbose    = fs.Bool("v", false, "verbose logging")
-
-		stateDir     = fs.String("state-dir", defaultStateDir, "directory for quarantine, blocklist and intel cache")
-		ctlPath      = fs.String("control", defaultControlSocket, "control socket for \"perch stop\" ('' = off)")
-		exclFile     = fs.String("exclusions", "", "YAML exclusions (allowlist) file; suppresses matching alerts and response (default <state-dir>/exclusions.yml)")
-		showExcluded = fs.Bool("show-excluded", false, "print the full detail of excluded alerts (they are otherwise shown as a one-line INFO false-positive marker)")
-		resolveHosts = fs.Bool("resolve-hosts", true, "resolve contacted remote IPs to hostnames via reverse DNS for the Hosts/Trends views (best-effort)")
-		trackBrowser = fs.Bool("browser", false, "track URLs visited from browsers: read the users' browser history (Chrome/Chromium/Edge/Brave/Vivaldi/Opera, Firefox) and serve them in the GUI (sensitive personal data; off by default)")
-		inContainers = fs.Bool("containers", true, "watch processes in containers too; =false ignores them entirely, blocklist included")
-	)
-	// Cohesive flag clusters (see runflags.go), mirroring addRuleFlags below.
-	rf := addRuleFlags(fs)
-	inf := addIntelFlags(fs)
-	sf := addScanFlags(fs)
-	rsp := addRespondFlags(fs)
-	ig := addIntegrityFlags(fs)
-	af := addAttestFlags(fs)
-	bf := addBehaviorFlags(fs)
-	tf := addTimelineFlags(fs)
-	vf := addVulnFlags(fs)
+	fs, o := newRunFlags(flag.ExitOnError)
 	fs.Parse(args)
+	cf, rf, inf, sf, rsp, ig, af, bf, tf, vf := o.core, o.rules, o.intel, o.scan, o.respond, o.integrity, o.attest, o.behavior, o.timeline, o.vuln
+	settings, err := loadSettings(fs, o)
+	if err != nil {
+		return err
+	}
 	// With the web console on (-gui), the terminal is for application logs: send
 	// slog to stdout and keep the live detection feed off the terminal (it is
 	// recorded and shown in the console instead). Without it, stdout is the
@@ -94,24 +64,25 @@ func runMonitor(args []string) error {
 	if guiOn {
 		logW = os.Stdout
 	}
-	setupLog(*verbose, logW)
+	setupLog(*cf.verbose, logW)
+	settings.log()
 
-	sev, err := detect.ParseSeverity(*minSev)
+	sev, err := detect.ParseSeverity(*cf.minSev)
 	if err != nil {
 		return err
 	}
-	if *listFields != "" {
-		for _, f := range rules.FieldsFor(*listFields) {
+	if *cf.listFields != "" {
+		for _, f := range rules.FieldsFor(*cf.listFields) {
 			fmt.Println(f)
 		}
 		return nil
 	}
 	var sigs *sigstatus.Tracker // feeds the console's Signatures tab
-	if guiOn && !*validate {
+	if guiOn && !*cf.validate {
 		sigs = sigstatus.New(sigstatus.Config{
 			YaraPaths: splitList(*sf.yara), SigmaPaths: splitList(*rf.sigmaFiles),
 			RulePaths: splitList(*rf.ruleFiles), ClamPaths: splitList(*sf.clamav),
-			Scan: *sf.enabled, MinSeverity: sev, Disabled: splitList(*disable),
+			Scan: *sf.enabled, MinSeverity: sev, Disabled: splitList(*cf.disable),
 		})
 	}
 	ruleSet, err := rf.load()
@@ -119,7 +90,7 @@ func runMonitor(args []string) error {
 		return err
 	}
 	sigs.SetRules(ruleSet)
-	if *validate {
+	if *cf.validate {
 		for _, r := range ruleSet.Rules {
 			m := r.Meta()
 			fmt.Printf("ok  %-40s %-9s %s\n", m.ID, m.Severity, r.File)
@@ -156,7 +127,7 @@ func runMonitor(args []string) error {
 	}
 
 	// ---- threat intel
-	icfg, err := inf.config(*stateDir)
+	icfg, err := inf.config(*cf.stateDir)
 	if err != nil {
 		return err
 	}
@@ -167,6 +138,10 @@ func runMonitor(args []string) error {
 	protectedFiles := integrity.ExpandFiles(append(append([]string{self}, rf.paths()...),
 		append(append(splitList(*sf.yara), splitList(*sf.clamav)...), icfg.Files...)...))
 	protectedPrefixes := slices.Clone(protectedFiles)
+	if settings.path != "" {
+		// Watched but not locked, since it may be edited while perch runs.
+		protectedPrefixes = append(protectedPrefixes, settings.path)
+	}
 
 	procs := proc.NewTable()
 	extra := make([]detect.Rule, 0, len(ruleSet.Rules)+8)
@@ -183,24 +158,24 @@ func runMonitor(args []string) error {
 	if *bf.enabled {
 		bpath := *bf.state
 		if bpath == "" {
-			bpath = filepath.Join(*stateDir, "behavior.json")
+			bpath = filepath.Join(*cf.stateDir, "behavior.json")
 		}
 		profiler = behavior.New(behavior.Config{Path: bpath, MinObs: *bf.minObs, MinAge: *bf.minAge, StallSpan: *bf.stallSpan})
 		extra = append(extra, behavior.Rules(profiler)...)
 	}
 
 	engine := detect.NewEngine(procs, detect.Options{
-		MinSeverity: sev, Dedup: *dedup, Disabled: splitList(*disable), NoBuiltin: *rf.noBuiltin, Extra: extra,
+		MinSeverity: sev, Dedup: *cf.dedup, Disabled: splitList(*cf.disable), NoBuiltin: *rf.noBuiltin, Extra: extra,
 	})
 
-	if *listRules {
+	if *cf.listRules {
 		src := map[string]string{}
 		for _, r := range engine.Rules() {
 			if yr, ok := r.(*rules.Rule); ok {
 				src[r.Meta().ID] = yr.File
 			}
 		}
-		for _, m := range allMetas(engine, *rateLimit) {
+		for _, m := range allMetas(engine, *cf.rateLimit) {
 			s := src[m.ID]
 			if s == "" {
 				s = "builtin"
@@ -213,7 +188,7 @@ func runMonitor(args []string) error {
 	if os.Geteuid() != 0 {
 		return fmt.Errorf("must run as root (or with CAP_BPF+CAP_PERFMON+CAP_SYS_RESOURCE)")
 	}
-	printEv, err := parseEventTypes(*showEvents)
+	printEv, err := parseEventTypes(*cf.showEvents)
 	if err != nil {
 		return err
 	}
@@ -223,7 +198,7 @@ func runMonitor(args []string) error {
 	if guiOn {
 		printW = io.Discard
 	}
-	printer := output.New(printW, *jsonOut)
+	printer := output.New(printW, *cf.jsonOut)
 
 	// ---- telemetry configuration
 	cfg := probe.Config{WatchSyscalls: defaultWatch(), SensitivePaths: defaultPaths()}
@@ -236,10 +211,10 @@ func runMonitor(args []string) error {
 			cfg.WatchSyscalls[name] |= probe.WatchEmit
 		}
 	}
-	for _, s := range splitList(*extraWatch) {
+	for _, s := range splitList(*cf.extraWatch) {
 		cfg.WatchSyscalls[s] |= probe.WatchEmit
 	}
-	for _, p := range splitList(*extraPaths) {
+	for _, p := range splitList(*cf.extraPaths) {
 		cfg.SensitivePaths = append(cfg.SensitivePaths, probe.SensitivePath{Prefix: p})
 	}
 	for _, sc := range ruleSet.Syscalls {
@@ -263,7 +238,7 @@ func runMonitor(args []string) error {
 
 	// ---- BPF LSM enforcer
 	var enf *probe.Enforcer
-	blocklistFile := filepath.Join(*stateDir, "blocklist.json")
+	blocklistFile := filepath.Join(*cf.stateDir, "blocklist.json")
 	_, haveBlocklist := os.Stat(blocklistFile)
 	wantBlock := *rsp.enforce && (actions["block"] || haveBlocklist == nil)
 	if wantBlock || *rsp.protect {
@@ -294,7 +269,7 @@ func runMonitor(args []string) error {
 	if len(actions) > 0 || haveBlocklist == nil {
 		resp, err = response.New(response.Config{
 			Kill: actions["kill"], Quarantine: actions["quarantine"], Block: actions["block"],
-			KillRules: splitList(*rsp.killOn), MinSeverity: respSev, Exclude: splitList(*rsp.exclude), StateDir: *stateDir,
+			KillRules: splitList(*rsp.killOn), MinSeverity: respSev, Exclude: splitList(*rsp.exclude), StateDir: *cf.stateDir,
 		}, enf)
 		if err != nil {
 			return err
@@ -305,9 +280,9 @@ func runMonitor(args []string) error {
 	}
 
 	// ---- exclusions (allowlist): suppress matching alerts and response.
-	exclPath := *exclFile
+	exclPath := *cf.exclFile
 	if exclPath == "" {
-		exclPath = filepath.Join(*stateDir, "exclusions.yml")
+		exclPath = filepath.Join(*cf.stateDir, "exclusions.yml")
 	}
 	dismissedPath := filepath.Join(filepath.Dir(exclPath), "suggest-dismissed.json")
 	var exclSet atomic.Pointer[exclude.Set]
@@ -357,9 +332,9 @@ func runMonitor(args []string) error {
 	// Declared here so the scanner/alert closures below capture it; created
 	// further down once stateDir and ctx are settled.
 	var tlStore *timeline.Store
-	hostReg := netmon.New(netmon.Config{Resolve: *resolveHosts, File: filepath.Join(*stateDir, "db", "docs", "hosts.json.gz")}) // foreign-host registry (fed below), persisted across restarts
-	hostReg.StartResolver(ctx)                                                                                                  // best-effort reverse DNS, off the event loop
-	hostReg.StartPersister(ctx, time.Minute)                                                                                    // periodic + shutdown snapshot
+	hostReg := netmon.New(netmon.Config{Resolve: *cf.resolveHosts, File: filepath.Join(*cf.stateDir, "db", "docs", "hosts.json.gz")}) // foreign-host registry (fed below), persisted across restarts
+	hostReg.StartResolver(ctx)                                                                                                        // best-effort reverse DNS, off the event loop
+	hostReg.StartPersister(ctx, time.Minute)                                                                                          // periodic + shutdown snapshot
 
 	// ---- names of remote hosts, only if a rule asks for them
 	if slices.ContainsFunc(ruleSet.Rules, (*rules.Rule).UsesHostnames) {
@@ -404,7 +379,7 @@ func runMonitor(args []string) error {
 		scanner = scan.New(scan.Config{
 			Workers: *sf.workers, MaxSize: *sf.maxSize, Intel: intelMgr.Store, Yara: yr, Clam: clamDB,
 			Packages: *sf.verifyPkgs, Exclude: splitList(*sf.exclude),
-			Containers: containers, SkipContainers: !*inContainers,
+			Containers: containers, SkipContainers: !*cf.inContainers,
 		})
 		scanner.Start(ctx, func(r scan.Result) {
 			alerts := scan.Findings(r)
@@ -528,7 +503,7 @@ func runMonitor(args []string) error {
 		if err != nil {
 			return fmt.Errorf("attest chain: %w", err)
 		}
-		db, err := store.Open(filepath.Join(*stateDir, "db"))
+		db, err := store.Open(filepath.Join(*cf.stateDir, "db"))
 		if err != nil {
 			return fmt.Errorf("attest store: %w", err)
 		}
@@ -608,7 +583,7 @@ func runMonitor(args []string) error {
 		default:
 			dir := *tf.dir
 			if dir == "" {
-				dir = filepath.Join(*stateDir, "db", "timeline")
+				dir = filepath.Join(*cf.stateDir, "db", "timeline")
 			}
 			cfg = timeline.Config{
 				Dir: dir, Max: *tf.max,
@@ -659,11 +634,12 @@ func runMonitor(args []string) error {
 			srv := timeline.NewServer(tlStore, *tf.addr, timeline.Options{
 				ExclusionsPath: exclPath, TimelinePath: file, DismissedPath: dismissedPath,
 				SuggestMin: *bf.suggestAfter, Net: hostReg,
-				DepsPath:            filepath.Join(*stateDir, "db", "docs", "deps.json.gz"),
-				VulnHistPath:        filepath.Join(*stateDir, "db", "docs", "vulnhist.json.gz"),
+				DepsPath:            filepath.Join(*cf.stateDir, "db", "docs", "deps.json.gz"),
+				VulnHistPath:        filepath.Join(*cf.stateDir, "db", "docs", "vulnhist.json.gz"),
 				OnExclusionsChanged: loadExclusions,
 				Signatures:          sigs,
 				Auth:                auth,
+				Settings:            settings,
 				VulnScan:            *vf.scan,
 				VulnScanHost:        *vf.scanHost,
 				VulnNative:          *vf.native,
@@ -671,10 +647,12 @@ func runMonitor(args []string) error {
 				TrivyPath:           *vf.trivyPath,
 				VulnAllowPull:       *vf.allowPull,
 				VulnComposeRoot:     *vf.composeRoot,
-				BrowserTrack:        *trackBrowser,
-				BrowserPath:         filepath.Join(*stateDir, "db", "docs", "browser.json.gz"),
+				BrowserTrack:        *cf.trackBrowser,
+				BrowserPath:         filepath.Join(*cf.stateDir, "db", "docs", "browser.json.gz"),
 			})
-			if addr, e := srv.Start(ctx); e != nil {
+			if addr, e := srv.Start(ctx); e != nil && settings.restarted() {
+				return fmt.Errorf("web console: %w", e) // undo the change that broke it
+			} else if e != nil {
 				slog.Warn("timeline web GUI", "err", e)
 			} else {
 				slog.Info("timeline web GUI", "url", "http://"+addr)
@@ -682,6 +660,8 @@ func runMonitor(args []string) error {
 		}
 		slog.Info("timeline recording", "to", recordInfo, "memory", *tf.max)
 	}
+
+	settings.started()
 
 	// ---- automatic exclusion suggestions from the live alert stream
 	var sugg *suggest.Tracker
@@ -699,7 +679,7 @@ func runMonitor(args []string) error {
 			if a.Excluded {
 				// A known false positive: show it, but marked INFO, and never
 				// act on it. -show-excluded expands it to the full alert detail.
-				if *showExcluded {
+				if *cf.showExcluded {
 					printer.Alert(a)
 				} else {
 					printer.AlertExcluded(a)
@@ -765,10 +745,10 @@ func runMonitor(args []string) error {
 		}()
 	}
 
-	var closing bool
+	var closing, restarting bool
 	ctlReqs := make(chan controlReq)
-	if *ctlPath != "" {
-		ctl, err := listenControl(*ctlPath)
+	if *cf.ctlPath != "" {
+		ctl, err := listenControl(*cf.ctlPath)
 		if err != nil {
 			slog.Warn("control socket", "err", err)
 		} else {
@@ -792,15 +772,15 @@ func runMonitor(args []string) error {
 		}
 	}
 	sample := 2 * time.Second
-	if *statsEvery > 0 {
-		sample = *statsEvery
+	if *cf.statsEvery > 0 {
+		sample = *cf.statsEvery
 	}
 	sampleTick := time.NewTicker(sample)
 	gcTick := time.NewTicker(10 * time.Second)
 	defer sampleTick.Stop()
 	defer gcTick.Stop()
 
-	rates := detect.NewRateMonitor(engine, *rateLimit)
+	rates := detect.NewRateMonitor(engine, *cf.rateLimit)
 	prevGlobal, _ := p.SyscallCounts()
 
 loop:
@@ -815,11 +795,11 @@ loop:
 			}
 			h := ev.Hdr()
 			containers.Observe(ev)
-			if h.Container != nil && !*inContainers {
+			if h.Container != nil && !*cf.inContainers {
 				procs.Observe(ev)
 				continue
 			}
-			if printEv[h.Type] && (*pidFilter == 0 || h.PID == uint32(*pidFilter)) {
+			if printEv[h.Type] && (*cf.pidFilter == 0 || h.PID == uint32(*cf.pidFilter)) {
 				printer.Event(ev)
 			}
 			tlStore.AppendEvent(ev)
@@ -846,9 +826,9 @@ loop:
 				continue
 			}
 			r := rates.Sample(counts, time.Now())
-			if *statsEvery > 0 {
+			if *cf.statsEvery > 0 {
 				if global, err := p.SyscallCounts(); err == nil {
-					printer.Stats(global, prevGlobal, sample, r, procs.Len(), *top)
+					printer.Stats(global, prevGlobal, sample, r, procs.Len(), *cf.top)
 					prevGlobal = global
 				}
 			}
@@ -883,6 +863,13 @@ loop:
 				stop()
 			}
 
+		case <-settings.restart:
+			if !closing {
+				slog.Info("restarting to apply the configuration")
+				restarting = true
+				stop()
+			}
+
 		case <-sig:
 			if closing {
 				os.Exit(1)
@@ -899,6 +886,9 @@ loop:
 	}
 	engine.Close()
 	alertWG.Wait()
+	if restarting {
+		return errRestart
+	}
 	return nil
 }
 

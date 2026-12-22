@@ -44,8 +44,13 @@ No tracefs or debugfs is needed: tracepoints are attached as BTF raw tracepoints
 ```sh
 make vmlinux     # once per kernel (CO-RE makes the binary portable afterwards)
 make build       # go generate (clang → BPF object + Go bindings) + go build
-sudo ./bin/perch
+sudo ./scripts/install.sh   # or: make install
+sudo perch
 ```
+
+`scripts/install.sh` installs the binary to `/usr/local/bin/perch`, creates `/var/lib/perch` with its directories, copies the shipped rules, the YARA rules and the SigmaHQ Linux rules there (from `sigma/sigma`, or downloaded if that clone is absent), and creates `/etc/perch/perch.yml`. Add `--clamav` to download the ClamAV signatures too, `--no-sigma` to leave Sigma out. To upgrade, stop perch (`sudo perch stop`) and run it again: your configuration, data and own rules stay, and a shipped rule you edited is kept as `FILE.bak`.
+
+To run without installing: `sudo ./bin/perch run -config '' -rules rules`.
 
 On Debian/Ubuntu: `apt install golang clang llvm libbpf-dev bpftool libyara-dev pkg-config`.
 
@@ -58,6 +63,7 @@ Blocking executables and `-protect` need the BPF LSM: the kernel must have `CONF
 | command | |
 |---|---|
 | `perch [run]` | monitor the host (default) |
+| `perch config init\|check [-config FILE]` | create or validate the configuration file |
 | `perch scan [-yara DIR] [-intel FILE] [-procs] PATH…` | on-demand scan of files or running processes; exit code 2 if anything is flagged |
 | `perch quarantine list\|add PATH\|restore ID [-to P]\|delete ID` | manage quarantined files |
 | `perch block list\|add -path P [-hash]\|add -sha256 H\|remove V\|export FILE\|import FILE` | manage the executable blocklist (a running monitor picks up changes within 10s); `export`/`import` move entries as JSON, and `import` also reads a plain list of SHA-256s or absolute paths |
@@ -75,6 +81,24 @@ Blocking executables and `-protect` need the BPF LSM: the kernel must have `CONF
 | `perch version [-json]` | print build version, VCS revision, Go toolchain and whether YARA is compiled in |
 | `perch stop` | stop a running monitor through its control socket (needed with `-protect`) |
 
+### Configuration file
+
+perch reads `/etc/perch/perch.yml` (another file with `-config FILE`, none with `-config ''`). Each line is a flag without its dash:
+
+```yaml
+rules:
+  - /var/lib/perch/rules/
+gui: true
+protect: true
+dedup: 5m
+```
+
+- **Order.** Flags on the command line win over the file, and the file wins over the built-in defaults.
+- **First start.** If the default file is missing, perch creates it with recommended settings: rules, Sigma, YARA and ClamAV from `/var/lib/perch`, the web console, the timeline, `protect`, `vuln-scan` and `browser`. This also happens when you pass flags. `browser` reads the browsing history of the users on the machine; turn it off if you don't want that.
+- **Mistakes.** An unknown setting or a bad value stops perch from starting. Rule and signature paths that don't exist are skipped with a warning. A file that other users can write is refused.
+- **Settings tab.** The web console shows every setting and edits this file, keeping your comments. A change applies after a restart, which the tab offers: perch restarts in place with the same PID, and monitoring pauses for a few seconds. If perch cannot start with the new settings, it goes back to the previous ones, keeps yours in `perch.yml.rejected`, and shows the reason. Settings given on the command line are shown but locked. Without sign-in (`gui-auth: false`) the tab is read-only.
+- **Commands.** `perch config init` creates the file if it is missing; `perch config check` validates it.
+
 ### Flags
 
 `perch run` has many flags, grouped in the source (`cmd/perch/runflags.go`) into cohesive clusters — one `fooFlags` struct and `add*` constructor each, mirroring `addRuleFlags`/`addIntelFlags`:
@@ -88,13 +112,14 @@ Blocking executables and `-protect` need the BPF LSM: the kernel must have `CONF
 | **behavior** (`behaviorFlags`) | `-behavior` `-behavior-state` `-behavior-min-obs` `-behavior-min-age` `-behavior-stall-span` `-suggest-exclusions` `-suggest-threshold` |
 | **timeline** (`timelineFlags`) | `-timeline` `-gui` `-gui-auth` `-gui-user` `-timeline-addr` `-timeline-dir` `-timeline-file` `-timeline-compress` `-timeline-max` `-timeline-max-size` `-timeline-segment-size` `-timeline-keep-bytes` `-timeline-max-age` `-timeline-archive` |
 | **vuln** (`vulnFlags`) | `-vuln-scan` `-vuln-scan-host` `-vuln-native` `-vuln-interval` `-trivy-path` `-vuln-allow-pull` `-vuln-compose-root` |
-| core (inline) | `-json` `-events` `-pid` `-min-severity` `-disable` `-dedup` `-stats` `-top` `-syscall-rate` `-watch` `-paths` `-list-rules` `-validate` `-list-fields` `-v` `-state-dir` `-control` `-exclusions` `-containers` `-show-excluded` `-resolve-hosts` `-browser` |
+| **core** (`coreFlags`) | `-config` `-json` `-events` `-pid` `-min-severity` `-disable` `-dedup` `-stats` `-top` `-syscall-rate` `-watch` `-paths` `-list-rules` `-validate` `-list-fields` `-v` `-state-dir` `-control` `-exclusions` `-containers` `-show-excluded` `-resolve-hosts` `-browser` |
 | rules / intel | `addRuleFlags` / `addIntelFlags` (`-rules` `-sigma` …, `-intel` `-intel-url` …) |
 
 Detailed per-flag reference:
 
 | flag | default | |
 |---|---|---|
+| `-config` | `/etc/perch/perch.yml` | configuration file, see above (`''` = none) |
 | `-events` | none | also print raw events: `exec,exit,fork,net,file,syscall,enforce` or `all` |
 | `-pid` | 0 | only print raw events for this pid |
 | `-json` | false | JSON lines (`kind` = `alert` / `event` / `stats`) |
@@ -386,7 +411,7 @@ sudo ./bin/perch run -rules rules -respond kill,quarantine,block -gui
   Scripts sign in with `POST /api/login` (`{"username","password"}`, header `X-Perch: 1`) and send the returned token as `X-Perch-Session`. Everything needs it, `/metrics` included, except the page itself and `/healthz`, which then only says `ok`. The console is plain HTTP: keep it on loopback, or put TLS in front, or passwords cross the network in the clear.
 - **JSON API** behind the GUI: `GET /api/events?q=&kind=&min_severity=&type=&pid=&since=&until=&limit=&offset=&deep=` (records newest-first; `deep=1` searches the full on-disk database rather than the in-memory window), `GET /api/stats` (counts by kind/severity/type), `GET /api/processes` (process snapshot + per-pid alert counts), `GET /api/connections` (socket snapshot with pid/comm), `GET/POST /api/exclusions` (list / add), `POST /api/exclusions/delete`, `GET /api/suggestions` (proposed exclusions) + `POST /api/suggestions/dismiss` (clear one / all / reset), `GET /api/exclusions/bundles` + `POST /api/exclusions/bundle` (propose / apply path consolidations), `GET /api/hosts` (foreign-host registry), `GET /api/signatures` (loaded signatures, their health and hit counts), `GET /api/series?window=&buckets=` (time-bucketed trends), `GET /api/deps` (system-package + container-image inventory, cached ~30s, with a compact vulnerability summary when scanning is on), `GET /api/vulns` (full vulnerability scan report) + `POST /api/vulns` (trigger a fresh scan), `GET /api/browser` (visited-URL history with a by-domain rollup, when `-browser` is set) + `POST /api/browser` (force a fresh read).
 - **Operational endpoints.** Alongside the GUI the server exposes `GET /healthz` (JSON liveness: status, version, uptime, record count), `GET /metrics` (Prometheus text — ring size, counts by kind, alerts by severity, uptime), and `GET /api/export?format=csv|ndjson` (the current filter's records as a file download). All three are loopback-only like the rest.
-- **Exposure.** The GUI is read-only except for the exclusion and suggestion-clearing endpoints. Reads are `GET`/`HEAD`; every write is a `POST` that must carry a custom `X-Perch` header and, if an `Origin` is present, be same-origin — a cross-site page cannot set a custom header on a "simple" request without a CORS preflight the server never grants, so this blocks CSRF and DNS-rebinding writes. Every request (reads included) must also carry a loopback `Host` (`127.0.0.1`/`localhost`/`[::1]`); a request whose `Host` is an attacker domain is refused, which defeats DNS-rebinding **reads** of the telemetry. The server sets `nosniff`/CSP (with `frame-ancestors 'none'`)/`X-Frame-Options: DENY`/`no-referrer` headers and renders untrusted strings with `textContent` so a crafted process name cannot run script in the browser, and neutralizes spreadsheet-formula injection in the CSV export. It requires a sign-in (see above) but speaks plain HTTP, carries sensitive host telemetry and edits the allowlist, so it is meant for a loopback bind. Binding `-timeline-addr` to a non-loopback address logs a warning — use SSH port-forwarding or a TLS reverse proxy instead. Use `-timeline-addr ''` to record to disk without a GUI.
+- **Exposure.** The GUI is read-only except for exclusions, clearing suggestions, and (only when signed in) settings and restart. Reads are `GET`/`HEAD`; every write is a `POST` that must carry a custom `X-Perch` header and, if an `Origin` is present, be same-origin — a cross-site page cannot set a custom header on a "simple" request without a CORS preflight the server never grants, so this blocks CSRF and DNS-rebinding writes. Every request (reads included) must also carry a loopback `Host` (`127.0.0.1`/`localhost`/`[::1]`); a request whose `Host` is an attacker domain is refused, which defeats DNS-rebinding **reads** of the telemetry. The server sets `nosniff`/CSP (with `frame-ancestors 'none'`)/`X-Frame-Options: DENY`/`no-referrer` headers and renders untrusted strings with `textContent` so a crafted process name cannot run script in the browser, and neutralizes spreadsheet-formula injection in the CSV export. It requires a sign-in (see above) but speaks plain HTTP, carries sensitive host telemetry and edits the allowlist, so it is meant for a loopback bind. Binding `-timeline-addr` to a non-loopback address logs a warning — use SSH port-forwarding or a TLS reverse proxy instead. Use `-timeline-addr ''` to record to disk without a GUI.
 
 ## Custom detections in YAML
 
@@ -485,6 +510,7 @@ internal/response         kill, quarantine, blocklist
 internal/exclude          operator exclusions (allowlist): YAML store + matcher
 internal/behavior         behavioural analytics: per-executable statistical baselines + anomaly rules
 internal/sigstatus        what signatures the running monitor loaded, their health, and source-file drift (GUI Signatures tab)
+internal/config           the configuration file (YAML, edited in place)
 internal/suggest          automatic exclusion suggestions (offline timeline analysis + live tracker)
 internal/integrity        self-protection rules, canary, BPF/kprobe/taint/module/process checks
 internal/store            embedded SQLite storage engine (log.go, github.com/mattn/go-sqlite3, cgo): one live database of typed records + raw bytes, retention evicting old rows into gzip-compressed archive mini-databases, read-only SQL (QuerySQL) and atomic snapshot tables (ReplaceTable), plus a versioned gzip document store (docs.go)
