@@ -37,6 +37,7 @@ import (
 	"github.com/perch/perch/internal/response"
 	"github.com/perch/perch/internal/rules"
 	"github.com/perch/perch/internal/scan"
+	"github.com/perch/perch/internal/sigstatus"
 	"github.com/perch/perch/internal/store"
 	"github.com/perch/perch/internal/suggest"
 	"github.com/perch/perch/internal/timeline"
@@ -100,10 +101,19 @@ func runMonitor(args []string) error {
 		}
 		return nil
 	}
+	var sigs *sigstatus.Tracker // feeds the console's Signatures tab
+	if guiOn && !*validate {
+		sigs = sigstatus.New(sigstatus.Config{
+			YaraPaths: splitList(*sf.yara), SigmaPaths: splitList(*rf.sigmaFiles),
+			RulePaths: splitList(*rf.ruleFiles), ClamPaths: splitList(*sf.clamav),
+			Scan: *sf.enabled, MinSeverity: sev, Disabled: splitList(*disable),
+		})
+	}
 	ruleSet, err := rf.load()
 	if err != nil {
 		return err
 	}
+	sigs.SetRules(ruleSet)
 	if *validate {
 		for _, r := range ruleSet.Rules {
 			m := r.Meta()
@@ -350,12 +360,14 @@ func runMonitor(args []string) error {
 		return err
 	}
 	for _, s := range yr.Skipped() {
-		slog.Warn("YARA rule skipped", "rule", s)
+		slog.Warn("YARA rule skipped", "rule", s.String())
 	}
+	sigs.SetYara(yr)
 	clamDB, err := loadClam(splitList(*sf.clamav))
 	if err != nil {
 		return err
 	}
+	sigs.SetClam(clamDB)
 	if clamDB != nil {
 		st := clamDB.Stats()
 		slog.Info("ClamAV signatures loaded", "files", st.Files, "md5", st.MD5, "sha1", st.SHA1,
@@ -395,13 +407,19 @@ func runMonitor(args []string) error {
 		if len(s.Yara) > 0 && scan.YaraSupported {
 			yaraMu.Lock()
 			defer yaraMu.Unlock()
-			if y, err := loadYara(splitList(*sf.yara), s.Yara); err == nil {
-				// The previous rule set may still be in use by a worker: leak
-				// it rather than risk a use-after-free (updates are hourly).
-				scanner.SetYara(y)
+			y, err := loadYara(splitList(*sf.yara), s.Yara)
+			if err != nil {
+				slog.Warn("YARA refresh failed; keeping the previous rules", "err", err)
+				sigs.YaraRefreshFailed()
+				return
 			}
+			// The previous rule set may still be in use by a worker: leak
+			// it rather than risk a use-after-free (updates are hourly).
+			scanner.SetYara(y)
+			sigs.SetYara(y)
 		}
 	}
+	intelMgr.OnResult = sigs.SetFeedResult
 	if intelMgr.Enabled() && (len(icfg.URLs) > 0 || icfg.OTXKey != "") {
 		go func() {
 			if err := intelMgr.Update(ctx); err != nil {
@@ -599,6 +617,7 @@ func runMonitor(args []string) error {
 				DepsPath:            filepath.Join(*stateDir, "db", "docs", "deps.json.gz"),
 				VulnHistPath:        filepath.Join(*stateDir, "db", "docs", "vulnhist.json.gz"),
 				OnExclusionsChanged: loadExclusions,
+				Signatures:          sigs,
 				VulnScan:            *vf.scan,
 				VulnScanHost:        *vf.scanHost,
 				VulnNative:          *vf.native,

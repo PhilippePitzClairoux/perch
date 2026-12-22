@@ -48,6 +48,8 @@ type Manager struct {
 	mu    sync.Mutex // serialises updates
 	// OnUpdate, if set, is called with each new store.
 	OnUpdate func(*Store)
+	// OnResult, if set, is called with the outcome of each Update.
+	OnResult func(error)
 }
 
 // NewManager returns a manager with an empty store.
@@ -102,7 +104,11 @@ func (m *Manager) Update(ctx context.Context) error {
 	if err := m.rebuild(); err != nil {
 		errs = append(errs, err)
 	}
-	return errors.Join(errs...)
+	err := errors.Join(errs...)
+	if m.OnResult != nil {
+		m.OnResult(err)
+	}
+	return err
 }
 
 // Run refreshes the sources every interval until ctx is done.

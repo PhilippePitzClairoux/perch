@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type sig struct {
@@ -38,6 +39,7 @@ type DB struct {
 	sha256 map[string][]sig
 	allow  map[string]struct{} // allowlisted hashes (.fp/.sfp), any algorithm
 	stats  Stats
+	files  []FileInfo
 }
 
 // Stats counts what was loaded.
@@ -48,6 +50,52 @@ type Stats struct {
 	SHA256  int `json:"sha256"`  // .hsb SHA256 signatures
 	Allow   int `json:"allow"`   // .fp/.sfp allowlist entries
 	Skipped int `json:"skipped"` // unsupported signatures/lines
+}
+
+// FileInfo describes one loaded database file.
+type FileInfo struct {
+	Path    string `json:"path"`
+	Version int    `json:"version,omitempty"` // containers only
+	// Built is the build date in a container's header (zero if absent).
+	Built time.Time `json:"built,omitzero"`
+	// Declared is the signature total in a container's header. It exceeds
+	// Stats because perch only uses the whole-file hash signatures.
+	Declared int   `json:"declared,omitempty"`
+	Stats    Stats `json:"stats"`
+}
+
+// Files lists the loaded database files. Nil-safe.
+func (db *DB) Files() []FileInfo {
+	if db == nil {
+		return nil
+	}
+	return db.files
+}
+
+// sub returns the counters accumulated since before.
+func (s Stats) sub(before Stats) Stats {
+	return Stats{
+		Files: s.Files - before.Files, MD5: s.MD5 - before.MD5, SHA1: s.SHA1 - before.SHA1,
+		SHA256: s.SHA256 - before.SHA256, Allow: s.Allow - before.Allow, Skipped: s.Skipped - before.Skipped,
+	}
+}
+
+// Len is the number of usable hash signatures.
+func (s Stats) Len() int { return s.MD5 + s.SHA1 + s.SHA256 }
+
+// parseHeader reads the descriptive fields of a CVD/CLD header:
+// "ClamAV-VDB:<build time>:<version>:<signatures>:…". Unreadable fields
+// stay zero.
+func parseHeader(hdr []byte, fi *FileInfo) {
+	parts := strings.SplitN(string(hdr), ":", 5)
+	if len(parts) < 4 {
+		return
+	}
+	if t, err := time.Parse("2 Jan 2006 15-04 -0700", strings.TrimSpace(parts[1])); err == nil {
+		fi.Built = t
+	}
+	fi.Version, _ = strconv.Atoi(strings.TrimSpace(parts[2]))
+	fi.Declared, _ = strconv.Atoi(strings.TrimSpace(parts[3]))
 }
 
 // New returns an empty database.
@@ -63,7 +111,7 @@ func (db *DB) Len() int {
 	if db == nil {
 		return 0
 	}
-	return db.stats.MD5 + db.stats.SHA1 + db.stats.SHA256
+	return db.stats.Len()
 }
 
 // Stats returns load counters. Nil-safe.
@@ -103,7 +151,7 @@ func (db *DB) LoadDir(dir string) error {
 		return err
 	}
 	for _, e := range ents {
-		if e.IsDir() || !supported(e.Name()) {
+		if e.IsDir() || !Supported(e.Name()) {
 			continue
 		}
 		if err := db.LoadFile(filepath.Join(dir, e.Name())); err != nil {
@@ -113,7 +161,8 @@ func (db *DB) LoadDir(dir string) error {
 	return nil
 }
 
-func supported(name string) bool {
+// Supported reports whether name has a database extension perch loads.
+func Supported(name string) bool {
 	switch strings.ToLower(filepath.Ext(name)) {
 	case ".hdb", ".hsb", ".fp", ".sfp", ".cvd", ".cld":
 		return true
@@ -128,19 +177,26 @@ func (db *DB) LoadFile(path string) error {
 		return err
 	}
 	defer f.Close()
+	info, before := FileInfo{Path: path}, db.stats
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".cvd", ".cld":
-		return db.loadContainer(f)
+		err = db.loadContainer(f, &info)
 	default:
 		db.stats.Files++
-		return db.loadLines(filepath.Base(path), f)
+		err = db.loadLines(filepath.Base(path), f)
 	}
+	if err != nil {
+		return err
+	}
+	info.Stats = db.stats.sub(before)
+	db.files = append(db.files, info)
+	return nil
 }
 
 // loadContainer reads a .cvd/.cld: a 512-byte ASCII header followed by a tar
 // archive (gzip-compressed for .cvd, plain for .cld). Supported members are
 // parsed; the rest is ignored.
-func (db *DB) loadContainer(f io.Reader) error {
+func (db *DB) loadContainer(f io.Reader, info *FileInfo) error {
 	hdr := make([]byte, 512)
 	if _, err := io.ReadFull(f, hdr); err != nil {
 		return fmt.Errorf("clamav: short container header: %w", err)
@@ -148,6 +204,7 @@ func (db *DB) loadContainer(f io.Reader) error {
 	if !bytes.HasPrefix(hdr, []byte("ClamAV-VDB:")) {
 		return fmt.Errorf("clamav: not a CVD/CLD container")
 	}
+	parseHeader(hdr, info)
 	br := bufio.NewReader(f)
 	var tr *tar.Reader
 	if magic, _ := br.Peek(2); len(magic) == 2 && magic[0] == 0x1f && magic[1] == 0x8b {
@@ -168,7 +225,7 @@ func (db *DB) loadContainer(f io.Reader) error {
 		if err != nil {
 			return err
 		}
-		if th.Typeflag != tar.TypeReg || !supported(th.Name) {
+		if th.Typeflag != tar.TypeReg || !Supported(th.Name) {
 			continue
 		}
 		db.stats.Files++

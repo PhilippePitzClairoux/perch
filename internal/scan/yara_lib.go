@@ -22,7 +22,8 @@ const YaraSupported = true
 type Yara struct {
 	rules   *yara.Rules
 	count   int
-	skipped []string
+	infos   []YaraRuleInfo
+	skipped []YaraSkip
 }
 
 // externals are defined so rule sets written for other scanners (LOKI,
@@ -78,6 +79,7 @@ func LoadYara(paths []string, extra []intel.YaraRule) (*Yara, error) {
 		return nil, nil
 	}
 	y := &Yara{}
+	origin := map[string]string{} // namespace/rule -> source
 	c, err := newCompiler()
 	if err != nil {
 		return nil, err
@@ -90,14 +92,23 @@ func LoadYara(paths []string, extra []intel.YaraRule) (*Yara, error) {
 			return nil, err
 		}
 		err = probe.AddString(s.text, s.ns)
+		if err == nil {
+			// All files share one namespace, so this is the only point where
+			// a rule can still be traced to the source that defined it.
+			if pr, e := probe.GetRules(); e == nil {
+				for _, r := range pr.GetRules() {
+					origin[s.ns+"/"+r.Identifier()] = s.name
+				}
+				pr.Destroy()
+			}
+		}
 		probe.Destroy()
 		if err != nil {
-			y.skipped = append(y.skipped, fmt.Sprintf("%s: %v", s.name, err))
+			y.skipped = append(y.skipped, YaraSkip{s.name, err.Error()})
 			continue
 		}
 		if err := c.AddString(s.text, s.ns); err != nil {
 			// Duplicate identifiers across files only show up here.
-			y.skipped = append(y.skipped, fmt.Sprintf("%s: %v", s.name, err))
 			c.Destroy()
 			return nil, fmt.Errorf("yara: %s: %w (rename the duplicate rule)", s.name, err)
 		}
@@ -108,7 +119,19 @@ func LoadYara(paths []string, extra []intel.YaraRule) (*Yara, error) {
 		return nil, err
 	}
 	y.rules = rules
-	y.count = len(rules.GetRules())
+	compiled := rules.GetRules()
+	y.count = len(compiled)
+	for i := range compiled {
+		r := &compiled[i]
+		info := YaraRuleInfo{
+			Name: r.Identifier(), Source: origin[r.Namespace()+"/"+r.Identifier()],
+			Feed: r.Namespace() != "file", Tags: r.Tags(), Private: r.IsPrivate(), Meta: map[string]string{},
+		}
+		for _, m := range r.Metas() {
+			info.Meta[m.Identifier] = fmt.Sprint(m.Value)
+		}
+		y.infos = append(y.infos, info)
+	}
 	return y, nil
 }
 
@@ -119,11 +142,20 @@ func (y *Yara) Count() int {
 	return y.count
 }
 
-func (y *Yara) Skipped() []string {
+// Skipped lists the sources that did not compile.
+func (y *Yara) Skipped() []YaraSkip {
 	if y == nil {
 		return nil
 	}
 	return y.skipped
+}
+
+// Rules describes the compiled rules.
+func (y *Yara) Rules() []YaraRuleInfo {
+	if y == nil {
+		return nil
+	}
+	return y.infos
 }
 
 // ScanFile matches the open file f (path is used for the externals).

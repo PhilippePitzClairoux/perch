@@ -50,6 +50,7 @@ function refresh() {
   else if (view === "trends") { loadTrends(); }
   else if (view === "deps") loadDeps();
   else if (view === "browser") loadBrowser();
+  else if (view === "signatures") loadSignatures();
   else if (view === "exclusions") loadExclusions();
 }
 
@@ -1214,6 +1215,212 @@ async function loadBundles() {
   }
 }
 
+// ------------------------------------------------------------- signatures
+const SIG_STATES = { active: "active", warning: "warning", inactive: "inactive", off: "off" };
+const SIG_MAX_ROWS = 500;
+let sigData = null;
+const sigOpen = new Set(); // expanded rules, kept across live refreshes
+
+async function loadSignatures() {
+  try {
+    const r = await fetch("/api/signatures");
+    if (!r.ok) throw new Error(r.status);
+    sigData = await r.json();
+  } catch { $("gmeta").textContent = "connection lost — is perch running?"; return; }
+  renderSigCards();
+  renderSignatures();
+}
+
+function sigEngineName(key) {
+  const e = (sigData.engines || []).find((x) => x.key === key);
+  return e ? e.name : key;
+}
+
+function renderSigCards() {
+  const box = $("gcards"); box.textContent = "";
+  if (!sigData.engines) { box.appendChild(el("div", "empty", "signature status is not available")); return; }
+  for (const e of sigData.engines) {
+    const state = SIG_STATES[e.state] || "off";
+    const card = el("div", "sig-card sig-" + state);
+    const head = el("button", "sig-head");
+    head.appendChild(el("span", "sig-name", e.name));
+    head.appendChild(el("span", "sig-state", state));
+    head.title = "show only " + e.name;
+    head.addEventListener("click", () => { $("gengine").value = e.key; $("gshow").value = "rules"; renderSignatures(); });
+    card.appendChild(head);
+    if (e.state !== "off") {
+      card.appendChild(el("div", "sig-count", e.loaded.toLocaleString() + (e.key === "clamav" ? " signatures" : " rules") + " loaded"));
+    } else if (!(e.notes || []).length) {
+      card.appendChild(el("div", "sig-count muted", "not configured"));
+    }
+    const link = (n, text, show, cls) => {
+      if (!n) return;
+      const b = el("button", "disclose" + (cls || ""), `${n.toLocaleString()} ${text}`);
+      b.addEventListener("click", () => { $("gengine").value = e.key; $("gshow").value = show; renderSignatures(); });
+      card.appendChild(b);
+    };
+    link(e.failed, "could not be loaded", "failed", " sig-problem");
+    link(e.by_design, "skipped by design", "design");
+    for (const p of e.problems || []) card.appendChild(el("div", "sig-problem", p));
+    for (const c of e.changes || []) card.appendChild(el("div", "sig-path", `${c.kind}: ${c.path}`));
+    for (const n of e.notes || []) card.appendChild(el("div", "muted", n));
+    if (e.paths && e.paths.length) card.appendChild(el("div", "sig-path muted", e.paths.join(", ")));
+    if (e.loaded_at) card.appendChild(el("div", "muted", "loaded " + fmtTime(e.loaded_at)));
+    box.appendChild(card);
+  }
+}
+
+function sigHits(id) {
+  return (sigData.hits && sigData.hits.rules && sigData.hits.rules[id]) || { alerts: 0, excluded: 0 };
+}
+
+function renderSignatures() {
+  if (!sigData) return;
+  const engine = $("gengine").value, q = $("gq").value.trim().toLowerCase();
+  const clam = engine === "clamav", show = $("gshow").value;
+  $("gclam").classList.toggle("hidden", !clam);
+  $("gruletbl").classList.toggle("hidden", clam || show !== "rules");
+  $("gskiptbl").classList.toggle("hidden", clam || show === "rules");
+  $("gshow").disabled = $("gsort").disabled = clam;
+  if (clam) { renderSigClam(q); return; }
+  const hit = (...fields) => !q || fields.flat().some((f) => f && f.toLowerCase().includes(q));
+  if (show === "rules") {
+    renderSigRules(sigData.rules.filter((r) => (!engine || r.engine === engine) &&
+      hit(r.id, r.name, r.source, r.severity, r.mitre || [], r.tags || [])));
+  } else {
+    renderSigSkips(sigData.skipped.filter((s) => (!engine || s.engine === engine) &&
+      Boolean(s.by_design) === (show === "design") && hit(s.title, s.source, s.reason)));
+  }
+}
+
+function sigEmpty(tbody, span, text) {
+  const tr = el("tr"), td = el("td", "empty", text); td.colSpan = span;
+  tr.appendChild(td); tbody.appendChild(tr);
+}
+
+// sigScope says what the hit counts cover, so 0 is not read as "never".
+function sigScope() {
+  if (sigData.hits_error) return "hit counts are unavailable (see the log)";
+  const h = sigData.hits || {};
+  return "hits are alerts in the " + (h.database ? "live timeline database" : "in-memory timeline") +
+    (h.since ? " since " + fmtTime(h.since) : "") + (h.database ? ", without archives" : "");
+}
+function sigShown(n, noun) {
+  return `${n.toLocaleString()} ${noun}${n === 1 ? "" : "s"}` + (n > SIG_MAX_ROWS ? ` — showing the first ${SIG_MAX_ROWS}` : "");
+}
+
+function renderSigRules(list) {
+  const sort = $("gsort").value, byName = (a, b) => a.name.localeCompare(b.name);
+  const total = (r) => { const h = sigHits(r.id); return h.alerts + h.excluded; };
+  const sev = (r) => ["critical", "high", "medium", "low", "info"].indexOf(r.severity);
+  list.sort(sort === "hits" ? (a, b) => total(b) - total(a) || byName(a, b)
+    : sort === "severity" ? (a, b) => sev(a) - sev(b) || byName(a, b) : byName);
+  $("gmeta").textContent = sigShown(list.length, "loaded rule") + " · " + sigScope();
+  const tb = $("grulerows"); tb.textContent = "";
+  if (!list.length) sigEmpty(tb, 7, "no matching rules");
+  for (const r of list.slice(0, SIG_MAX_ROWS)) {
+    const key = r.engine + "|" + r.id + "|" + r.source, h = sigHits(r.id);
+    const tr = el("tr");
+    if (r.muted) tr.classList.add("excluded-row");
+    tr.appendChild(cell(sigEngineName(r.engine), "nowrap"));
+    const s = el("td"); s.appendChild(el("span", "badge " + sevClass(r.severity), r.severity)); tr.appendChild(s);
+    const name = cell(r.name, "summary");
+    if (r.muted) { name.appendChild(document.createTextNode(" ")); name.appendChild(el("span", "badge excluded", "no alerts")); }
+    tr.appendChild(name);
+    tr.appendChild(cell((r.mitre || []).join(" ")));
+    tr.appendChild(cell(r.source, "summary"));
+    const hits = el("td", "nowrap");
+    if (sigData.hits_error) hits.textContent = "—";
+    else if (h.alerts || h.excluded) {
+      const b = el("button", "mini sig-hits", h.alerts.toLocaleString() + (h.excluded ? ` + ${h.excluded.toLocaleString()} excluded` : ""));
+      b.title = "show these alerts on the Timeline";
+      b.addEventListener("click", (ev) => { ev.stopPropagation(); showRuleAlerts(r.id); });
+      hits.appendChild(b);
+    } else hits.textContent = "0";
+    tr.appendChild(hits);
+    tr.appendChild(cell(h.last ? fmtTime(h.last) : "", "nowrap"));
+    const detail = sigDetail(r);
+    detail.classList.toggle("hidden", !sigOpen.has(key));
+    tr.addEventListener("click", () => {
+      if (sigOpen.has(key)) sigOpen.delete(key); else sigOpen.add(key);
+      detail.classList.toggle("hidden", !sigOpen.has(key));
+    });
+    tb.appendChild(tr); tb.appendChild(detail);
+  }
+}
+
+function sigDetail(r) {
+  const tr = el("tr", "sig-detail"), td = el("td"); td.colSpan = 7;
+  const kv = el("div", "kv");
+  const add = (k, v) => { if (!v || !v.length) return;
+    kv.appendChild(el("div", "k", k)); kv.appendChild(el("div", "v", Array.isArray(v) ? v.join(", ") : v)); };
+  add("no alerts", r.muted);
+  add("id", r.id);
+  add("description", r.description);
+  add("techniques", r.mitre);
+  add("tags", r.tags);
+  add("syscalls", r.syscalls);
+  add("paths", r.paths);
+  add("source", r.source);
+  td.appendChild(kv); tr.appendChild(td);
+  return tr;
+}
+
+function renderSigSkips(list) {
+  $("gmeta").textContent = sigShown(list.length, "skipped item");
+  const tb = $("gskiprows"); tb.textContent = "";
+  if (!list.length) sigEmpty(tb, 4, "nothing here");
+  for (const s of list.slice(0, SIG_MAX_ROWS)) {
+    const tr = el("tr");
+    tr.appendChild(cell(sigEngineName(s.engine), "nowrap"));
+    tr.appendChild(cell(s.title || "", "summary"));
+    tr.appendChild(cell(s.source, "summary"));
+    tr.appendChild(cell(s.reason, "summary"));
+    tb.appendChild(tr);
+  }
+}
+
+function renderSigClam(q) {
+  const e = (sigData.engines || []).find((x) => x.key === "clamav") || {};
+  $("gmeta").textContent = sigScope();
+  const dbs = $("gdbrows"); dbs.textContent = "";
+  if (!(e.databases || []).length) sigEmpty(dbs, 5, "no ClamAV databases loaded");
+  for (const d of e.databases || []) {
+    const tr = el("tr");
+    tr.appendChild(cell(d.path, "summary"));
+    tr.appendChild(cell(d.version ? String(d.version) : ""));
+    const built = cell(d.built ? fmtTime(d.built) : "", "nowrap");
+    if (d.stale) { built.appendChild(document.createTextNode(" ")); built.appendChild(el("span", "badge sev-medium", "stale")); }
+    tr.appendChild(built);
+    tr.appendChild(cell(d.usable.toLocaleString() + (d.declared ? " of " + d.declared.toLocaleString() : "")));
+    tr.appendChild(cell(d.stats.allow.toLocaleString()));
+    dbs.appendChild(tr);
+  }
+  const hits = $("ghitrows"); hits.textContent = "";
+  const list = (sigData.clam_hits || []).filter((h) => !q || (h.signature + " " + h.path).toLowerCase().includes(q));
+  if (!list.length) sigEmpty(hits, 3, sigData.hits_error ? "hits are unavailable" : "no matching hits");
+  for (const h of list) {
+    const tr = el("tr"); if (h.excluded) tr.classList.add("excluded-row");
+    tr.appendChild(cell(fmtTime(h.time), "nowrap"));
+    const sig = cell(h.signature, "summary");
+    if (h.excluded) { sig.appendChild(document.createTextNode(" ")); sig.appendChild(el("span", "badge excluded", "excl")); }
+    tr.appendChild(sig);
+    tr.appendChild(cell(h.path, "summary"));
+    tr.title = "show ClamAV alerts on the Timeline";
+    tr.addEventListener("click", () => showRuleAlerts("CLAMAV_SIGNATURE_MATCH"));
+    hits.appendChild(tr);
+  }
+}
+
+// showRuleAlerts opens the Timeline filtered to one rule's alerts.
+function showRuleAlerts(id) {
+  for (const f of ["q", "pid", "sev"]) $(f).value = "";
+  $("kind").value = "alert"; $("type").value = id;
+  $("hideExcl").checked = false;
+  $("deep").checked = Boolean(sigData.hits && sigData.hits.database);
+  setView("timeline");
+}
+
 // --------------------------------------------------------------- plumbing
 function setLive() {
   if (timer) { clearInterval(timer); timer = null; }
@@ -1260,6 +1467,10 @@ for (const id of ["cproto", "cstate", "clisten"]) $(id).addEventListener("change
 // host controls (filter client-side)
 $("hq").addEventListener("input", () => soon(renderHosts));
 for (const id of ["hforeign", "hsort"]) $(id).addEventListener("change", renderHosts);
+
+// signature controls (filter client-side)
+$("gq").addEventListener("input", () => soon(renderSignatures));
+for (const id of ["gengine", "gshow", "gsort"]) $(id).addEventListener("change", renderSignatures);
 
 // trends control
 $("twindow").addEventListener("change", loadTrends);

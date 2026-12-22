@@ -480,12 +480,7 @@ func Findings(r Result) []Alert {
 		// identity (shown as the rule in the CLI and the GUI) rather than a
 		// generic YARA_MATCH. The ID keeps the YARA_MATCH prefix so a glob such
 		// as "YARA_MATCH*" still excludes all YARA findings.
-		meta := MetaYara
-		meta.ID = MetaYara.ID + ":" + m.Rule
-		meta.Name = "Matches YARA rule " + m.Rule
-		if s, err := detect.ParseSeverity(m.Meta["severity"]); err == nil {
-			meta.Severity = s
-		}
+		meta := yaraMeta(m.Rule, m.Meta)
 		d := details()
 		d["rule"] = m.Rule
 		d["rules"] = []Match{m}

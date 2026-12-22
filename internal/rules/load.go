@@ -93,6 +93,22 @@ type Skip struct {
 	File   string
 	Title  string
 	Reason string
+	// ByDesign marks a rule that was never meant to run here: another
+	// product, a log source perch does not collect, a retired rule or one
+	// below the requested severity. Other skips are gaps in coverage.
+	ByDesign bool
+}
+
+// outOfScope is a compile error that yields a ByDesign skip.
+type outOfScope struct{ error }
+
+func scopeErrorf(format string, args ...any) error {
+	return outOfScope{fmt.Errorf(format, args...)}
+}
+
+func isOutOfScope(err error) bool {
+	var o outOfScope
+	return errors.As(err, &o)
 }
 
 // Merge adds the rules of o to s. Rule ids must stay unique.

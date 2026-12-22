@@ -95,3 +95,28 @@ func TestNilSafe(t *testing.T) {
 		t.Fatal("nil DB must be a safe no-op")
 	}
 }
+
+func TestFileInfo(t *testing.T) {
+	var fi FileInfo
+	parseHeader([]byte("ClamAV-VDB:16 Sep 2021 08-32 -0400:333:4567:63:md5:sig:builder:1631795562   "), &fi)
+	if fi.Version != 333 || fi.Declared != 4567 || fi.Built.UTC().Format("2006-01-02 15:04") != "2021-09-16 12:32" {
+		t.Fatalf("%+v", fi)
+	}
+	fi = FileInfo{}
+	parseHeader([]byte("ClamAV-VDB:garbage"), &fi)
+	if !fi.Built.IsZero() {
+		t.Fatalf("%+v", fi)
+	}
+
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "a.hdb"), []byte("0123456789abcdef0123456789abcdef:*:A\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "b.hdb"), []byte("1123456789abcdef0123456789abcdef:*:B\n2123456789abcdef0123456789abcdef:*:C\nbroken\n"), 0o644)
+	db, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := db.Files()
+	if len(f) != 2 || f[0].Stats.Len() != 1 || f[1].Stats.Len() != 2 || f[1].Stats.Skipped != 1 {
+		t.Fatalf("%+v", f)
+	}
+}

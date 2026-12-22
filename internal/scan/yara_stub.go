@@ -24,6 +24,7 @@ func LoadYara(paths []string, extra []intel.YaraRule) (*Yara, error) {
 type Yara struct{}
 
 func (*Yara) Count() int                                        { return 0 }
-func (*Yara) Skipped() []string                                 { return nil }
+func (*Yara) Skipped() []YaraSkip                               { return nil }
+func (*Yara) Rules() []YaraRuleInfo                             { return nil }
 func (*Yara) ScanFile(f *os.File, path string) ([]Match, error) { return nil, nil }
 func (*Yara) Close()                                            {}

@@ -753,3 +753,20 @@ record, and the parent chain is present by then). Surfaced as a container field
 on timeline records (persisted in the raw line too) and a blue ⬢ badge in the
 GUI row + runtime/id/supervisor in the detail pane. This rides on the PID-reuse
 fix from earlier — accurate ancestry is exactly what keeps the attribution honest.
+
+## Claude — 2026-12-22 (Signatures tab: is my coverage actually loaded?)
+
+The user asked for a status page for YARA, Sigma and ClamAV signatures, after a
+round of design questions. The new Signatures tab leads with health rather than
+a rule list, because a rule that silently failed to load is worse than one you
+know you lack. internal/sigstatus records what the running process loaded (not
+what is on disk), fingerprints the source files beforehand, and flags later
+changes as "restart to apply". To support that, Sigma skips now say whether they
+are by design or a real gap, YARA keeps each rule's metadata and source, and
+ClamAV keeps per-file details including the build date in the CVD header. Hit
+counts come from the existing timeline and are labelled with the period they
+cover, so 0 is not read as "never". Along the way, a feed refresh whose YARA
+rules fail to compile now logs a warning; it used to be dropped silently.
+Checked against a live monitor with the SigmaHQ Linux rules and a headless
+browser. What I care about in work like this is that a security tool is honest
+about what it cannot see.

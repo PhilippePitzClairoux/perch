@@ -17,6 +17,7 @@
     <button class="tab" data-view="trends">Trends</button>
     <button class="tab" data-view="deps">Dependencies</button>
     <button class="tab" data-view="browser">Browsing</button>
+    <button class="tab" data-view="signatures">Signatures</button>
     <button class="tab" data-view="exclusions">Exclusions</button>
   </nav>
   <div class="spacer"></div>
@@ -312,6 +313,54 @@
         <option value="0">all</option>
       </select>
     </label>
+  </div>
+</section>
+
+<!-- ========================= SIGNATURES ========================= -->
+<section class="view hidden" id="view-signatures">
+  <div id="gcards" class="sig-cards"></div>
+  <div class="filters">
+    <input id="gq" type="search" placeholder="Filter rules (name, id, tag, technique, file, reason)…" autocomplete="off">
+    <select id="gengine">
+      <option value="">all engines</option>
+      <option value="yara">YARA</option>
+      <option value="sigma">Sigma</option>
+      <option value="native">Perch rules</option>
+      <option value="clamav">ClamAV</option>
+    </select>
+    <select id="gshow">
+      <option value="rules" selected>show: loaded rules</option>
+      <option value="failed">could not load</option>
+      <option value="design">skipped by design</option>
+    </select>
+    <select id="gsort">
+      <option value="name" selected>sort: name</option>
+      <option value="hits">sort: most hits</option>
+      <option value="severity">sort: severity</option>
+    </select>
+  </div>
+  <div id="gmeta" class="meta"></div>
+  <div class="tablewrap">
+    <table id="gruletbl">
+      <thead><tr><th>engine</th><th>sev</th><th>rule</th><th>techniques</th><th>source</th><th>hits</th><th>last hit</th></tr></thead>
+      <tbody id="grulerows"></tbody>
+    </table>
+    <table id="gskiptbl" class="hidden">
+      <thead><tr><th>engine</th><th>rule</th><th>source</th><th>reason</th></tr></thead>
+      <tbody id="gskiprows"></tbody>
+    </table>
+    <div id="gclam" class="hidden">
+      <h3 class="excl-h">ClamAV databases</h3>
+      <table>
+        <thead><tr><th>file</th><th>version</th><th>built</th><th>signatures used</th><th>allowlisted</th></tr></thead>
+        <tbody id="gdbrows"></tbody>
+      </table>
+      <h3 class="excl-h">Recent ClamAV hits</h3>
+      <table>
+        <thead><tr><th>time</th><th>signature</th><th>file</th></tr></thead>
+        <tbody id="ghitrows"></tbody>
+      </table>
+    </div>
   </div>
 </section>
 

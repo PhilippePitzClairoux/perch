@@ -24,6 +24,7 @@ import (
 	"github.com/perch/perch/internal/deps"
 	"github.com/perch/perch/internal/exclude"
 	"github.com/perch/perch/internal/netmon"
+	"github.com/perch/perch/internal/sigstatus"
 	"github.com/perch/perch/internal/suggest"
 	"github.com/perch/perch/internal/sysmon"
 	"github.com/perch/perch/internal/version"
@@ -82,6 +83,9 @@ type Options struct {
 	// exclusions file (add, delete, or consolidate) so the running monitor can
 	// reload immediately instead of waiting for its periodic mtime poll.
 	OnExclusionsChanged func()
+
+	// Signatures reports the loaded detection signatures at /api/signatures.
+	Signatures *sigstatus.Tracker
 }
 
 // exclusionsChanged notifies the monitor that the exclusions file was written,
@@ -176,6 +180,7 @@ func NewServer(store *Store, addr string, opt Options) *Server {
 	mux.HandleFunc("/api/vulns/history", s.handleVulnHistory)
 	mux.HandleFunc("/api/browser", s.handleBrowser)
 	mux.HandleFunc("/api/hosts", s.handleHosts)
+	mux.HandleFunc("/api/signatures", s.handleSignatures)
 	mux.HandleFunc("/api/series", s.handleSeries)
 	mux.HandleFunc("/api/query", s.handleQuery)
 	mux.HandleFunc("/api/export", s.handleExport)

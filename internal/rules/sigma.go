@@ -101,7 +101,7 @@ func LoadSigma(paths []string, opts SigmaOptions) (*Set, error) {
 		for _, s := range docs {
 			r, err := compileSigma(s, opts)
 			if err != nil {
-				set.Skipped = append(set.Skipped, Skip{File: f, Title: s.Title, Reason: err.Error()})
+				set.Skipped = append(set.Skipped, Skip{File: f, Title: s.Title, Reason: err.Error(), ByDesign: isOutOfScope(err)})
 				continue
 			}
 			key := strings.ToUpper(r.meta.ID)
@@ -159,11 +159,11 @@ var attackTag = regexp.MustCompile(`^attack\.(t\d{4}(\.\d{3})?)$`)
 
 func compileSigma(s sigmaSpec, opts SigmaOptions) (*Rule, error) {
 	if !opts.AllStatuses && (s.Status == "deprecated" || s.Status == "unsupported") {
-		return nil, fmt.Errorf("status %s", s.Status)
+		return nil, scopeErrorf("status %s", s.Status)
 	}
 	ls := s.Logsource
 	if ls.Product != "linux" {
-		return nil, fmt.Errorf("product %q is not linux", ls.Product)
+		return nil, scopeErrorf("product %q is not linux", ls.Product)
 	}
 
 	sev := detect.SevMedium
@@ -174,7 +174,7 @@ func compileSigma(s sigmaSpec, opts SigmaOptions) (*Rule, error) {
 		}
 	}
 	if sev < opts.MinSeverity {
-		return nil, fmt.Errorf("level %s below minimum", s.Level)
+		return nil, scopeErrorf("level %s below minimum", s.Level)
 	}
 
 	d := &s.Detection
@@ -217,11 +217,11 @@ func compileSigma(s sigmaSpec, opts SigmaOptions) (*Rule, error) {
 	default:
 		switch {
 		case ls.Category != "":
-			return nil, fmt.Errorf("log source category %s is not observable", ls.Category)
+			return nil, scopeErrorf("log source category %s is not observable", ls.Category)
 		case ls.Service != "":
-			return nil, fmt.Errorf("log source service %s is not observable", ls.Service)
+			return nil, scopeErrorf("log source service %s is not observable", ls.Service)
 		}
-		return nil, errors.New("log source without category or service (log keyword search)")
+		return nil, scopeErrorf("log source without category or service (log keyword search)")
 	}
 
 	id := s.ID
@@ -236,6 +236,7 @@ func compileSigma(s sigmaSpec, opts SigmaOptions) (*Rule, error) {
 		typ:     eventTypes[kind],
 		message: map[string]string{"exec": "{name}: {cmdline}", "net": "{name} -> {dst}:{dst_port}", "file": "{name} {op} {path}", "syscall": "{name} called {syscall}"}[kind],
 		Format:  "sigma",
+		Tags:    s.Tags,
 	}
 	if !idRe.MatchString(r.meta.ID) {
 		r.meta.ID = "SIGMA-" + slug(s.Title)
@@ -342,7 +343,7 @@ func auditdKind(d *yaml.Node) (string, error) {
 	}
 	for k := range kinds {
 		if strings.HasPrefix(k, "?") {
-			return "", fmt.Errorf("auditd record type %s is not observable", k[1:])
+			return "", scopeErrorf("auditd record type %s is not observable", k[1:])
 		}
 		return k, nil
 	}

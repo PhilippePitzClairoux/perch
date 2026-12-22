@@ -45,6 +45,8 @@ type Rule struct {
 	scope []pathScope
 	// Format is "yaml" for native rules and "sigma" for imported ones.
 	Format string
+	// Tags are the rule's own labels (Sigma rules only).
+	Tags []string
 }
 
 // Syscalls returns the syscalls the rule needs emitted as events.
