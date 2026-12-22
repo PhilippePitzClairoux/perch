@@ -37,6 +37,7 @@ func DefaultRules() []Rule {
 		&rawDeviceRule{},
 		&rawSocketRule{},
 		&containerSocketRule{},
+		&usernsRule{},
 		&masqueradeRule{},
 		&bindShellRule{},
 		&suspiciousPortRule{},

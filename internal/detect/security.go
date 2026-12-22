@@ -124,3 +124,20 @@ func (containerSocketRule) OnSecurity(c *Ctx, e *event.Security) *Finding {
 	}
 	return f
 }
+
+// usernsRule has no allowlist on purpose. Browsers, sandboxes and container
+// tools set it off all the time; exclusions are the place to tune that out.
+type usernsRule struct{}
+
+func (usernsRule) Meta() Meta {
+	return Meta{ID: "USERNS_CREATE", Name: "User namespace created", Severity: SevMedium,
+		MITRE: []string{"T1068", "T1611"}}
+}
+
+func (usernsRule) OnSecurity(c *Ctx, e *event.Security) *Finding {
+	if e.Op != event.UsernsCreate {
+		return nil
+	}
+	return &Finding{Message: fmt.Sprintf("%s (uid %d) created a user namespace through %s, in which it has all capabilities", e.Comm, e.UID, e.Syscall),
+		Key: fmt.Sprint(e.PID)}
+}

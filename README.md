@@ -462,6 +462,7 @@ sudo perch -rules rules/
 | `RAW_DEVICE_ACCESS` | HIGH | a disk, `/dev/mem`, `/dev/kmem` or `/dev/port` opened by something other than a disk tool, whatever the device node is called | T1006, T1561 |
 | `RAW_SOCKET` | MED | packet or raw socket opened by an unexpected process (sniffing, forged packets) | T1040 |
 | `CONTAINER_SOCKET_ACCESS` | MED/HIGH | connection to the Docker, containerd, CRI-O or Podman socket by something other than their clients (HIGH for any program inside a container) | T1610, T1611 |
+| `USERNS_CREATE` | MED | any process creates a user namespace, where it has all capabilities: a common first step of kernel exploits and container escapes. Expect false positives from browsers, sandboxes and container tools; tune them out with [exclusions](#exclusions-allowlist) | T1068, T1611 |
 | `CREDENTIAL_ACCESS` | HIGH | open of `/etc/shadow`, `gshadow`, SSH host keys or `~/.ssh/id_*` by unexpected processes | T1003.008 |
 | `PERSISTENCE_WRITE` | HIGH | write-open of cron, systemd units, `ld.so.preload` (CRIT), sudoers, PAM, shell rc files, `authorized_keys`, … | T1053, T1543, T1098.004, T1574.006 |
 | `SUSPICIOUS_LISTENER` | var | shell (CRIT), netcat/socat (HIGH) or ad-hoc `http.server` (LOW) listening | T1571 |

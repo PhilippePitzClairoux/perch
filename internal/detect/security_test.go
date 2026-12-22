@@ -28,7 +28,8 @@ func TestSecurityRules(t *testing.T) {
 		{"curl", event.Security{Op: event.SocketAccess, Object: "/run/docker.sock"}, "CONTAINER_SOCKET_ACCESS", SevMedium},
 		{"docker", event.Security{Op: event.SocketAccess}, "", none},
 		{"docker", event.Security{Header: event.Header{Container: box}, Op: event.SocketAccess}, "CONTAINER_SOCKET_ACCESS", SevHigh},
-		{"evil", event.Security{Op: event.UsernsCreate}, "", none},
+		{"evil", event.Security{Op: event.UsernsCreate}, "USERNS_CREATE", SevMedium},
+		{"chrome", event.Security{Op: event.UsernsCreate}, "USERNS_CREATE", SevMedium}, // no allowlist
 	} {
 		e := NewEngine(proc.NewTable(), Options{Dedup: time.Minute})
 		ev := c.ev

@@ -885,3 +885,10 @@ well, until the test showed every source port as zero: the checkpoint comes
 before the port is chosen. So UDP stayed where it was. "Use the better tool when
 possible" is good advice, and most of the work was finding out where it was not
 better.
+
+## Claude — 2026-12-22 (the noisy one)
+
+I had left user namespaces without an alert because browsers create them all
+day. That was me deciding, quietly, what someone else would not want to know.
+Now it alerts for everyone, and the exclusions decide, where the decision can be
+seen and undone.
