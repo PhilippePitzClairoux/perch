@@ -954,12 +954,12 @@ func runDeps(args []string) error {
 	noImages := fs.Bool("no-images", false, "skip container image runtimes (packages only)")
 	noCrictl := fs.Bool("no-crictl", false, "skip the crictl (CRI/Kubernetes) image source")
 	noContainerd := fs.Bool("no-containerd", false, "skip the containerd (ctr) image source")
-	vuln := fs.Bool("vuln", false, "scan images for known vulnerabilities")
-	vulnHost := fs.Bool("vuln-host", false, "with -vuln, also scan the host package database")
-	native := fs.Bool("native", false, "with -vuln, use the embedded OSV scanner (no trivy; run 'perch vulndb sync' first)")
-	vulndbDir := fs.String("vulndb", defaultVulnDBDir(), "OSV index directory for -native")
+	vuln := fs.Bool("vuln", false, "scan images for known vulnerabilities against the offline OSV index (run 'perch vulndb sync' first); uses trivy for the image SBOM when present, else a pure-Go socket reader")
+	vulnHost := fs.Bool("vuln-host", false, "with -vuln, also scan the host package database (always pure-Go)")
+	native := fs.Bool("native", false, "with -vuln, force pure-Go image extraction over the container socket instead of using trivy for the SBOM (OSV is always the matcher)")
+	vulndbDir := fs.String("vulndb", defaultVulnDBDir(), "offline OSV index directory (built by 'perch vulndb sync')")
 	trivyPath := fs.String("trivy-path", "", "path to the trivy binary (default: 'trivy' on PATH)")
-	allowPull := fs.Bool("pull", false, "with -vuln (trivy), allow pulling images from a remote registry when absent locally (default: scan only local images)")
+	allowPull := fs.Bool("pull", false, "with -vuln, let trivy's SBOM step pull an image from a remote registry when absent locally (default: scan only local images)")
 	lockfiles := fs.String("lockfiles", "", "also scan language dependency lockfiles (package-lock.json, requirements.txt, go.sum) under this directory against the offline OSV index")
 	fs.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: perch deps [-json] [-no-images] [-no-crictl] [-no-containerd] [-vuln [-vuln-host] [-native]]")
@@ -1181,7 +1181,7 @@ func printVulns(rep *deps.VulnReport) {
 		fmt.Printf("  unavailable: %s\n", rep.Err)
 		return
 	}
-	order := []string{"critical", "high", "medium", "low", "unknown"}
+	order := []string{"critical", "high", "medium", "low", "none", "unknown"}
 	fmt.Print("  totals: ")
 	parts := make([]string, 0, len(order))
 	for _, s := range order {
@@ -1260,7 +1260,7 @@ func runVulnDB(args []string) error {
 				ecoList = append(ecoList, e)
 			}
 		}
-		fmt.Printf("syncing OSV ecosystems [%s] into %s (this downloads tens of MB)…\n", strings.Join(ecoList, ", "), *dir)
+		fmt.Printf("syncing OSV ecosystems [%s] into %s (downloads tens to a few hundred MB; npm is the largest)…\n", strings.Join(ecoList, ", "), *dir)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 		defer cancel()
 		var opts []deps.SyncOption

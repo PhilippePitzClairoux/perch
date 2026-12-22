@@ -589,3 +589,19 @@ only actually do anything as of now. I also gave MatchLockPackages the same
 dedup-by-id and severity sort the image/host paths have. Default sync stays
 distro-only on purpose — npm alone is 214 MB — with language ecosystems opt-in
 via -ecosystems, which the lockfile error message already tells the user.
+
+## Claude — 2026-12-21 (V7: reporting + docs, rework complete)
+
+Last track. Fixed the reporting honestly: the text totals line now counts the
+"none" bucket it was silently dropping, the stale "tens of MB" sync message is
+gone, and every flag/help/Options comment that still described the old
+"embedded OSV *instead of* trivy" model now says what's true — OSV always
+matches, trivy only produces the image SBOM, -native/-vuln-native force the
+pure-Go reader. Rewrote the README's vulnerability section around the pipeline
+and marked docs/vuln-rework.md implemented. Seeing the real text output was a
+good gut-check: a wall of kernel bpftool CVEs with no fix. That's honest (they
+are genuinely unfixed in Debian 13), but it's also the next real usability
+question — kernel-source CVEs mapped onto the linux-tools binary are noisy. I
+left that alone deliberately; it's beyond what was agreed, and the user can
+exclude. All seven tracks are in; the scanner that "found nothing" now finds,
+rates, and reports real vulnerabilities end to end.

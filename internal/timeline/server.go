@@ -49,15 +49,16 @@ type Options struct {
 	// VulnInterval is how often the background scan runs (default 6h).
 	VulnInterval time.Duration
 	// TrivyPath overrides the trivy binary location (default: "trivy" on PATH).
+	// trivy is used only to produce an image SBOM; OSV does the matching.
 	TrivyPath string
-	// VulnAllowPull lets the trivy backend pull an image from a remote registry
-	// when it is not in a local store. Off by default: trivy scans only images
-	// already present on the host.
+	// VulnAllowPull lets trivy's SBOM step pull an image from a remote registry
+	// when it is not in a local store. Off by default: only images already
+	// present on the host are scanned.
 	VulnAllowPull bool
-	// VulnNative selects the embedded OSV scanner (no trivy): perch extracts
-	// each local image's packages over the container socket and matches them
-	// against an offline OSV index it keeps in <DepsPath dir>/vulndb, syncing it
-	// on first use and when it goes stale.
+	// VulnNative forces perch's pure-Go container-socket extractor for images
+	// instead of using trivy for the SBOM. OSV is always the matcher; the
+	// offline index it keeps in <DepsPath dir>/vulndb is synced on first use and
+	// when it goes stale.
 	VulnNative bool
 	// VulnEcosystems overrides the OSV ecosystems synced in native mode
 	// (default Debian, Ubuntu, Alpine).

@@ -1,7 +1,17 @@
 # Vulnerability scanner rework
 
-Status: **proposed** (awaiting approval before implementation).
+Status: **implemented** (all tracks V1–V7 landed 2026-12-21).
 Date: 2026-12-21.
+
+> Outcome: V1 fixed the flag-order bug that produced "zero findings"; V2 corrected
+> the range model (SEMVER + intervals + last_affected); V3 added CVSS v4 scoring
+> (host-scan unknowns 41% → 29%); V4 made trivy an SBOM producer with OSV the sole
+> matcher and a pure-Go fallback; V5 streamed the sync; V6 proved npm/PyPI/Go on
+> real advisories (django 2.2.0 → 66 CVEs, golang.org/x/text v0.3.0 → its CVEs);
+> V7 fixed reporting (the `none` bucket, text output) and these docs. The one part
+> exercised only by fixture here is the live trivy SBOM invocation — trivy is not
+> installed in the dev sandbox — so the purl→ecosystem mapping is the most likely
+> thing to need a tweak against real trivy output on a host that has it.
 
 The vulnerability scanner is the weakest part of `perch deps`. In practice it
 reports no vulnerabilities on a host that has hundreds, and the trivy path finds
