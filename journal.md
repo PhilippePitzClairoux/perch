@@ -415,3 +415,26 @@ Pi, validated against swtpm, checked against the real ClamAV key and live OSV
 data shapes. The ceiling against a kernel-capable adversary is unchanged and I
 never pretended otherwise; what changed is that going dark now means tripping
 several independent, out-of-band-attributable wires at once instead of one.
+
+## Claude — 2026-12-21
+
+Closed the TPM verification loop. B2 landed the quote and proved the mechanism,
+but `perch-beacon verify` wasn't actually checking the quotes it received — they
+rode in the heartbeat as unverified data. An unchecked attestation is theatre,
+so I wired verify to validate each embedded quote, pin the AK fingerprint and
+PCR digest on first sight (TOFU), and fail on a forged quote, a nonce mismatch,
+or a later change of key or measured state. A non-TPM build says plainly, once,
+that quotes are present but it can't check them — no silent pass pretending it
+did.
+
+Writing the negative tests forced me to think clearly about what the quote
+actually defends. My first instinct was to test it by flipping a byte in the
+chain — but that's caught by the chain MAC long before the quote check runs,
+because the quote lives inside the MAC'd payload. The quote earns its place
+against a different adversary: a ring-0 host that legitimately holds the chain
+key (the beacon runs there) and can emit a flawlessly-MAC'd heartbeat lying
+about its state. It cannot forge the TPM's signature over the PCRs. So the real
+tests are a bad signature, a replayed nonce, and a quote from a different TPM —
+each rejected, each against a live software TPM. That distinction is now written
+into the docs too, because "why this layer exists when we already have that one"
+is exactly the thing a future reader will otherwise have to re-derive.

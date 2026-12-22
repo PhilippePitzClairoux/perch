@@ -94,6 +94,8 @@ func usage() {
         -pubkey FILE    ed25519 public key to also check signatures
         -interval D     expected beat interval (for silence detection)
         -grace D        extra slack before declaring silence (default 30s)
+      A build with -tags tpm also verifies any embedded TPM PCR quote and pins
+      the attestation key + PCR digest (TOFU), failing on a change.
 
   perch-beacon watch -peer-seed FILE -chain FILE -interval D [options]
       Continuously watch a PEER's heartbeat chain (mutual watch): two hosts each
@@ -287,6 +289,8 @@ func runVerify(args []string) error {
 	if err != nil {
 		return err
 	}
+	qc := newQuoteChecker() // build-tagged: real verifier with -tags tpm, else a presence warning
+	quotes := 0
 
 	in := os.Stdin
 	if rest := fs.Args(); len(rest) > 0 && rest[0] != "-" {
@@ -313,12 +317,25 @@ func runVerify(args []string) error {
 		if err := v.Verify(e); err != nil {
 			return fmt.Errorf("line %d (seq %d): %w", n+1, e.Seq, err)
 		}
+		if block, ok := tpmBlock(e.Payload); ok {
+			quotes++
+			note, qerr := qc.check(block)
+			if qerr != nil {
+				return fmt.Errorf("line %d (seq %d): TPM quote: %w", n+1, e.Seq, qerr)
+			}
+			if note != "" {
+				fmt.Println(note)
+			}
+		}
 		n++
 	}
 	if err := sc.Err(); err != nil {
 		return err
 	}
 	fmt.Printf("verified %d entries; next expected seq %d\n", n, v.Next())
+	if quotes > 0 {
+		fmt.Printf("TPM quotes: %d checked\n", quotes)
+	}
 	if last := v.LastTime(); !last.IsZero() {
 		fmt.Printf("last beat: %s\n", last.Format(time.RFC3339))
 		if *interval > 0 {
@@ -329,6 +346,26 @@ func runVerify(args []string) error {
 		}
 	}
 	return nil
+}
+
+// quoteChecker inspects the optional TPM-quote block in a heartbeat payload.
+// The concrete implementation is build-tagged: with -tags tpm it verifies the
+// quote and pins the attestation key + PCR digest (TOFU); without the tag it
+// only notes, once, that quotes are present but cannot be verified by this
+// build. check returns a human note (shown to the user) and an error on a
+// verification failure or a pinned-value change.
+type quoteChecker interface {
+	check(block map[string]any) (note string, err error)
+}
+
+// tpmBlock extracts the "tpm" object from a heartbeat payload, if present.
+func tpmBlock(payload []byte) (map[string]any, bool) {
+	var m map[string]any
+	if err := json.Unmarshal(payload, &m); err != nil {
+		return nil, false
+	}
+	t, ok := m["tpm"].(map[string]any)
+	return t, ok
 }
 
 // ---- watch (peer mutual-watch) ---------------------------------------------

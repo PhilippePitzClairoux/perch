@@ -144,9 +144,17 @@ own hashing cannot see (including pre-start).
     exposes `TPMQuoter.Quote(nonce, pcrs)` → a self-contained `TPMQuote` (AK
     public, signed TPMS_ATTEST, ECDSA R/S) plus `VerifyQuote(quote, nonce)`,
     which checks the signature, the nonce (anti-replay) and returns the attested
-    PCR digest — all offline, no TPM needed to verify. The verifier pins the AK
-    fingerprint and PCR digest (TOFU) and alarms on change. `perch-beacon run
-    -tpm [-tpm-device D] [-tpm-pcrs L]` folds a fresh quote into each heartbeat;
+    PCR digest — all offline, no TPM needed to verify. `perch-beacon run -tpm
+    [-tpm-device D] [-tpm-pcrs L]` folds a fresh quote into each heartbeat, and a
+    tpm-tagged `perch-beacon verify` enforces it: it pins the AK fingerprint and
+    PCR digest on first sight (TOFU) and fails on a bad/forged quote, a nonce
+    mismatch, or a later change of key or measured state. (A non-tpm build of
+    verify notes once that quotes are present but it cannot check them.) This
+    matters because the chain MAC alone only proves the payload was not altered
+    by someone without the chain key — but a ring-0 host *has* that key and can
+    emit a well-formed heartbeat lying about its state; it cannot forge the TPM
+    signature over the PCRs, so the quote is what catches a host lying about
+    itself.
     `OpenTPMQuoter` accepts a `/dev/tpmrm0` device or an swtpm unix socket (vTPM
     in VMs/containers). Demonstrated end-to-end against a software TPM (swtpm):
     quote→verify round trip, tamper and nonce-mismatch rejection, and a PCR
