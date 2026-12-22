@@ -55,6 +55,30 @@ func TestJoiner(t *testing.T) {
 		t.Fatal("result given to the wrong call")
 	}
 
+	// One call on one file is reported once, whichever sensor saw it and
+	// however often. The real path is reported too if it is another one.
+	file := func(path string, resolved bool) *event.File {
+		return &event.File{Header: hd(1, 1), Nr: 257, Op: "open", Path: path, Resolved: resolved}
+	}
+	push(file("/etc/shadow", false), 0)
+	push(file("/etc/shadow", true), 0)
+	push(file("/etc/shadow", true), 0)
+	push(&sysRet{hd(1, 1), 257, 3, nil}, 1)
+	push(file("/etc/shadow", true), 0)
+	push(file("/etc/ssh/../shadow", false), 0) // read when the call returned
+	if out := push(&sysRet{hd(1, 1), 257, 3, nil}, 2); *out[0].(*event.File).Ret != 3 || *out[1].(*event.File).Ret != 3 {
+		t.Fatal("result missing")
+	}
+	push(file("/etc/shadow", false), 0)
+	push(file("/etc/shadow", false), 1) // another call, the first return was lost
+	push(&sysRet{hd(1, 1), 257, 3, nil}, 1)
+
+	// io_uring: no result to wait for.
+	u := file("/etc/shadow", true)
+	u.NoResult = true
+	push(u, 1)
+	push(u, 0)
+
 	// The process ends inside the call: reported, and before the exit.
 	push(&event.Syscall{Header: hd(1, 9), Nr: 101}, 0)
 	if out := push(&event.Exit{Header: hd(1, 1)}, 2); out[1].Hdr().TID != 1 {

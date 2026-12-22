@@ -154,6 +154,13 @@ go generate ./internal/probe/...   # BPF objects regenerated
 - Self-protection is not a root-proof boundary: a root attacker can still
   unload programs by other means, reboot, or use kernel exploits. The aim is
   that tampering is denied where possible and always loud.
+- Sensitive files used to be matched only by the path the caller passed. Of 14
+  ways to read `/etc/shadow`, 13 went unseen (relative paths,
+  links, `//`, `chroot`, bind mounts, io_uring, `int 0x80`, ...). Fixed on
+  2026-12-22 by also hooking the kernel after it has resolved the path;
+  `scripts/file-paths-test.sh` repeats the test. Still unseen: raw disk reads,
+  files opened before perch started, and failed attempts through a path that
+  does not name the file plainly.
 - A process that execs and exits before its image scan completes evades an
   active kill, but is still logged (inherent to async response).
 - Forcing a real ring-buffer overflow to observe `SENSOR_EVENTS_DROPPED` in the

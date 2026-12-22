@@ -70,8 +70,11 @@ var signatures = map[string]string{
 	"readlink":          "pathname:s buf:p bufsiz:l",
 	"execve":            "pathname:s argv:p envp:p",
 	"execveat":          "dirfd:a pathname:s argv:p envp:p flags:at",
-	"setxattr":          "path:s name:s value:p size:l flags:x",
-	"removexattr":       "path:s name:s",
+	"setxattr":          "path:s name:p value:p size:l flags:x",
+	"lsetxattr":         "path:s name:p value:p size:l flags:x",
+	"removexattr":       "path:s name:p",
+	"lremovexattr":      "path:s name:p",
+	"io_uring_enter":    "fd:d to_submit:d min_complete:d flags:x sig:p argsz:l",
 	"ptrace":            "request:ptrace pid:d addr:p data:p",
 	"init_module":       "module_image:p len:l param_values:s",
 	"finit_module":      "fd:f param_values:s flags:module",
@@ -247,8 +250,9 @@ func Describe(nr uint64, args [6]uint64, strs map[int]string, ret *int64) *Call 
 }
 
 // DescribeFile formats a call on one or two paths. flags are its open flags,
-// which openat2 does not have among its arguments.
-func DescribeFile(nr uint64, args [6]uint64, path, path2 string, flags int32, ret *int64) *Call {
+// which openat2 does not have among its arguments. resolved tells that the
+// paths are not what the caller passed, but what the kernel made of it.
+func DescribeFile(nr uint64, args [6]uint64, path, path2 string, flags int32, resolved bool, ret *int64) *Call {
 	strs := map[int]string{}
 	for i, f := range strings.Fields(signatures[Name(nr)]) {
 		if strings.HasSuffix(f, ":s") && path != "" {
@@ -257,7 +261,13 @@ func DescribeFile(nr uint64, args [6]uint64, path, path2 string, flags int32, re
 			strs[i] = path2
 		}
 	}
-	return describe(nr, args, strs, &flags, ret)
+	c := describe(nr, args, strs, &flags, ret)
+	if resolved {
+		for i := range strs {
+			c.Args[i].Value += " (resolved)"
+		}
+	}
+	return c
 }
 
 func describe(nr uint64, args [6]uint64, strs map[int]string, how *int32, ret *int64) *Call {

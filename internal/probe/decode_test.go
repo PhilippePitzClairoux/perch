@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cilium/ebpf"
 	"golang.org/x/sys/unix"
 
 	"github.com/perch/perch/internal/event"
@@ -118,5 +119,19 @@ func BenchmarkDecodeExec(b *testing.B) {
 		if _, err := p.decode(raw); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func TestStubMissing(t *testing.T) {
+	spec, err := loadPerch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stubMissing(spec, func(fn string) bool { return fn != "vfs_utimes" })
+	if got := spec.Programs["resolved_utimes"].Type; got != ebpf.SocketFilter {
+		t.Errorf("missing function not stubbed: %v", got)
+	}
+	if got := spec.Programs["resolved_open"].Type; got != ebpf.Tracing {
+		t.Errorf("existing function stubbed: %v", got)
 	}
 }

@@ -230,7 +230,7 @@ type File struct {
 	Header
 	Syscall string `json:"syscall"`
 	// Op is the kind of operation: open, create, unlink, rename, chmod,
-	// chown, truncate, utimes, link, symlink or mknod.
+	// chown, truncate, utimes, link, symlink, mknod or setxattr.
 	Op    string `json:"op"`
 	Path  string `json:"path"`
 	Path2 string `json:"path2,omitempty"` // rename/link destination, symlink target
@@ -242,11 +242,18 @@ type File struct {
 	Nr   uint64    `json:"nr"`
 	Args [6]uint64 `json:"args"`
 	Ret  *int64    `json:"ret,omitempty"` // as in Syscall
+
+	// Resolved is set when the paths are those the kernel found, after
+	// following links, relative paths and mounts. Otherwise they are the
+	// caller's, and the call may have failed.
+	Resolved bool `json:"resolved,omitempty"`
+	// NoResult is set when the result of the call will not be known.
+	NoResult bool `json:"-"`
 }
 
 // Call describes the system call.
 func (e *File) Call() *syscalls.Call {
-	return syscalls.DescribeFile(e.Nr, e.Args, e.Path, e.Path2, e.Flags, e.Ret)
+	return syscalls.DescribeFile(e.Nr, e.Args, e.Path, e.Path2, e.Flags, e.Resolved, e.Ret)
 }
 
 // FileOp maps a syscall name to the operation kind reported in File.Op.
@@ -274,6 +281,8 @@ func FileOp(syscall string) string {
 		return "symlink"
 	case "mknod", "mknodat":
 		return "mknod"
+	case "setxattr", "lsetxattr", "removexattr", "lremovexattr":
+		return "setxattr"
 	}
 	return syscall
 }

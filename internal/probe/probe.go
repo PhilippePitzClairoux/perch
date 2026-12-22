@@ -10,10 +10,13 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"strings"
 	"time"
 	"unsafe"
 
 	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/asm"
+	"github.com/cilium/ebpf/btf"
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
 	"github.com/cilium/ebpf/rlimit"
@@ -74,6 +77,21 @@ var fileOps = map[string]perchFileOp{
 	"symlinkat": fop(perchFileOpKindFOP_MODIFY, 2, 0, argNone, argNone),
 	"mknod":     fop(perchFileOpKindFOP_MODIFY, 0, argNone, argNone, 1),
 	"mknodat":   fop(perchFileOpKindFOP_MODIFY, 1, argNone, argNone, 2),
+
+	// ACLs are extended attributes too, so these can open a file to others.
+	"setxattr":     fop(perchFileOpKindFOP_MODIFY, 0, argNone, argNone, argNone),
+	"lsetxattr":    fop(perchFileOpKindFOP_MODIFY, 0, argNone, argNone, argNone),
+	"removexattr":  fop(perchFileOpKindFOP_MODIFY, 0, argNone, argNone, argNone),
+	"lremovexattr": fop(perchFileOpKindFOP_MODIFY, 0, argNone, argNone, argNone),
+}
+
+// hookOps names the operations seen inside the kernel, as event.FileOp does
+// for syscalls.
+var hookOps = map[perchFileHook]string{
+	perchFileHookFILE_OPEN: "open", perchFileHookFILE_UNLINK: "unlink", perchFileHookFILE_RENAME: "rename",
+	perchFileHookFILE_CHMOD: "chmod", perchFileHookFILE_CHOWN: "chown", perchFileHookFILE_TRUNCATE: "truncate",
+	perchFileHookFILE_UTIMES: "utimes", perchFileHookFILE_LINK: "link", perchFileHookFILE_SYMLINK: "symlink",
+	perchFileHookFILE_MKNOD: "mknod", perchFileHookFILE_XATTR: "setxattr",
 }
 
 func fop(kind perchFileOpKind, path, path2, flags, mode uint8) perchFileOp {
@@ -123,6 +141,15 @@ func Load(cfg Config) (*Probe, error) {
 		return nil, err
 	}
 
+	kernel, err := btf.LoadKernelSpec()
+	if err != nil {
+		return nil, fmt.Errorf("kernel BTF: %w", err)
+	}
+	stubMissing(spec, func(name string) bool {
+		var f *btf.Func
+		return kernel.TypeByName(name, &f) == nil
+	})
+
 	p := &Probe{bootTime: BootTime()}
 	if err := spec.LoadAndAssign(&p.objs, nil); err != nil {
 		var ve *ebpf.VerifierError
@@ -147,6 +174,17 @@ func Load(cfg Config) (*Probe, error) {
 		return nil, fmt.Errorf("ringbuf reader: %w", err)
 	}
 	return p, nil
+}
+
+// stubMissing replaces the programs whose kernel function does not exist, as
+// one of them would stop all from loading. Attaching a stub fails.
+func stubMissing(spec *ebpf.CollectionSpec, has func(string) bool) {
+	for name, prog := range spec.Programs {
+		if fn, ok := strings.CutPrefix(prog.SectionName, "fentry/"); ok && !has(fn) {
+			spec.Programs[name] = &ebpf.ProgramSpec{Name: name, Type: ebpf.SocketFilter, License: "GPL",
+				Instructions: asm.Instructions{asm.Mov.Imm(asm.R0, 0), asm.Return()}}
+		}
+	}
 }
 
 // setCommon sets the globals of bpf/common.h: our own tgid and, inside a
@@ -179,6 +217,15 @@ func (p *Probe) configure(cfg Config) error {
 		}
 		if err := p.objs.FileOps.Put(uint32(nr), op); err != nil {
 			return fmt.Errorf("file op %s: %w", name, err)
+		}
+	}
+	for nr32, name := range syscalls.Compat {
+		nr, ok := syscalls.Number(name)
+		if !ok {
+			return fmt.Errorf("unknown syscall %q in i386 table", name)
+		}
+		if err := p.objs.CompatNr.Put(nr32, uint32(nr)); err != nil {
+			return fmt.Errorf("i386 syscall %s: %w", name, err)
 		}
 	}
 	for name, flags := range cfg.WatchSyscalls {
@@ -271,6 +318,19 @@ func (p *Probe) attach() error {
 	}
 	l, err = link.AttachRawTracepoint(link.RawTracepointOptions{Name: "module_load", Program: o.HandleModuleLoad})
 	optional(l, err, "module_load") // absent from kernels without modules
+
+	// Without these, files are only recognised by the path the caller gave.
+	for what, prog := range map[string]*ebpf.Program{
+		"security_file_open": o.ResolvedOpen, "security_path_unlink": o.ResolvedUnlink,
+		"security_path_rename": o.ResolvedRename, "security_path_link": o.ResolvedLink,
+		"security_path_symlink": o.ResolvedSymlink, "security_path_mknod": o.ResolvedMknod,
+		"security_path_chmod": o.ResolvedChmod, "security_path_chown": o.ResolvedChown,
+		"security_path_truncate": o.ResolvedTruncate, "vfs_utimes": o.ResolvedUtimes,
+		"security_inode_setxattr": o.ResolvedSetxattr, "security_inode_set_acl": o.ResolvedSetAcl,
+	} {
+		l, err = link.AttachTracing(link.TracingOptions{Program: prog})
+		optional(l, err, what)
+	}
 
 	l, err = link.Kprobe("tcp_connect", o.HandleTcpConnect, nil)
 	if err := add(l, err, "tcp_connect"); err != nil {
@@ -476,17 +536,24 @@ func (p *Probe) decode(raw []byte) (event.Event, error) {
 			return nil, err
 		}
 		name := syscalls.Name(uint64(e.Nr))
+		op, resolved := hookOps[perchFileHook(e.Hook)]
+		if !resolved {
+			op = event.FileOp(name)
+		}
 		return &event.File{
 			Header:  p.hdr(&e.Hdr),
 			Syscall: name,
 			Nr:      uint64(e.Nr),
 			Args:    e.Args,
-			Op:      event.FileOp(name),
+			Op:      op,
 			Path:    cstr(e.Path[:]),
 			Path2:   cstr(e.Path2[:]),
 			Flags:   e.Flags,
 			Mode:    e.Mode,
 			Modify:  e.Modify != 0,
+
+			Resolved: resolved,
+			NoResult: e.Awaits == 0,
 		}, nil
 
 	default:

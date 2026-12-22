@@ -38,6 +38,7 @@ func (m *moduleLoad) String() string { return "MODULE " + m.name }
 type joiner struct {
 	held map[uint32]*heldCall // by thread
 	next time.Time            // no call expires before this
+	last *event.File          // the last one that did not wait for a result
 }
 
 type heldCall struct {
@@ -45,13 +46,13 @@ type heldCall struct {
 	until time.Time
 	nr    uint64
 	sys   *event.Syscall
-	file  *event.File
+	files []*event.File
 }
 
 func (h *heldCall) events() []event.Event {
 	var out []event.Event
-	if h.file != nil {
-		out = append(out, h.file)
+	for _, f := range h.files {
+		out = append(out, f)
 	}
 	if h.sys != nil {
 		out = append(out, h.sys)
@@ -79,8 +80,8 @@ func (j *joiner) push(ev event.Event, now time.Time) []event.Event {
 				h.sys.Ret = &e.ret
 				addStrings(h.sys, e.strs)
 			}
-			if h.file != nil {
-				h.file.Ret = &e.ret
+			for _, f := range h.files {
+				f.Ret = &e.ret
 			}
 		}
 		return j.release(tid)
@@ -97,11 +98,32 @@ func (j *joiner) push(ev event.Event, now time.Time) []event.Event {
 		j.hold(h, e.PID, tid, e.Nr, now).sys = e
 		return out
 	case *event.File:
+		if e.NoResult {
+			last := j.last
+			j.last = e
+			if last != nil && last.TID == tid && sameFile(last, e) && e.Time.Sub(last.Time) < time.Millisecond {
+				return nil
+			}
+			return append(j.release(tid), e)
+		}
+		if h != nil && h.nr == e.Nr && (e.Resolved || len(h.files) == 0 || h.files[0].Resolved) {
+			// The same call, seen on entry and inside the kernel. Report it
+			// once if the caller gave the real path. File systems on top of
+			// others, like overlayfs, open a file twice.
+			for _, f := range h.files {
+				if sameFile(f, e) {
+					return nil
+				}
+			}
+			h.files = append(h.files, e)
+			return nil
+		}
 		var out []event.Event
 		if h != nil {
 			out = j.release(tid)
 		}
-		j.hold(nil, e.PID, tid, e.Nr, now).file = e
+		h = j.hold(nil, e.PID, tid, e.Nr, now)
+		h.files = append(h.files, e)
 		return out
 	case *event.Exit:
 		var out []event.Event
@@ -113,6 +135,10 @@ func (j *joiner) push(ev event.Event, now time.Time) []event.Event {
 		return append(out, ev)
 	}
 	return append(j.release(tid), ev)
+}
+
+func sameFile(a, b *event.File) bool {
+	return a.Op == b.Op && a.Path == b.Path && a.Path2 == b.Path2
 }
 
 func (j *joiner) hold(h *heldCall, pid, tid uint32, nr uint64, now time.Time) *heldCall {

@@ -54,7 +54,7 @@ func TestDescribeFile(t *testing.T) {
 		{"mknod", [6]uint64{1, 0o20600, 0x103}, "/dev/x", "", 0, `mknod(pathname="/dev/x", mode=S_IFCHR|0600, dev=1:3)`},
 	} {
 		nr, _ := Number(c.name)
-		got := DescribeFile(nr, c.args, c.path, c.path2, c.flags, nil).String()
+		got := DescribeFile(nr, c.args, c.path, c.path2, c.flags, false, nil).String()
 		if got, _, _ = strings.Cut(got, " [nr"); got != c.want {
 			t.Errorf("got  %s\nwant %s", got, c.want)
 		}

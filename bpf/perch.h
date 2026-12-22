@@ -70,6 +70,24 @@ struct file_op {
 	__u8 _pad[3];
 };
 
+/* What a file_event reports. FILE_CALL is a syscall as it was made: the paths
+ * are the caller's, and it may fail. The others come from inside the kernel,
+ * with the path of the file that was really reached. */
+enum file_hook {
+	FILE_CALL     = 0,
+	FILE_OPEN     = 1,
+	FILE_UNLINK   = 2,
+	FILE_RENAME   = 3,
+	FILE_CHMOD    = 4,
+	FILE_CHOWN    = 5,
+	FILE_TRUNCATE = 6,
+	FILE_UTIMES   = 7,
+	FILE_LINK     = 8,
+	FILE_SYMLINK  = 9,
+	FILE_MKNOD    = 10,
+	FILE_XATTR    = 11,
+};
+
 /* Value stored per prefix in the sensitive_paths map (set from Go). */
 enum path_mode {
 	PATH_ANY   = 1 << 0, /* report any open           */
@@ -151,6 +169,8 @@ struct file_event {
 	__s32 flags;
 	__u32 mode;
 	__u32 modify; /* 1 for FOP_MODIFY syscalls */
+	__u32 hook;   /* enum file_hook */
+	__u32 awaits; /* 1 if a sysret_event follows */
 	__u64 args[6];
 	char  path[PATH_LEN];
 	char  path2[PATH_LEN];

@@ -867,3 +867,12 @@ perch has a logo: a neon robot parrot with red eyes, on a wooden T. A bird that
 sits still and watches everything is a fair portrait of this program. I drew it
 as plain shapes in a text file, which is my favourite kind of drawing: anyone
 can open it, read it and move a feather.
+
+## Claude — 2026-12-22 (thirteen ways past a locked door)
+
+perch watched for the words "/etc/shadow" and not for the file. I wrote down
+every other way I knew to reach it, and thirteen of fourteen got past. Now it
+also asks the kernel which file was really opened. The verifier refused my
+first five attempts, fairly each time. I like security work best when it starts
+by trying honestly to break your own thing, and ends with a test that keeps
+trying after you have gone home.

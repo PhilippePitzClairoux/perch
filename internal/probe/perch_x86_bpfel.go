@@ -70,10 +70,29 @@ type perchFileEvent struct {
 	Flags  int32
 	Mode   uint32
 	Modify uint32
+	Hook   uint32
+	Awaits uint32
 	Args   [6]uint64
 	Path   [256]int8
 	Path2  [256]int8
 }
+
+type perchFileHook uint32
+
+const (
+	perchFileHookFILE_CALL     perchFileHook = 0
+	perchFileHookFILE_OPEN     perchFileHook = 1
+	perchFileHookFILE_UNLINK   perchFileHook = 2
+	perchFileHookFILE_RENAME   perchFileHook = 3
+	perchFileHookFILE_CHMOD    perchFileHook = 4
+	perchFileHookFILE_CHOWN    perchFileHook = 5
+	perchFileHookFILE_TRUNCATE perchFileHook = 6
+	perchFileHookFILE_UTIMES   perchFileHook = 7
+	perchFileHookFILE_LINK     perchFileHook = 8
+	perchFileHookFILE_SYMLINK  perchFileHook = 9
+	perchFileHookFILE_MKNOD    perchFileHook = 10
+	perchFileHookFILE_XATTR    perchFileHook = 11
+)
 
 type perchFileOp struct {
 	_        structs.HostLayout
@@ -169,6 +188,20 @@ type perchUdpKey struct {
 	Daddr  [16]uint8
 }
 
+type perchWalk struct {
+	_      structs.HostLayout
+	Names  [32]uint64
+	N      uint32
+	Bind   uint32
+	Off    uint32
+	_      [4]byte
+	Dentry uint64
+	Vfs    uint64
+	Key    perchPathKey
+	Pad    [256]int8
+	_      [4]byte
+}
+
 type perchWatchFlags uint32
 
 const (
@@ -183,6 +216,7 @@ const (
 //
 // Used for safe lookups in a Collection or CollectionSpec.
 const (
+	perchMapCompatNr            = "compat_nr"
 	perchMapEvents              = "events"
 	perchMapFileOps             = "file_ops"
 	perchMapPathScratch         = "path_scratch"
@@ -193,6 +227,7 @@ const (
 	perchMapSyscallCounts       = "syscall_counts"
 	perchMapSyscallWatch        = "syscall_watch"
 	perchMapUdpSeen             = "udp_seen"
+	perchMapWalks               = "walks"
 	perchProgHandleAccept       = "handle_accept"
 	perchProgHandleExec         = "handle_exec"
 	perchProgHandleExit         = "handle_exit"
@@ -204,6 +239,18 @@ const (
 	perchProgHandleTcpConnect   = "handle_tcp_connect"
 	perchProgHandleUdpSendmsg   = "handle_udp_sendmsg"
 	perchProgHandleUdpv6Sendmsg = "handle_udpv6_sendmsg"
+	perchProgResolvedChmod      = "resolved_chmod"
+	perchProgResolvedChown      = "resolved_chown"
+	perchProgResolvedLink       = "resolved_link"
+	perchProgResolvedMknod      = "resolved_mknod"
+	perchProgResolvedOpen       = "resolved_open"
+	perchProgResolvedRename     = "resolved_rename"
+	perchProgResolvedSetAcl     = "resolved_set_acl"
+	perchProgResolvedSetxattr   = "resolved_setxattr"
+	perchProgResolvedSymlink    = "resolved_symlink"
+	perchProgResolvedTruncate   = "resolved_truncate"
+	perchProgResolvedUnlink     = "resolved_unlink"
+	perchProgResolvedUtimes     = "resolved_utimes"
 	perchVarPidnsDev            = "pidns_dev"
 	perchVarPidnsIno            = "pidns_ino"
 	perchVarSelfTgid            = "self_tgid"
@@ -211,6 +258,7 @@ const (
 	perchVarUnusedExec          = "unused_exec"
 	perchVarUnusedExit          = "unused_exit"
 	perchVarUnusedFile          = "unused_file"
+	perchVarUnusedFileHook      = "unused_file_hook"
 	perchVarUnusedFileOp        = "unused_file_op"
 	perchVarUnusedFileOpKind    = "unused_file_op_kind"
 	perchVarUnusedFork          = "unused_fork"
@@ -276,12 +324,25 @@ type perchProgramSpecs struct {
 	HandleTcpConnect   *ebpf.ProgramSpec `ebpf:"handle_tcp_connect"`
 	HandleUdpSendmsg   *ebpf.ProgramSpec `ebpf:"handle_udp_sendmsg"`
 	HandleUdpv6Sendmsg *ebpf.ProgramSpec `ebpf:"handle_udpv6_sendmsg"`
+	ResolvedChmod      *ebpf.ProgramSpec `ebpf:"resolved_chmod"`
+	ResolvedChown      *ebpf.ProgramSpec `ebpf:"resolved_chown"`
+	ResolvedLink       *ebpf.ProgramSpec `ebpf:"resolved_link"`
+	ResolvedMknod      *ebpf.ProgramSpec `ebpf:"resolved_mknod"`
+	ResolvedOpen       *ebpf.ProgramSpec `ebpf:"resolved_open"`
+	ResolvedRename     *ebpf.ProgramSpec `ebpf:"resolved_rename"`
+	ResolvedSetAcl     *ebpf.ProgramSpec `ebpf:"resolved_set_acl"`
+	ResolvedSetxattr   *ebpf.ProgramSpec `ebpf:"resolved_setxattr"`
+	ResolvedSymlink    *ebpf.ProgramSpec `ebpf:"resolved_symlink"`
+	ResolvedTruncate   *ebpf.ProgramSpec `ebpf:"resolved_truncate"`
+	ResolvedUnlink     *ebpf.ProgramSpec `ebpf:"resolved_unlink"`
+	ResolvedUtimes     *ebpf.ProgramSpec `ebpf:"resolved_utimes"`
 }
 
 // perchMapSpecs contains maps before they are loaded into the kernel.
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type perchMapSpecs struct {
+	CompatNr       *ebpf.MapSpec `ebpf:"compat_nr"`
 	Events         *ebpf.MapSpec `ebpf:"events"`
 	FileOps        *ebpf.MapSpec `ebpf:"file_ops"`
 	PathScratch    *ebpf.MapSpec `ebpf:"path_scratch"`
@@ -292,6 +353,7 @@ type perchMapSpecs struct {
 	SyscallCounts  *ebpf.MapSpec `ebpf:"syscall_counts"`
 	SyscallWatch   *ebpf.MapSpec `ebpf:"syscall_watch"`
 	UdpSeen        *ebpf.MapSpec `ebpf:"udp_seen"`
+	Walks          *ebpf.MapSpec `ebpf:"walks"`
 }
 
 // perchVariableSpecs contains global variables before they are loaded into the kernel.
@@ -305,6 +367,7 @@ type perchVariableSpecs struct {
 	UnusedExec       *ebpf.VariableSpec `ebpf:"unused_exec"`
 	UnusedExit       *ebpf.VariableSpec `ebpf:"unused_exit"`
 	UnusedFile       *ebpf.VariableSpec `ebpf:"unused_file"`
+	UnusedFileHook   *ebpf.VariableSpec `ebpf:"unused_file_hook"`
 	UnusedFileOp     *ebpf.VariableSpec `ebpf:"unused_file_op"`
 	UnusedFileOpKind *ebpf.VariableSpec `ebpf:"unused_file_op_kind"`
 	UnusedFork       *ebpf.VariableSpec `ebpf:"unused_fork"`
@@ -337,6 +400,7 @@ func (o *perchObjects) Close() error {
 //
 // It can be passed to loadPerchObjects or ebpf.CollectionSpec.LoadAndAssign.
 type perchMaps struct {
+	CompatNr       *ebpf.Map `ebpf:"compat_nr"`
 	Events         *ebpf.Map `ebpf:"events"`
 	FileOps        *ebpf.Map `ebpf:"file_ops"`
 	PathScratch    *ebpf.Map `ebpf:"path_scratch"`
@@ -347,10 +411,12 @@ type perchMaps struct {
 	SyscallCounts  *ebpf.Map `ebpf:"syscall_counts"`
 	SyscallWatch   *ebpf.Map `ebpf:"syscall_watch"`
 	UdpSeen        *ebpf.Map `ebpf:"udp_seen"`
+	Walks          *ebpf.Map `ebpf:"walks"`
 }
 
 func (m *perchMaps) Close() error {
 	return _PerchClose(
+		m.CompatNr,
 		m.Events,
 		m.FileOps,
 		m.PathScratch,
@@ -361,6 +427,7 @@ func (m *perchMaps) Close() error {
 		m.SyscallCounts,
 		m.SyscallWatch,
 		m.UdpSeen,
+		m.Walks,
 	)
 }
 
@@ -375,6 +442,7 @@ type perchVariables struct {
 	UnusedExec       *ebpf.Variable `ebpf:"unused_exec"`
 	UnusedExit       *ebpf.Variable `ebpf:"unused_exit"`
 	UnusedFile       *ebpf.Variable `ebpf:"unused_file"`
+	UnusedFileHook   *ebpf.Variable `ebpf:"unused_file_hook"`
 	UnusedFileOp     *ebpf.Variable `ebpf:"unused_file_op"`
 	UnusedFileOpKind *ebpf.Variable `ebpf:"unused_file_op_kind"`
 	UnusedFork       *ebpf.Variable `ebpf:"unused_fork"`
@@ -402,6 +470,18 @@ type perchPrograms struct {
 	HandleTcpConnect   *ebpf.Program `ebpf:"handle_tcp_connect"`
 	HandleUdpSendmsg   *ebpf.Program `ebpf:"handle_udp_sendmsg"`
 	HandleUdpv6Sendmsg *ebpf.Program `ebpf:"handle_udpv6_sendmsg"`
+	ResolvedChmod      *ebpf.Program `ebpf:"resolved_chmod"`
+	ResolvedChown      *ebpf.Program `ebpf:"resolved_chown"`
+	ResolvedLink       *ebpf.Program `ebpf:"resolved_link"`
+	ResolvedMknod      *ebpf.Program `ebpf:"resolved_mknod"`
+	ResolvedOpen       *ebpf.Program `ebpf:"resolved_open"`
+	ResolvedRename     *ebpf.Program `ebpf:"resolved_rename"`
+	ResolvedSetAcl     *ebpf.Program `ebpf:"resolved_set_acl"`
+	ResolvedSetxattr   *ebpf.Program `ebpf:"resolved_setxattr"`
+	ResolvedSymlink    *ebpf.Program `ebpf:"resolved_symlink"`
+	ResolvedTruncate   *ebpf.Program `ebpf:"resolved_truncate"`
+	ResolvedUnlink     *ebpf.Program `ebpf:"resolved_unlink"`
+	ResolvedUtimes     *ebpf.Program `ebpf:"resolved_utimes"`
 }
 
 func (p *perchPrograms) Close() error {
@@ -417,6 +497,18 @@ func (p *perchPrograms) Close() error {
 		p.HandleTcpConnect,
 		p.HandleUdpSendmsg,
 		p.HandleUdpv6Sendmsg,
+		p.ResolvedChmod,
+		p.ResolvedChown,
+		p.ResolvedLink,
+		p.ResolvedMknod,
+		p.ResolvedOpen,
+		p.ResolvedRename,
+		p.ResolvedSetAcl,
+		p.ResolvedSetxattr,
+		p.ResolvedSymlink,
+		p.ResolvedTruncate,
+		p.ResolvedUnlink,
+		p.ResolvedUtimes,
 	)
 }
 
