@@ -109,6 +109,9 @@ type Server struct {
 	browserRep browser.Report
 	browserAt  time.Time
 
+	queryTablesMu sync.Mutex
+	queryTablesAt time.Time
+
 	startedAt time.Time
 }
 
@@ -155,6 +158,7 @@ func NewServer(store *Store, addr string, opt Options) *Server {
 	mux.HandleFunc("/api/browser", s.handleBrowser)
 	mux.HandleFunc("/api/hosts", s.handleHosts)
 	mux.HandleFunc("/api/series", s.handleSeries)
+	mux.HandleFunc("/api/query", s.handleQuery)
 	mux.HandleFunc("/api/export", s.handleExport)
 	mux.HandleFunc("/metrics", s.handleMetrics)
 	mux.HandleFunc("/healthz", s.handleHealth)
