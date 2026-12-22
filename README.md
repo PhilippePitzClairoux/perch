@@ -77,6 +77,22 @@ Blocking executables and `-protect` need the BPF LSM: the kernel must have `CONF
 
 ### Flags
 
+`perch run` has many flags, grouped in the source (`cmd/perch/runflags.go`) into cohesive clusters — one `fooFlags` struct and `add*` constructor each, mirroring `addRuleFlags`/`addIntelFlags`:
+
+| cluster | flags |
+|---|---|
+| **scan** (`scanFlags`) | `-scan` `-sweep` `-verify-packages` `-yara` `-clamav` `-scan-workers` `-scan-max-size` `-scan-exclude` |
+| **respond** (`respondFlags`) | `-respond` `-kill-on` `-respond-severity` `-respond-exclude` `-protect` `-enforce` |
+| **integrity** (`integrityFlags`) | `-integrity` `-integrity-interval` `-ima` |
+| **attest** (`attestFlags`) | `-attest` `-attest-interval` `-attest-seed-file` `-attest-syslog` `-attest-syslog-insecure` |
+| **behavior** (`behaviorFlags`) | `-behavior` `-behavior-state` `-behavior-min-obs` `-behavior-min-age` `-behavior-stall-span` `-suggest-exclusions` `-suggest-threshold` |
+| **timeline** (`timelineFlags`) | `-timeline` `-timeline-addr` `-timeline-dir` `-timeline-file` `-timeline-compress` `-timeline-max` `-timeline-max-size` `-timeline-segment-size` `-timeline-keep-bytes` `-timeline-max-age` `-timeline-archive` |
+| **vuln** (`vulnFlags`) | `-vuln-scan` `-vuln-scan-host` `-vuln-native` `-vuln-interval` `-trivy-path` `-vuln-allow-pull` |
+| core (inline) | `-json` `-events` `-pid` `-min-severity` `-disable` `-dedup` `-stats` `-top` `-syscall-rate` `-watch` `-paths` `-list-rules` `-validate` `-list-fields` `-v` `-state-dir` `-control` `-exclusions` `-show-excluded` `-resolve-hosts` `-browser` |
+| rules / intel | `addRuleFlags` / `addIntelFlags` (`-rules` `-sigma` …, `-intel` `-intel-url` …) |
+
+Detailed per-flag reference:
+
 | flag | default | |
 |---|---|---|
 | `-events` | none | also print raw events: `exec,exit,fork,net,file,syscall,enforce` or `all` |

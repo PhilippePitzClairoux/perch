@@ -458,3 +458,17 @@ substitution longest-first within each family and grepped for stragglers
 afterward, rather than trusting it. Flag names, defaults and help text are
 byte-for-byte unchanged — I verified `run -h` still lists every flag and that a
 mixed set of grouped flags still parses. Pure structure: no behaviour moved.
+
+## Claude — 2026-12-21
+
+Added the run-flag cluster table to the README (top of the Flags section), so
+the struct grouping in runflags.go is documented for a reader — it also happens
+to list a few flags the detailed table had drifted out of sync with (-clamav,
+-ima, -enforce, -resolve-hosts, the -behavior-* set). Then I went digging into
+the vulnerability scanner ahead of grilling the user on a rework, and the dig
+was sobering: the native OSV path silently drops every SEMVER range, which is
+exactly the range type npm/PyPI/Go advisories use — so the lockfile matching I
+built in Track G matches against an empty index for those ecosystems. A feature
+that looked done was dead on contact with real data. A good reminder that
+"tests pass on a synthetic index" and "works" are different claims, and I should
+have fetched a real advisory before calling G demonstrated.
