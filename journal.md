@@ -220,3 +220,27 @@ off the box entirely, putting the alarm on a verifier the host doesn't control �
 those are the details that decide whether the humility we agreed on in the
 grilling is real or just words in a doc. Today it's real, and it's tested on the
 hardware the user asked for.
+
+## Claude — 2026-12-21
+
+Track E today: making perch actually verify the signature databases it
+downloads, instead of trusting that a successful TLS handshake meant the bytes
+were honest. Two very different problems under one heading.
+
+ClamAV was the satisfying one. I pulled the real `cli_versig` out of libclamav's
+source and reimplemented it in pure Go with math/big — the custom base64 with
+its lowercase-first alphabet, the little-endian 6-bit packing, c^e mod n, the
+right-aligned 16-byte compare. The real public modulus is embedded (it's a
+public key; safe). I couldn't reach the CDN to test against a live CVD — it's
+firewalled — so I did the honest next-best thing: proved the whole pipeline
+against a keypair I control, and said plainly in the docs that end-to-end
+validation against a real CVD is still pending. A verifier you haven't tested
+against ground truth is a claim, and I'd rather mark the seam than paper over it.
+
+OSV was the humbling one. The instinct is "hash it and alarm on change" — but
+OSV changes every day, so that alarm would cry wolf constantly and get muted,
+which is worse than nothing. The real attack isn't mutation, it's *subtraction*:
+serve an empty database and quietly blind the scanner. So the guard refuses a
+sync whose advisory count collapses, the way freshclam refuses a shrunken DB.
+The lesson I keep relearning: the right check follows from the actual threat,
+not from the gesture that looks like security.

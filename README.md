@@ -64,7 +64,7 @@ Blocking executables and `-protect` need the BPF LSM: the kernel must have `CONF
 | `perch exclude list\|add\|remove ID\|INDEX\|test\|suggest [-apply]\|bundle [-apply]` | manage the allowlist; `remove` takes an ID or a list index; `suggest` proposes exclusions from recurring benign alerts, `bundle` consolidates path exclusions that share a directory |
 | `perch intel update\|stats\|lookup VALUE…` | download feeds, show counts, look up an IP/domain/URL/hash |
 | `perch deps [-json] [-no-images] [-no-crictl] [-no-containerd] [-vuln [-vuln-host] [-native] [-pull]]` | inventory system packages (dpkg/rpm/apk/pacman) and container images (docker/podman/containerd/cri); with `-vuln`, scan images (and with `-vuln-host`, the host packages) for known CVEs — `-native` uses the embedded OSV scanner, otherwise trivy (local images only unless `-pull`) |
-| `perch vulndb sync\|info [-dir DIR] [-ecosystems LIST]` | manage the embedded scanner's offline OSV database (`sync` downloads it, `info` shows what is cached) |
+| `perch vulndb sync\|info [-dir DIR] [-ecosystems LIST] [-force]` | manage the embedded scanner's offline OSV database (`sync` downloads it, `info` shows what is cached); `sync` refuses a download whose advisory count collapses vs. the last good index unless `-force` |
 | `perch browser [-json] [-domains] [-user U] [-since DUR] [-limit N]` | list the URLs visited from browsers (Chrome/Chromium/Edge/Brave/Vivaldi/Opera and Firefox), read from their on-disk history; `-domains` aggregates by site |
 | `perch mitre [-gaps] [-layer FILE]` | ATT&CK coverage report or Navigator layer |
 | `perch-beacon enroll\|run\|verify` | standalone dead-man's-switch heartbeat for hosts without the eBPF sensor (e.g. a Raspberry Pi): `enroll` mints a seed, `run` emits a forward-secure signed liveness/integrity beacon to syslog/file, `verify` replays a chain and alarms on a break or silence |
@@ -186,7 +186,7 @@ perch scan -all -json /srv/upload | jq 'select(.findings)'
 
 perch can use ClamAV's signature corpus with **no C dependency**. Point `-clamav` (on `run` or `scan`) at ClamAV hash-signature databases — the whole-file MD5 (`.hdb`) and SHA1/SHA256 (`.hsb`) sets, including those packed inside `.cvd`/`.cld` containers — and matched files raise `CLAMAV_SIGNATURE_MATCH`. The `.fp`/`.sfp` false-positive (allow) lists are honoured, so an allowlisted hash never fires. Matching reuses the digests perch already computes, so it adds no extra I/O.
 
-`perch clamav update` downloads and refreshes the official databases from the ClamAV CDN (the same `main.cvd`/`daily.cvd` freshclam uses) into `<state-dir>/clamav`, skipping any the mirror reports unchanged. Then point `-clamav` at that directory:
+`perch clamav update` downloads and refreshes the official databases from the ClamAV CDN (the same `main.cvd`/`daily.cvd` freshclam uses) into `<state-dir>/clamav`, skipping any the mirror reports unchanged. Each download is **cryptographically verified before it is installed** — perch recomputes the CVD body MD5 and checks the header's RSA signature against ClamAV's published public key (a pure-Go port of freshclam's `cli_versig`), so a poisoned mirror or a TLS-stripping attacker cannot swap in a forged database; a failed check rejects the download. Pass `-skip-verify` to disable it. Then point `-clamav` at that directory:
 
 ```sh
 sudo ./bin/perch clamav update                          # fetch into /var/lib/perch/clamav

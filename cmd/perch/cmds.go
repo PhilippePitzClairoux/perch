@@ -855,6 +855,7 @@ func runClamav(args []string) error {
 	mirror := fs.String("mirror", clamav.DefaultMirror, "database mirror base URL")
 	dbList := fs.String("db", strings.Join(clamav.DefaultDBs, ","), "databases to fetch (comma separated)")
 	ua := fs.String("user-agent", clamav.DefaultUserAgent, "HTTP User-Agent (the ClamAV CDN rejects unknown agents)")
+	skipVerify := fs.Bool("skip-verify", false, "do not cryptographically verify downloaded CVDs (body MD5 + RSA signature); verification is on by default")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	fs.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: perch clamav [flags] update | stats")
@@ -870,7 +871,7 @@ func runClamav(args []string) error {
 
 	switch sub {
 	case "update":
-		up := &clamav.Updater{Mirror: *mirror, Dir: dbDir, DBs: splitList(*dbList), UserAgent: *ua}
+		up := &clamav.Updater{Mirror: *mirror, Dir: dbDir, DBs: splitList(*dbList), UserAgent: *ua, SkipVerify: *skipVerify}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 		defer cancel()
 		res, err := up.Run(ctx)
@@ -888,7 +889,11 @@ func runClamav(args []string) error {
 				case r.Unchanged:
 					fmt.Printf("%-12s unchanged (version %d)\n", r.Name, r.Version)
 				case r.Updated:
-					fmt.Printf("%-12s updated to version %d (%d bytes)\n", r.Name, r.Version, r.Bytes)
+					verified := ""
+					if r.Verified {
+						verified = ", verified"
+					}
+					fmt.Printf("%-12s updated to version %d (%d bytes%s)\n", r.Name, r.Version, r.Bytes, verified)
 				}
 			}
 		}
@@ -1192,6 +1197,7 @@ func runVulnDB(args []string) error {
 	fs := flag.NewFlagSet("vulndb", flag.ExitOnError)
 	dir := fs.String("dir", filepath.Join(defaultStateDir, "vulndb"), "OSV index cache directory")
 	ecos := fs.String("ecosystems", strings.Join(deps.DefaultOSVEcosystems, ","), "comma-separated OSV ecosystems to sync (e.g. Debian,Ubuntu,Alpine)")
+	force := fs.Bool("force", false, "overwrite the local index even if an ecosystem's advisory count collapsed (regression guard against a poisoned/truncated download)")
 	fs.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: perch vulndb sync|info [-dir DIR] [-ecosystems LIST]")
 		fmt.Fprintln(os.Stderr, "manage the offline OSV database used by 'deps -vuln -native' and '-vuln-scan -vuln-native'")
@@ -1210,7 +1216,11 @@ func runVulnDB(args []string) error {
 		fmt.Printf("syncing OSV ecosystems [%s] into %s (this downloads tens of MB)…\n", strings.Join(ecoList, ", "), *dir)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 		defer cancel()
-		idx, err := deps.SyncOSV(ctx, *dir, ecoList, nil)
+		var opts []deps.SyncOption
+		if *force {
+			opts = append(opts, deps.ForceSync())
+		}
+		idx, err := deps.SyncOSV(ctx, *dir, ecoList, nil, opts...)
 		if err != nil {
 			return err
 		}

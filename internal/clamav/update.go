@@ -32,6 +32,10 @@ type Updater struct {
 	DBs       []string     // file names to fetch (default DefaultDBs)
 	UserAgent string       // HTTP User-Agent (default DefaultUserAgent)
 	Client    *http.Client // HTTP client (default: 10-minute timeout)
+	// SkipVerify disables cryptographic verification of a downloaded CVD (body
+	// MD5 + RSA signature against ClamAV's public key). Verification is on by
+	// default; a failed check rejects the download rather than installing it.
+	SkipVerify bool
 }
 
 // UpdateResult reports the outcome for one database file.
@@ -42,6 +46,7 @@ type UpdateResult struct {
 	Bytes      int64  `json:"bytes,omitempty"`      // bytes written when updated
 	Version    int    `json:"version,omitempty"`    // CVD version now on disk
 	OldVersion int    `json:"oldVersion,omitempty"` // CVD version previously on disk
+	Verified   bool   `json:"verified,omitempty"`   // body MD5 + RSA signature checked
 	Err        string `json:"error,omitempty"`
 }
 
@@ -151,6 +156,15 @@ func (u *Updater) one(ctx context.Context, name string) UpdateResult {
 	if err != nil {
 		res.Err = fmt.Sprintf("downloaded %s is not a CVD/CLD: %v", name, err)
 		return res
+	}
+	// Authenticate the download before installing it: a poisoned mirror or a
+	// TLS-stripping attacker must not be able to swap in a forged database.
+	if !u.SkipVerify {
+		if err := VerifyCVD(tmpName); err != nil {
+			res.Err = fmt.Sprintf("verification of %s failed: %v", name, err)
+			return res
+		}
+		res.Verified = true
 	}
 	if err := os.Rename(tmpName, dest); err != nil {
 		res.Err = err.Error()

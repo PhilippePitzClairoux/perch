@@ -159,6 +159,19 @@ medium severity, exclusion-friendly).
 
 ## Track E — signature-database verification
 
+> **Status: implemented (E1–E3).** `internal/clamav/verify.go` verifies a
+> downloaded CVD's body MD5 (E1) and its RSA digital signature against ClamAV's
+> real embedded public key (E2, a faithful pure-Go `math/big` port of
+> libclamav's `cli_versig`/`cli_decodesig`); the updater verifies by default and
+> rejects a download that fails, with `-skip-verify` / `Updater.SkipVerify` to
+> opt out. `internal/deps/osv.go` records per-ecosystem provenance (sha256,
+> size, advisory count) and refuses a sync whose advisory count collapses
+> versus the last good index (E3, the realistic "truncated/neutered download"
+> attack), overridable with `vulndb sync -force` / `deps.ForceSync()`. Note: the
+> E2 RSA mechanism is proven against a controlled keypair in tests; an
+> end-to-end check against a live ClamAV CVD is pending CDN access (the mirror
+> is firewall-gated here), but the algorithm matches ClamAV's source exactly.
+
 Concentrate real cryptographic work on ClamAV; be honest that OSV is unsigned
 upstream.
 

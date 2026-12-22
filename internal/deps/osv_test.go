@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -143,7 +145,59 @@ func TestSyncOSVAndMatch(t *testing.T) {
 	if got := loaded.Match("Alpine:v3.10", "apk-tools", "2.10.6-r0"); len(got) != 1 {
 		t.Fatalf("reloaded index lost data: %+v", got)
 	}
+	// Provenance recorded for the ecosystem.
+	if src, ok := idx.Sources["Alpine"]; !ok || src.Count != 1 || src.Bytes == 0 || len(src.SHA256) != 64 {
+		t.Fatalf("missing/incomplete OSV source provenance: %+v", idx.Sources)
+	}
 }
+
+// E3: a sync whose advisory count collapses versus the last good index is
+// refused (the signature of a poisoned/truncated download), unless forced.
+func TestSyncOSVRegressionGuard(t *testing.T) {
+	// Build a "healthy" ecosystem with many advisories.
+	var bigDocs []string
+	for i := 0; i < 100; i++ {
+		bigDocs = append(bigDocs, fmt.Sprintf(`{"id":"CVE-2020-%04d","affected":[{"package":{"ecosystem":"Debian:13","name":"pkg%d"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"1.0"}]}]}]}`, i, i))
+	}
+	full := makeOSVZip(t, bigDocs...)
+	empty := makeOSVZip(t) // attacker serves an (almost) empty db
+
+	serve := &swapGetter{data: full}
+	get := func(ctx context.Context, url string) (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(serve.data)), nil
+	}
+	dir := t.TempDir()
+
+	// First sync: establishes the healthy baseline.
+	idx, err := SyncOSV(context.Background(), dir, []string{"Debian"}, get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if idx.Count != 100 {
+		t.Fatalf("baseline count = %d, want 100", idx.Count)
+	}
+
+	// Attacker now serves an empty zip: the guard must refuse and keep the old index.
+	serve.data = empty
+	_, err = SyncOSV(context.Background(), dir, []string{"Debian"}, get)
+	var re *OSVRegressionError
+	if !errors.As(err, &re) {
+		t.Fatalf("expected OSVRegressionError, got %v", err)
+	}
+	if kept, _ := LoadOSV(dir); kept == nil || kept.Count != 100 {
+		t.Fatalf("regression guard must preserve the previous index, got %+v", kept)
+	}
+
+	// With ForceSync the collapse is accepted.
+	if _, err := SyncOSV(context.Background(), dir, []string{"Debian"}, get, ForceSync()); err != nil {
+		t.Fatalf("forced sync should succeed: %v", err)
+	}
+	if forced, _ := LoadOSV(dir); forced.Count != 0 {
+		t.Fatalf("forced sync should have overwritten, count = %d", forced.Count)
+	}
+}
+
+type swapGetter struct{ data []byte }
 
 func TestEcosystemFromOSRelease(t *testing.T) {
 	cases := map[string]string{

@@ -67,7 +67,10 @@ func TestUpdaterDownloadAndConditional(t *testing.T) {
 	defer srv.Close()
 
 	dir := t.TempDir()
-	up := &Updater{Mirror: srv.URL, Dir: dir, DBs: []string{"main.cvd"}, UserAgent: "perch-test"}
+	// This test exercises the download / conditional-GET path; the fixture is
+	// not a genuinely signed CVD, so skip cryptographic verification here (that
+	// is covered in verify_test.go).
+	up := &Updater{Mirror: srv.URL, Dir: dir, DBs: []string{"main.cvd"}, UserAgent: "perch-test", SkipVerify: true}
 
 	// First run: fresh download.
 	res, err := up.Run(context.Background())
@@ -100,6 +103,29 @@ func TestUpdaterDownloadAndConditional(t *testing.T) {
 	}
 	if res[0].Updated || !res[0].Unchanged {
 		t.Fatalf("second run = %+v, want unchanged", res[0])
+	}
+}
+
+// With verification on (the default), a downloaded CVD that fails authentication
+// is rejected and not installed.
+func TestUpdaterRejectsUnverifiedDownload(t *testing.T) {
+	blob := cvdBytes("99", "5d41402abc4b2a76b9719d911017c592:5:Test.Hello") // header MD5 "deadbeef" won't verify
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(blob)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	up := &Updater{Mirror: srv.URL, Dir: dir, DBs: []string{"main.cvd"}, UserAgent: "perch-test"} // verify ON
+	res, err := up.Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res[0].Updated || res[0].Err == "" {
+		t.Fatalf("expected rejection, got %+v", res[0])
+	}
+	if _, err := os.Stat(filepath.Join(dir, "main.cvd")); !os.IsNotExist(err) {
+		t.Fatalf("rejected CVD should not be installed (stat err = %v)", err)
 	}
 }
 

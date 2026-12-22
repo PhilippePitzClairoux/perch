@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -42,8 +44,46 @@ type OSVIndex struct {
 	SyncedAt   time.Time             `json:"synced_at"`
 	Ecosystems []string              `json:"ecosystems"`
 	Count      int                   `json:"count"`
-	Entries    map[string][]OSVEntry `json:"entries"` // key: ecosystem + 0x00 + lower(pkg)
+	Entries    map[string][]OSVEntry `json:"entries"`           // key: ecosystem + 0x00 + lower(pkg)
+	Sources    map[string]OSVSource  `json:"sources,omitempty"` // provenance per ecosystem
 }
+
+// OSVSource records what was ingested for one ecosystem: the SHA-256 and size of
+// the downloaded all.zip and how many advisory entries it yielded. OSV's exports
+// are not signed upstream, so this is the provenance perch can offer — enough to
+// audit exactly what was folded in and to detect a truncated or neutered
+// download (see the regression guard in SyncOSV).
+type OSVSource struct {
+	SHA256 string `json:"sha256"`
+	Bytes  int64  `json:"bytes"`
+	Count  int    `json:"count"`
+}
+
+// OSVRegressionError reports that one or more ecosystems' advisory counts
+// collapsed relative to the previous index — the signature of a poisoned or
+// truncated download that would silently neuter vulnerability detection. The
+// previous index is kept; pass ForceSync to override.
+type OSVRegressionError struct{ Drops []string }
+
+func (e *OSVRegressionError) Error() string {
+	return "OSV sync refused: advisory count collapsed (possible poisoned/truncated download): " +
+		strings.Join(e.Drops, "; ") + " — re-run with force to override"
+}
+
+// SyncOption configures SyncOSV.
+type SyncOption func(*syncOptions)
+
+type syncOptions struct{ force bool }
+
+// ForceSync overwrites the local index even if the regression guard trips.
+func ForceSync() SyncOption { return func(o *syncOptions) { o.force = true } }
+
+// regressionFactor: refuse a sync if an ecosystem that previously had at least
+// regressionFloor advisories drops below this fraction of its prior count.
+const (
+	regressionFactor = 0.5
+	regressionFloor  = 50
+)
 
 func osvKey(ecosystem, pkg string) string {
 	return ecosystem + "\x00" + strings.ToLower(pkg)
@@ -108,7 +148,7 @@ func httpGet(ctx context.Context, url string) (io.ReadCloser, error) {
 // SyncOSV downloads the given ecosystem exports and writes a folded index to
 // cacheDir. get may be nil (uses the real HTTP client). It returns the index it
 // wrote. Each all.zip is read fully into memory (tens of MB) and discarded.
-func SyncOSV(ctx context.Context, cacheDir string, ecosystems []string, get HTTPGetter) (*OSVIndex, error) {
+func SyncOSV(ctx context.Context, cacheDir string, ecosystems []string, get HTTPGetter, opts ...SyncOption) (*OSVIndex, error) {
 	if cacheDir == "" {
 		return nil, fmt.Errorf("no cache directory configured")
 	}
@@ -118,7 +158,12 @@ func SyncOSV(ctx context.Context, cacheDir string, ecosystems []string, get HTTP
 	if get == nil {
 		get = httpGet
 	}
-	idx := &OSVIndex{SyncedAt: time.Now(), Ecosystems: ecosystems, Entries: map[string][]OSVEntry{}}
+	var o syncOptions
+	for _, fn := range opts {
+		fn(&o)
+	}
+	idx := &OSVIndex{SyncedAt: time.Now(), Ecosystems: ecosystems,
+		Entries: map[string][]OSVEntry{}, Sources: map[string]OSVSource{}}
 	for _, base := range ecosystems {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -133,12 +178,26 @@ func SyncOSV(ctx context.Context, cacheDir string, ecosystems []string, get HTTP
 		if err != nil {
 			return nil, fmt.Errorf("reading %s: %w", base, err)
 		}
-		if err := foldZip(data, idx); err != nil {
+		sum := sha256.Sum256(data)
+		added, err := foldZip(data, idx)
+		if err != nil {
 			return nil, fmt.Errorf("indexing %s: %w", base, err)
 		}
+		idx.Sources[base] = OSVSource{SHA256: hex.EncodeToString(sum[:]), Bytes: int64(len(data)), Count: added}
 	}
 	for k := range idx.Entries {
 		idx.Count += len(idx.Entries[k])
+	}
+	// Regression guard: a poisoned or truncated download shows up as an
+	// ecosystem whose advisory count collapses versus the last good index.
+	// Refuse to overwrite in that case unless forced, so an attacker cannot
+	// silently neuter detection by serving an empty all.zip.
+	if !o.force {
+		if prev, err := LoadOSV(cacheDir); err == nil {
+			if re := regressionAgainst(prev, idx); re != nil {
+				return nil, re
+			}
+		}
 	}
 	if err := writeIndex(cacheDir, idx); err != nil {
 		return nil, err
@@ -146,19 +205,44 @@ func SyncOSV(ctx context.Context, cacheDir string, ecosystems []string, get HTTP
 	return idx, nil
 }
 
-// foldZip reads every advisory JSON in an OSV all.zip into the index.
-func foldZip(data []byte, idx *OSVIndex) error {
+// regressionAgainst reports ecosystems whose advisory count collapsed from prev
+// to next, or nil if none did.
+func regressionAgainst(prev, next *OSVIndex) *OSVRegressionError {
+	var drops []string
+	for eco, ps := range prev.Sources {
+		if ps.Count < regressionFloor {
+			continue // too small to judge
+		}
+		ns, ok := next.Sources[eco]
+		if !ok {
+			continue // ecosystem no longer requested
+		}
+		if float64(ns.Count) < float64(ps.Count)*regressionFactor {
+			drops = append(drops, fmt.Sprintf("%s %d→%d", eco, ps.Count, ns.Count))
+		}
+	}
+	if len(drops) == 0 {
+		return nil
+	}
+	sort.Strings(drops)
+	return &OSVRegressionError{Drops: drops}
+}
+
+// foldZip reads every advisory JSON in an OSV all.zip into the index and returns
+// the number of (package-affecting) entries it added.
+func foldZip(data []byte, idx *OSVIndex) (int, error) {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
-		return err
+		return 0, err
 	}
+	before := countEntries(idx)
 	for _, f := range zr.File {
 		if !strings.HasSuffix(f.Name, ".json") {
 			continue
 		}
 		rc, err := f.Open()
 		if err != nil {
-			return err
+			return 0, err
 		}
 		var doc osvDoc
 		dec := json.NewDecoder(rc)
@@ -169,7 +253,16 @@ func foldZip(data []byte, idx *OSVIndex) error {
 		}
 		foldDoc(&doc, idx)
 	}
-	return nil
+	return countEntries(idx) - before, nil
+}
+
+// countEntries totals the advisory entries across all packages in the index.
+func countEntries(idx *OSVIndex) int {
+	n := 0
+	for k := range idx.Entries {
+		n += len(idx.Entries[k])
+	}
+	return n
 }
 
 func foldDoc(doc *osvDoc, idx *OSVIndex) {
