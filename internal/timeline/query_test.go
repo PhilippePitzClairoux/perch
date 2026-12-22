@@ -116,16 +116,24 @@ func TestServerServesConsole(t *testing.T) {
 	}
 	base := "http://" + addr
 
-	if idx := httpGet(t, base+"/"); !strings.Contains(idx, "SQL console") {
-		t.Fatal("index.html does not contain the SQL console")
+	idx := httpGet(t, base+"/")
+	if strings.Contains(idx, "SQL console") {
+		t.Fatal("index.html still contains the removed SQL console")
 	}
-	if js := httpGet(t, base+"/app.js"); !strings.Contains(js, "renderSqlCharts") {
-		t.Fatal("app.js not served with the new charts")
+	if !strings.Contains(idx, "chartVulnTrend") {
+		t.Fatal("index.html missing the vulnerabilities-over-time chart")
 	}
-	if idx := httpGet(t, base+"/"); !strings.Contains(idx, "vulnModal") {
+	if !strings.Contains(idx, "vulnModal") {
 		t.Fatal("index.html missing the vulnerability drill-down modal")
 	}
-	if js := httpGet(t, base+"/app.js"); !strings.Contains(js, "openVulnDetail") {
+	js := httpGet(t, base+"/app.js")
+	if !strings.Contains(js, "renderSqlCharts") {
+		t.Fatal("app.js not served with the SQL-powered charts")
+	}
+	if !strings.Contains(js, "renderVulnTrend") {
+		t.Fatal("app.js missing the vulnerabilities-over-time logic")
+	}
+	if !strings.Contains(js, "openVulnDetail") {
 		t.Fatal("app.js missing the vulnerability drill-down logic")
 	}
 	req, _ := http.NewRequest("POST", base+"/api/query",

@@ -187,6 +187,12 @@
       <div id="vulnMeta" class="meta"></div>
     </div>
     <div class="chart-card">
+      <h3 class="excl-h">Vulnerabilities over time <span class="meta">(window)</span></h3>
+      <div id="chartVulnTrend" class="chart"></div>
+      <div id="legVulnTrend" class="legend"></div>
+      <div id="vulnTrendMeta" class="meta"></div>
+    </div>
+    <div class="chart-card">
       <h3 class="excl-h">Alerts by severity <span class="meta">(window)</span></h3>
       <div id="chartAlertSev" class="chart chart-bars"></div>
     </div>
@@ -210,22 +216,6 @@
       <h3 class="excl-h">Packages by manager</h3>
       <div id="chartPkgMgr" class="chart chart-bars"></div>
     </div>
-  </div>
-
-  <div class="chart-card sqlconsole">
-    <h3 class="excl-h">SQL console</h3>
-    <p class="meta">Read-only SQL over the embedded database. Tables:
-      <code>events</code> (live history: seq, ts [unix&nbsp;nanos], kind, type, severity, pid, ppid, uid, comm, summary, mitre, excluded, raw),
-      <code>packages</code>, <code>images</code>, <code>hosts</code>, <code>vulns</code>, <code>browser</code>.</p>
-    <div id="sqlExamples" class="chips"></div>
-    <textarea id="sqlInput" class="sqlinput" spellcheck="false"
-      placeholder="SELECT kind, count(*) c FROM events GROUP BY kind ORDER BY c DESC"></textarea>
-    <div class="sqlbar">
-      <button id="sqlRun" class="btn">Run ▸</button>
-      <span id="sqlMeta" class="meta"></span>
-      <span id="sqlErr" class="chip chip-err" style="display:none"></span>
-    </div>
-    <div id="sqlResult" class="sqlresult"></div>
   </div>
 </section>
 

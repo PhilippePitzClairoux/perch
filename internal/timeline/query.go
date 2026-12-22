@@ -186,3 +186,16 @@ func intsToText(xs []int) string {
 }
 
 func strsToText(xs []string) string { return strings.Join(xs, " ") }
+
+// loadVulnHist / saveVulnHist persist the vulnerability-count time series as a
+// gzip JSON doc. They live here (package scope) so the store package is not
+// shadowed by NewServer's `store` parameter.
+func loadVulnHist(path string) ([]vulnHistPoint, bool) {
+	var h []vulnHistPoint
+	ok, _ := store.ReadJSONGz(path, &h)
+	return h, ok && len(h) > 0
+}
+
+func saveVulnHist(path string, h []vulnHistPoint) error {
+	return store.WriteJSONGz(path, h, 0)
+}

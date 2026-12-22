@@ -596,6 +596,7 @@ func runMonitor(args []string) error {
 				ExclusionsPath: exclPath, TimelinePath: file, DismissedPath: dismissedPath,
 				SuggestMin: *bf.suggestAfter, Net: hostReg,
 				DepsPath:            filepath.Join(*stateDir, "db", "docs", "deps.json.gz"),
+				VulnHistPath:        filepath.Join(*stateDir, "db", "docs", "vulnhist.json.gz"),
 				OnExclusionsChanged: loadExclusions,
 				VulnScan:            *vf.scan,
 				VulnScanHost:        *vf.scanHost,

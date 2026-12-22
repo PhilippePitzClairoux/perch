@@ -222,23 +222,6 @@ td.peer { color: var(--response); white-space: nowrap; }
 .bar-fill { background: var(--accent); height: 100%; }
 .bar-val { text-align: right; color: var(--muted); }
 
-/* SQL console (Trends tab) */
-.sqlconsole { margin-top: 14px; }
-.sqlconsole code { background: var(--panel2); padding: 1px 4px; border-radius: 3px; font-size: 12px; }
-.sqlinput {
-  width: 100%; min-height: 84px; margin-top: 8px; box-sizing: border-box;
-  background: var(--bg); color: var(--fg); border: 1px solid var(--border);
-  border-radius: 6px; padding: 8px 10px; font-family: ui-monospace, Menlo, Consolas, monospace;
-  font-size: 13px; resize: vertical;
-}
-.sqlinput:focus { outline: none; border-color: var(--accent); }
-.sqlbar { display: flex; align-items: center; gap: 10px; margin: 8px 0; }
-.sqlbar .btn { cursor: pointer; }
-.sqlresult { max-height: 360px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
-.sqlresult:empty { display: none; }
-.sqlresult table { width: 100%; }
-.sqlresult th { position: sticky; top: 0; background: var(--panel2); z-index: 1; }
-
 /* Vulnerability drill-down modal (Dependencies tab) */
 tr.clickable { cursor: pointer; }
 tr.clickable:hover td { background: var(--panel2); }

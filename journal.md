@@ -704,3 +704,19 @@ installed vs first-fixed version, and the title — i.e. exactly what is vulnera
 and why. Host findings are indexed by package name so a system-package row maps
 to its own CVEs. The live asset test now also asserts the modal markup + logic
 are served. Pure frontend + a one-line default change; no matcher changes.
+
+## Claude — 2026-12-22 (persist vuln findings + vulnerabilities-over-time trend; drop SQL console)
+
+Three things this turn. First, a real persistence bug: the vuln report *was*
+saved into deps.json.gz, but handleDeps re-collected the inventory every 30s and
+re-saved it without the vulns attached — so after a restart the findings were
+gone. Fixed by reattaching the last report before that save. Second, a Trends
+graph of vulnerabilities over the window: I keep a persisted time series of each
+scan's totals by severity (vulnhist.json.gz, /api/vulns/history) and render it as
+a step function aligned to the window, carrying in the last pre-window scan as a
+baseline — so the line always reflects the known count, not zero, between sparse
+6-hourly scans. Third, the user called the SQL console a bad idea, so I removed
+the interactive console (textarea, examples, results grid) but kept the
+SQL-powered Trends charts, which are just charts. Tests cover the history
+round-trip, restore-on-restart, and the ?since filter; the live asset test now
+asserts the console is gone and the new chart is served.

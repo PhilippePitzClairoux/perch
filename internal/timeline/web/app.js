@@ -39,7 +39,7 @@ function refresh() {
   else if (view === "processes") loadProcesses();
   else if (view === "connections") loadConnections();
   else if (view === "hosts") loadHosts();
-  else if (view === "trends") { initSqlConsole(); loadTrends(); }
+  else if (view === "trends") { loadTrends(); }
   else if (view === "deps") loadDeps();
   else if (view === "browser") loadBrowser();
   else if (view === "exclusions") loadExclusions();
@@ -554,7 +554,37 @@ async function loadTrends() {
   if (!v || !v.available) $("vulnMeta").textContent = v ? (v.err || "scanning unavailable") : "no data";
   else $("vulnMeta").textContent = `${v.targets || 0} targets scanned${v.scanned_at ? " · " + new Date(v.scanned_at).toLocaleString() : ""}`;
 
+  await renderVulnTrend(s, sevColor);
   renderSqlCharts(win, sevColor);
+}
+
+// renderVulnTrend plots the recorded vulnerability totals (by severity) across
+// the selected window as a step function: each scan sets the level that holds
+// until the next scan, so the line reflects the known count at every point in
+// the window — including a baseline carried in from the last scan before it.
+async function renderVulnTrend(s, sevColor) {
+  let vh;
+  try { vh = await (await fetch("/api/vulns/history")).json(); } catch { vh = null; }
+  const pts = (vh && vh.points ? vh.points : [])
+    .map((p) => ({ t: new Date(p.at).getTime(), sum: p.summary || {} }))
+    .sort((a, b) => a.t - b.t);
+  const fields = ["critical", "high", "medium", "low"].map((k) => ({ key: k, color: sevColor[k], label: k }));
+  const start = s.start, end = s.end, N = 60;
+  const buckets = [];
+  let pi = 0, cur = null;
+  for (let i = 0; i < N; i++) {
+    const t = start + (end - start) * (N <= 1 ? 0 : i / (N - 1));
+    while (pi < pts.length && pts[pi].t <= t) { cur = pts[pi].sum; pi++; }
+    const b = {};
+    for (const f of fields) b[f.key] = cur ? (cur[f.key] || 0) : 0;
+    buckets.push(b);
+  }
+  lineChart($("chartVulnTrend"), buckets, fields);
+  legend($("legVulnTrend"), fields);
+  const inWin = pts.filter((p) => p.t >= start && p.t <= end).length;
+  $("vulnTrendMeta").textContent = pts.length
+    ? `${inWin} scan${inWin === 1 ? "" : "s"} in window · ${pts.length} recorded`
+    : "no scans recorded yet";
 }
 
 // winNanos converts a window label (15m/1h/6h/24h) to a unix-nanosecond cutoff.
@@ -595,58 +625,6 @@ async function renderSqlCharts(win, sevColor) {
     const res = await sqlRows(sql, 100);
     barChart($(id), rowsToBars(res, colorFn));
   }
-}
-
-// ----------------------------------------------------------- SQL console
-const SQL_EXAMPLES = [
-  ["events by kind", "SELECT kind, count(*) c FROM events GROUP BY kind ORDER BY c DESC"],
-  ["recent alerts", "SELECT datetime(ts/1000000000,'unixepoch') t, severity, comm, summary\nFROM events WHERE kind='alert' ORDER BY seq DESC LIMIT 50"],
-  ["top alert rules", "SELECT type, count(*) c FROM events WHERE kind='alert' GROUP BY type ORDER BY c DESC LIMIT 20"],
-  ["critical/high vulns", "SELECT severity, pkg, installed, fixed, id, target FROM vulns\nWHERE severity IN ('critical','high') ORDER BY severity LIMIT 100"],
-  ["foreign hosts", "SELECT ip, hostname, count, protos FROM hosts WHERE foreign=1 ORDER BY count DESC LIMIT 50"],
-  ["busiest executables", "SELECT comm, count(*) c FROM events WHERE comm<>'' GROUP BY comm ORDER BY c DESC LIMIT 20"],
-];
-function initSqlConsole() {
-  const ex = $("sqlExamples");
-  if (!ex || ex.childElementCount) return; // once
-  for (const [label, sql] of SQL_EXAMPLES) {
-    const chip = el("span", "chip clickable", label);
-    chip.addEventListener("click", () => { $("sqlInput").value = sql; runSQL(); });
-    ex.appendChild(chip);
-  }
-  $("sqlRun").addEventListener("click", runSQL);
-  $("sqlInput").addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); runSQL(); }
-  });
-}
-async function runSQL() {
-  const sql = $("sqlInput").value.trim();
-  const errEl = $("sqlErr");
-  errEl.style.display = "none"; errEl.textContent = "";
-  if (!sql) return;
-  $("sqlMeta").textContent = "running…";
-  const res = await sqlRows(sql, 5000);
-  if (res.error) {
-    errEl.textContent = res.error; errEl.style.display = "";
-    $("sqlMeta").textContent = ""; renderSqlTable(null); return;
-  }
-  renderSqlTable(res);
-  $("sqlMeta").textContent = `${res.rows_n} row${res.rows_n === 1 ? "" : "s"}${res.rows_n >= 5000 ? " (capped)" : ""}`;
-}
-function renderSqlTable(res) {
-  const wrap = $("sqlResult"); wrap.textContent = "";
-  if (!res || !res.columns) return;
-  const tbl = el("table", "data");
-  const thead = el("thead"); const htr = el("tr");
-  for (const c of res.columns) htr.appendChild(el("th", null, c));
-  thead.appendChild(htr); tbl.appendChild(thead);
-  const tb = el("tbody");
-  for (const row of res.rows) {
-    const tr = el("tr");
-    for (const v of row) tr.appendChild(v == null ? cell("∅", "muted") : cell(String(v)));
-    tb.appendChild(tr);
-  }
-  tbl.appendChild(tb); wrap.appendChild(tbl);
 }
 
 // ----------------------------------------------------------- dependencies

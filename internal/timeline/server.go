@@ -40,6 +40,7 @@ type Options struct {
 	SuggestMin     int              // minimum repeat count for a suggestion (default 10)
 	Net            *netmon.Registry // foreign-host registry for /api/hosts (optional)
 	DepsPath       string           // dependency-inventory cache path; persisted across restarts when set
+	VulnHistPath   string           // vulnerability-count history path; persisted across restarts when set
 
 	// VulnScan enables periodic container-image / package vulnerability scanning
 	// in the background, persisted alongside the inventory.
@@ -102,8 +103,9 @@ type Server struct {
 	depsCache deps.Inventory
 	depsAt    time.Time
 
-	vulnMu  sync.Mutex
-	vulnRep *deps.VulnReport // most recent vulnerability scan (nil until first scan)
+	vulnMu   sync.Mutex
+	vulnRep  *deps.VulnReport // most recent vulnerability scan (nil until first scan)
+	vulnHist []vulnHistPoint  // time-series of scan totals, for the Trends graph
 
 	browserMu  sync.Mutex
 	browserRep browser.Report
@@ -120,6 +122,17 @@ const browserTTL = 60 * time.Second
 
 // depsTTL bounds how often /api/deps re-inventories the host.
 const depsTTL = 30 * time.Second
+
+// maxVulnHist caps how many past scan totals are kept for the Trends graph.
+const maxVulnHist = 5000
+
+// vulnHistPoint is one scan's vulnerability totals at a point in time. The
+// series is persisted so the Trends graph survives restarts.
+type vulnHistPoint struct {
+	At      time.Time      `json:"at"`
+	Total   int            `json:"total"`
+	Summary map[string]int `json:"summary"` // counts by severity
+}
 
 // NewServer builds a server bound to addr (e.g. 127.0.0.1:7117). It does not
 // start listening until Start is called.
@@ -138,6 +151,11 @@ func NewServer(store *Store, addr string, opt Options) *Server {
 		s.depsCache, s.depsAt = inv, inv.Collected
 		s.vulnRep = inv.Vulns // show the last scan immediately after a restart
 	}
+	if opt.VulnHistPath != "" {
+		if hist, ok := loadVulnHist(opt.VulnHistPath); ok {
+			s.vulnHist = hist
+		}
+	}
 	if opt.BrowserTrack {
 		if rep, ok := browser.Load(opt.BrowserPath); ok {
 			s.browserRep, s.browserAt = rep, rep.Collected
@@ -155,6 +173,7 @@ func NewServer(store *Store, addr string, opt Options) *Server {
 	mux.HandleFunc("/api/suggestions/dismiss", s.handleSuggestionDismiss)
 	mux.HandleFunc("/api/deps", s.handleDeps)
 	mux.HandleFunc("/api/vulns", s.handleVulns)
+	mux.HandleFunc("/api/vulns/history", s.handleVulnHistory)
 	mux.HandleFunc("/api/browser", s.handleBrowser)
 	mux.HandleFunc("/api/hosts", s.handleHosts)
 	mux.HandleFunc("/api/series", s.handleSeries)
@@ -357,12 +376,33 @@ func (s *Server) refreshVulns(ctx context.Context) {
 	s.depsMu.Lock()
 	s.depsCache, s.depsAt = inv, inv.Collected
 	s.depsMu.Unlock()
+
+	at := rep.ScannedAt
+	if at.IsZero() {
+		at = time.Now()
+	}
+	total := 0
+	sum := make(map[string]int, len(rep.Summary))
+	for k, v := range rep.Summary {
+		sum[k] = v
+		total += v
+	}
 	s.vulnMu.Lock()
 	s.vulnRep = &rep
+	s.vulnHist = append(s.vulnHist, vulnHistPoint{At: at, Total: total, Summary: sum})
+	if len(s.vulnHist) > maxVulnHist {
+		s.vulnHist = s.vulnHist[len(s.vulnHist)-maxVulnHist:]
+	}
+	histCopy := append([]vulnHistPoint(nil), s.vulnHist...)
 	s.vulnMu.Unlock()
 
 	if err := deps.Save(s.opt.DepsPath, inv); err != nil {
 		slog.Warn("timeline: saving vulnerability scan", "err", err)
+	}
+	if s.opt.VulnHistPath != "" {
+		if err := saveVulnHist(s.opt.VulnHistPath, histCopy); err != nil {
+			slog.Warn("timeline: saving vulnerability history", "err", err)
+		}
 	}
 	slog.Info("timeline: vulnerability scan complete",
 		"available", rep.Available, "targets", len(rep.Targets),
@@ -584,6 +624,12 @@ func (s *Server) handleDeps(w http.ResponseWriter, r *http.Request) {
 		s.depsCache = deps.Collect(ctx, deps.Options{})
 		cancel()
 		s.depsAt = time.Now()
+		// Keep the last vulnerability scan attached so re-saving the freshly
+		// collected inventory does not drop it from disk (it would otherwise be
+		// lost on the next restart).
+		s.vulnMu.Lock()
+		s.depsCache.Vulns = s.vulnRep
+		s.vulnMu.Unlock()
 		if err := deps.Save(s.opt.DepsPath, s.depsCache); err != nil {
 			slog.Warn("timeline: saving dependency cache", "err", err)
 		}
@@ -640,6 +686,27 @@ func (s *Server) handleVulns(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// handleVulnHistory returns the time series of past scan totals (by severity),
+// optionally limited to points at or after ?since=<unix-nanoseconds>. It feeds
+// the Trends "vulnerabilities over time" graph.
+func (s *Server) handleVulnHistory(w http.ResponseWriter, r *http.Request) {
+	var since time.Time
+	if q := r.URL.Query().Get("since"); q != "" {
+		if ns, err := strconv.ParseInt(q, 10, 64); err == nil && ns > 0 {
+			since = time.Unix(0, ns)
+		}
+	}
+	s.vulnMu.Lock()
+	out := make([]vulnHistPoint, 0, len(s.vulnHist))
+	for _, p := range s.vulnHist {
+		if since.IsZero() || !p.At.Before(since) {
+			out = append(out, p)
+		}
+	}
+	s.vulnMu.Unlock()
+	writeJSON(w, map[string]any{"points": out})
 }
 
 // refreshBrowser re-reads the browser history databases and persists the
