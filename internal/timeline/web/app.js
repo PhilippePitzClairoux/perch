@@ -42,10 +42,21 @@ let loginDone = null; // promise while the sign-in form is up
 
 // api is fetch with the session attached. If the server wants a sign-in, it
 // shows the form and repeats the request afterwards.
+// checkPage reloads the page if perch was updated since it was opened. Without
+// that, an open tab would go on with the old page, even through a new sign-in.
+const pageVersion = new URL(document.currentScript.src).searchParams.get("v");
+function checkPage(r) {
+  const now = r.headers.get("X-Perch-Page");
+  if (!now || !pageVersion || now === pageVersion || sessionStorage.getItem("perch-page") === now) return;
+  sessionStorage.setItem("perch-page", now); // once is enough: never loop
+  location.reload();
+}
+
 async function api(url, opts = {}) {
   for (;;) {
     const token = sessionStorage.getItem("perch-session") || "";
     const r = await fetch(url, { ...opts, headers: { ...opts.headers, "X-Perch-Session": token } });
+    checkPage(r);
     if (r.status !== 401) return r;
     // Another request may have signed in while this one was under way.
     if (token === (sessionStorage.getItem("perch-session") || "")) await signIn();
@@ -53,7 +64,7 @@ async function api(url, opts = {}) {
 }
 function signIn() {
   if (!loginDone) {
-    sessionStorage.clear();
+    sessionStorage.removeItem("perch-session"); sessionStorage.removeItem("perch-user");
     document.body.classList.add("locked");
     $("login").classList.remove("hidden");
     $("loginUser").focus();

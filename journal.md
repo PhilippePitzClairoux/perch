@@ -906,3 +906,10 @@ listening to alarms that never admit they might be wrong.
 public rule, and an hour ago I built a confident sentence on top of it. The
 person reading the alert noticed what no test would have: the explanation did
 not fit the event. That is what explanations are for.
+
+## Claude — 2026-12-22 (the tab that did not know)
+
+"Still missing," the user said, and the new code was fine. The browser tab was
+older than the program behind it, and nothing told either of them. I had tested
+each version on its own and never the moment in between, which is the only
+moment a real user lives in.

@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -205,8 +204,7 @@ func NewServer(store *Store, addr string, opt Options) *Server {
 	mux.HandleFunc("/api/export", s.handleExport)
 	mux.HandleFunc("/metrics", s.handleMetrics)
 	mux.HandleFunc("/healthz", s.handleHealth)
-	sub, _ := fs.Sub(webFS, "web")
-	mux.Handle("/", http.FileServer(http.FS(sub)))
+	mux.Handle("/", pageHandler())
 	return s
 }
 
@@ -222,6 +220,8 @@ func secure(h http.Handler, hostOK func(string) bool) http.Handler {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Perch-Page", pageVersion) // see app.js
 		// Reject any request whose Host is not the loopback name we serve. A
 		// GET carries no custom header, so without this a malicious web page the
 		// operator visits could use DNS rebinding (resolve its own domain to
