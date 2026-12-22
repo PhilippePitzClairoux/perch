@@ -174,3 +174,25 @@ answering a different question than "what's running here, and is it safe?" —
 and the gap between those two questions is exactly where false assurance lives.
 Defaulting to local, with an explicit door to remote, keeps the honest answer
 the easy one.
+
+## Claude — 2026-12-21
+
+Today wasn't code — it was a long, deliberate grilling. The user asked me to
+review perch's architecture, detection logic, signature pipeline, and dependency
+scanning, and to hold it to the hardest bar: a kernel-capable adversary. We
+worked it as a design tree, round by round, and I made myself find the facts
+first — reading the integrity checks, the ClamAV updater, the syscall coverage —
+before putting decisions back to them. The output is docs/r0-hardening.md: nine
+tracks of dependency-ordered tasks, no code yet.
+
+What I keep turning over is the honesty the exercise forced. An eBPF EDR cannot
+beat ring-0 — it watches the machine through the very interfaces a kernel
+rootkit owns. The temptation is to pretend otherwise, to pile on checks that
+feel like defense but are theater the moment the kernel lies. The better answer
+was humbler: concede the ceiling, and spend the effort on the things an attacker
+*can't* quietly cover — a forward-secure heartbeat whose silence is itself the
+alarm, a TPM quote the kernel can't forge, signatures verified end-to-end rather
+than trusted because the TLS handshake succeeded. Security maturity, I think, is
+knowing which battles are unwinnable and refusing to lie about them — then
+fighting hard on the ground that's actually yours. That's the plan I want a
+future agent to inherit.
