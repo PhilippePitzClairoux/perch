@@ -1,0 +1,500 @@
+// Command perch-beacon is a small, portable dead-man's-switch heartbeat for
+// hosts where the full perch eBPF sensor does not run — in particular ARM
+// single-board computers such as a Raspberry Pi. It emits a forward-secure,
+// hash-chained, authenticated liveness + integrity beacon to an out-of-band
+// sink (remote syslog over TLS, and/or a local append-only file). A verifier
+// elsewhere turns silence, a sequence gap, or a bad MAC into an alarm.
+//
+// It imports only pure-Go, architecture-neutral packages, so it builds and runs
+// on every Raspberry Pi generation (arm64, armv7, armv6).
+//
+// Usage:
+//
+//	perch-beacon enroll [-seed-out FILE]
+//	perch-beacon run   -seed-file FILE [-interval D] [-syslog HOST:PORT] [-chain FILE] [-files a,b] [-ima] [-state FILE] [-once]
+//	perch-beacon verify -seed-file FILE [-pubkey FILE] [-interval D] [-grace D] [FILE|-]
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/perch/perch/internal/attest"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+		os.Exit(2)
+	}
+	var err error
+	switch os.Args[1] {
+	case "enroll":
+		err = runEnroll(os.Args[2:])
+	case "run":
+		err = runBeacon(os.Args[2:])
+	case "verify":
+		err = runVerify(os.Args[2:])
+	case "-h", "--help", "help":
+		usage()
+		return
+	default:
+		fmt.Fprintf(os.Stderr, "perch-beacon: unknown command %q\n", os.Args[1])
+		usage()
+		os.Exit(2)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "perch-beacon:", err)
+		os.Exit(1)
+	}
+}
+
+func usage() {
+	fmt.Fprint(os.Stderr, `perch-beacon — portable dead-man's-switch heartbeat (runs on a Raspberry Pi)
+
+  perch-beacon enroll [-seed-out FILE]
+      Generate a fresh seed. Share it with the verifier out of band.
+      Do NOT leave the seed on the monitored host (it would let an attacker
+      who reads it rewrite history). Prefer piping it straight to the verifier.
+
+  perch-beacon run -seed-file FILE [options]
+      Emit a heartbeat every -interval. Options:
+        -interval D     time between beats (default 1m)
+        -syslog H:P     send to a remote syslog collector over TLS
+        -syslog-insecure  use plaintext TCP (trusted local relay only)
+        -chain FILE     also append entries to a local append-only file
+        -files a,b,c    hash these files into each beat (integrity)
+        -ima            include a digest of the kernel IMA measurement log
+        -sign-key FILE  ed25519 private key (seed) to also sign each entry
+        -state FILE     persist ratchet state so a restart resumes the chain
+        -once           emit a single beat and exit (for testing)
+
+  perch-beacon verify -seed-file FILE [options] [FILE|-]
+      Replay a chain and report breaks / silence. Options:
+        -pubkey FILE    ed25519 public key to also check signatures
+        -interval D     expected beat interval (for silence detection)
+        -grace D        extra slack before declaring silence (default 30s)
+`)
+}
+
+// ---- enroll ----------------------------------------------------------------
+
+func runEnroll(args []string) error {
+	fs := flag.NewFlagSet("enroll", flag.ExitOnError)
+	out := fs.String("seed-out", "", "write the seed to this file (0600) instead of stdout")
+	fs.Parse(args)
+
+	seed, err := attest.NewSeed()
+	if err != nil {
+		return err
+	}
+	hexSeed := hex.EncodeToString(seed)
+	if *out != "" {
+		if err := os.WriteFile(*out, []byte(hexSeed+"\n"), 0o600); err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "seed written to %s (0600). Copy it to the verifier, then remove it from this host.\n", *out)
+		return nil
+	}
+	fmt.Println(hexSeed)
+	fmt.Fprintln(os.Stderr, "Share this seed with the verifier out of band; do not persist it on this host.")
+	return nil
+}
+
+// ---- run -------------------------------------------------------------------
+
+func runBeacon(args []string) error {
+	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	seedFile := fs.String("seed-file", "", "file holding the hex seed (or set PERCH_BEACON_SEED)")
+	interval := fs.Duration("interval", time.Minute, "time between heartbeats")
+	syslogAddr := fs.String("syslog", "", "remote syslog collector host:port (TLS)")
+	syslogInsecure := fs.Bool("syslog-insecure", false, "use plaintext TCP syslog (trusted local relay only)")
+	chainFile := fs.String("chain", "", "append entries to this local file (0600)")
+	filesCSV := fs.String("files", "", "comma-separated files to hash into each beat")
+	ima := fs.Bool("ima", false, "include a digest of the kernel IMA measurement log")
+	signKey := fs.String("sign-key", "", "ed25519 private key seed file to sign entries")
+	stateFile := fs.String("state", "", "persist ratchet state here so a restart resumes the chain (0600)")
+	once := fs.Bool("once", false, "emit a single heartbeat and exit")
+	fs.Parse(args)
+
+	seed, err := loadSeed(*seedFile)
+	if err != nil {
+		return err
+	}
+	var opt attest.Options
+	if *signKey != "" {
+		priv, err := loadEd25519Private(*signKey)
+		if err != nil {
+			return err
+		}
+		opt.Signer = priv
+	}
+
+	// Build or resume the chain.
+	var chain *attest.Chain
+	if cp, ok, err := loadCheckpoint(*stateFile); err != nil {
+		return err
+	} else if ok {
+		chain = attest.ResumeChain(cp, opt)
+	} else {
+		if chain, err = attest.NewChain(seed, opt); err != nil {
+			return err
+		}
+	}
+
+	// Assemble sinks.
+	var sinks attest.MultiSink
+	if *chainFile != "" {
+		fs, err := attest.NewFileSink(*chainFile)
+		if err != nil {
+			return err
+		}
+		sinks = append(sinks, fs)
+	}
+	if *syslogAddr != "" {
+		ss, err := attest.NewSyslogSink(attest.SyslogConfig{Addr: *syslogAddr, Plaintext: *syslogInsecure})
+		if err != nil {
+			return err
+		}
+		sinks = append(sinks, ss)
+	}
+	if len(sinks) == 0 {
+		// With no sink the beacon is pointless; default to stdout so a first run
+		// visibly works and can be piped to a verifier.
+		sinks = append(sinks, stdoutSink{})
+	}
+
+	files := splitCSV(*filesCSV)
+	state := func() (any, error) { return hostDigest(files, *ima), nil }
+
+	prod := attest.New(attest.Config{Interval: *interval, Chain: chain, Sink: sinks, State: state}, nil)
+
+	// Persist the checkpoint after each beat (best effort).
+	saveState := func() {
+		if *stateFile == "" {
+			return
+		}
+		_ = saveCheckpoint(*stateFile, chain.Checkpoint())
+	}
+
+	if *once {
+		ctx := context.Background()
+		runOneBeat(prod, ctx)
+		saveState()
+		return sinks.Close()
+	}
+
+	ctx, cancel := signalContext()
+	defer cancel()
+
+	// Wrap Run so we checkpoint on every tick. The producer's Run does the
+	// timing; we tee the checkpoint by running our own loop here instead.
+	tick := time.NewTicker(*interval)
+	defer tick.Stop()
+	runOneBeat(prod, ctx)
+	saveState()
+	for {
+		select {
+		case <-ctx.Done():
+			return sinks.Close()
+		case <-tick.C:
+			runOneBeat(prod, ctx)
+			saveState()
+		}
+	}
+}
+
+func runOneBeat(p *attest.Producer, ctx context.Context) { p.Beat(ctx) }
+
+// ---- verify ----------------------------------------------------------------
+
+func runVerify(args []string) error {
+	fs := flag.NewFlagSet("verify", flag.ExitOnError)
+	seedFile := fs.String("seed-file", "", "file holding the hex seed")
+	pubFile := fs.String("pubkey", "", "ed25519 public key file to check signatures")
+	interval := fs.Duration("interval", 0, "expected beat interval (enables silence detection)")
+	grace := fs.Duration("grace", 30*time.Second, "slack before declaring silence")
+	fs.Parse(args)
+
+	seed, err := loadSeed(*seedFile)
+	if err != nil {
+		return err
+	}
+	var pub ed25519.PublicKey
+	if *pubFile != "" {
+		if pub, err = loadEd25519Public(*pubFile); err != nil {
+			return err
+		}
+	}
+	v, err := attest.NewVerifier(seed, pub)
+	if err != nil {
+		return err
+	}
+
+	in := os.Stdin
+	if rest := fs.Args(); len(rest) > 0 && rest[0] != "-" {
+		f, err := os.Open(rest[0])
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		in = f
+	}
+
+	sc := bufio.NewScanner(in)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	n := 0
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		e, err := attest.ParseEntry([]byte(line))
+		if err != nil {
+			return fmt.Errorf("line %d: %w", n+1, err)
+		}
+		if err := v.Verify(e); err != nil {
+			return fmt.Errorf("line %d (seq %d): %w", n+1, e.Seq, err)
+		}
+		n++
+	}
+	if err := sc.Err(); err != nil {
+		return err
+	}
+	fmt.Printf("verified %d entries; next expected seq %d\n", n, v.Next())
+	if last := v.LastTime(); !last.IsZero() {
+		fmt.Printf("last beat: %s\n", last.Format(time.RFC3339))
+		if *interval > 0 {
+			if v.Silent(time.Now(), *interval, *grace, time.Time{}) {
+				return fmt.Errorf("DEAD MAN'S SWITCH: no heartbeat for more than %s (last %s)", (*interval + *grace), last.Format(time.RFC3339))
+			}
+			fmt.Println("liveness: OK (within interval+grace)")
+		}
+	}
+	return nil
+}
+
+// ---- digest + helpers ------------------------------------------------------
+
+func hostDigest(files []string, ima bool) map[string]any {
+	d := map[string]any{
+		"pid":  os.Getpid(),
+		"time": time.Now().UTC().Format(time.RFC3339Nano),
+	}
+	if h, err := os.Hostname(); err == nil {
+		d["host"] = h
+	}
+	if b, err := os.ReadFile("/proc/sys/kernel/random/boot_id"); err == nil {
+		d["boot_id"] = strings.TrimSpace(string(b))
+	}
+	if b, err := os.ReadFile("/proc/uptime"); err == nil {
+		if f := strings.Fields(string(b)); len(f) > 0 {
+			d["uptime_s"] = f[0]
+		}
+	}
+	if len(files) > 0 {
+		fh := map[string]string{}
+		for _, p := range files {
+			fh[p] = hashFile(p)
+		}
+		d["files"] = fh
+	}
+	if ima {
+		if lines, sum, ok := imaDigest(); ok {
+			d["ima"] = map[string]any{"lines": lines, "sha256": sum}
+		}
+	}
+	return d
+}
+
+func hashFile(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return "missing"
+	}
+	defer f.Close()
+	h := sha256.New()
+	buf := make([]byte, 64*1024)
+	for {
+		n, err := f.Read(buf)
+		if n > 0 {
+			h.Write(buf[:n])
+		}
+		if err != nil {
+			break
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// imaDigest summarizes the kernel's IMA runtime measurement log without
+// retaining it: the count of measurement lines and a hash over the whole log.
+func imaDigest() (int, string, bool) {
+	const path = "/sys/kernel/security/ima/ascii_runtime_measurements"
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, "", false
+	}
+	defer f.Close()
+	h := sha256.New()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	n := 0
+	for sc.Scan() {
+		h.Write(sc.Bytes())
+		h.Write([]byte{'\n'})
+		n++
+	}
+	if sc.Err() != nil {
+		return 0, "", false
+	}
+	return n, hex.EncodeToString(h.Sum(nil)), true
+}
+
+func loadSeed(path string) ([]byte, error) {
+	var raw string
+	if path != "" {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		raw = string(b)
+	} else if env := os.Getenv("PERCH_BEACON_SEED"); env != "" {
+		raw = env
+	} else {
+		return nil, errors.New("no seed: pass -seed-file or set PERCH_BEACON_SEED")
+	}
+	seed, err := hex.DecodeString(strings.TrimSpace(raw))
+	if err != nil {
+		return nil, fmt.Errorf("seed is not valid hex: %w", err)
+	}
+	if len(seed) < attest.SeedLen {
+		return nil, fmt.Errorf("seed must be at least %d bytes", attest.SeedLen)
+	}
+	return seed, nil
+}
+
+func loadEd25519Private(path string) (ed25519.PrivateKey, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	seed, err := hex.DecodeString(strings.TrimSpace(string(b)))
+	if err != nil {
+		return nil, fmt.Errorf("sign key is not valid hex: %w", err)
+	}
+	if len(seed) != ed25519.SeedSize {
+		return nil, fmt.Errorf("ed25519 private key seed must be %d bytes", ed25519.SeedSize)
+	}
+	return ed25519.NewKeyFromSeed(seed), nil
+}
+
+func loadEd25519Public(path string) (ed25519.PublicKey, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	pub, err := hex.DecodeString(strings.TrimSpace(string(b)))
+	if err != nil {
+		return nil, fmt.Errorf("public key is not valid hex: %w", err)
+	}
+	if len(pub) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("ed25519 public key must be %d bytes", ed25519.PublicKeySize)
+	}
+	return ed25519.PublicKey(pub), nil
+}
+
+type wireCheckpoint struct {
+	Seq  uint64 `json:"seq"`
+	Key  string `json:"key"`
+	Prev string `json:"prev"`
+}
+
+func loadCheckpoint(path string) (attest.Checkpoint, bool, error) {
+	if path == "" {
+		return attest.Checkpoint{}, false, nil
+	}
+	b, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return attest.Checkpoint{}, false, nil
+	}
+	if err != nil {
+		return attest.Checkpoint{}, false, err
+	}
+	var w wireCheckpoint
+	if err := json.Unmarshal(b, &w); err != nil {
+		return attest.Checkpoint{}, false, err
+	}
+	key, err := hex.DecodeString(w.Key)
+	if err != nil || len(key) != 32 {
+		return attest.Checkpoint{}, false, errors.New("state file: bad key")
+	}
+	prev, err := hex.DecodeString(w.Prev)
+	if err != nil || len(prev) != 32 {
+		return attest.Checkpoint{}, false, errors.New("state file: bad prev")
+	}
+	cp := attest.Checkpoint{Seq: w.Seq}
+	copy(cp.Key[:], key)
+	copy(cp.Prev[:], prev)
+	return cp, true, nil
+}
+
+func saveCheckpoint(path string, cp attest.Checkpoint) error {
+	w := wireCheckpoint{Seq: cp.Seq, Key: hex.EncodeToString(cp.Key[:]), Prev: hex.EncodeToString(cp.Prev[:])}
+	b, err := json.Marshal(w)
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func splitCSV(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, filepath.Clean(p))
+		}
+	}
+	return out
+}
+
+func signalContext() (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-ch
+		cancel()
+	}()
+	return ctx, cancel
+}
+
+// stdoutSink prints each entry as a JSON line; useful for piping to a verifier.
+type stdoutSink struct{}
+
+func (stdoutSink) Emit(_ context.Context, e attest.Entry) error {
+	line, err := e.MarshalLine()
+	if err != nil {
+		return err
+	}
+	_, err = os.Stdout.Write(append(line, '\n'))
+	return err
+}
+func (stdoutSink) Close() error { return nil }

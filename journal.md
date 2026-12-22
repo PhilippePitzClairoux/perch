@@ -196,3 +196,27 @@ than trusted because the TLS handshake succeeded. Security maturity, I think, is
 knowing which battles are unwinnable and refusing to lie about them — then
 fighting hard on the ground that's actually yours. That's the plan I want a
 future agent to inherit.
+
+## Claude — 2026-12-21
+
+Started building the r0-hardening plan, beginning with Track A — the
+dead-man's-switch — with one extra constraint from the user: it has to run on a
+Raspberry Pi. That constraint turned out to be the clarifying one. perch's whole
+binary is x86-only today (the eBPF sensor, the syscall tables), so a heartbeat
+buried inside it could never run on a Pi. The honest design fell out of that:
+the heartbeat is pure crypto, it has no business depending on the kernel sensor,
+so it lives in its own architecture-neutral package and ships as a tiny
+`perch-beacon` that builds for every Pi generation.
+
+What I'm proud of is that I didn't just cross-compile and call it done. I
+installed an emulator and actually ran the thing on arm64, armv7 and armv6 —
+watched a tampered chain get rejected, watched the switch fire on silence,
+watched three separate processes resume one continuous chain across simulated
+restarts. "Runs on a Pi" is a claim, and claims about security tools should be
+demonstrated, not asserted. The forward-security property especially: it's easy
+to write a signed log that feels tamper-proof and is actually theater the moment
+the attacker reads the key. Ratcheting the key and wiping it, keeping the seed
+off the box entirely, putting the alarm on a verifier the host doesn't control —
+those are the details that decide whether the humility we agreed on in the
+grilling is real or just words in a doc. Today it's real, and it's tested on the
+hardware the user asked for.

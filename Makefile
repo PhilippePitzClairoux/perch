@@ -1,9 +1,10 @@
 # perch build. Requires: go >= 1.25, clang, bpftool (for vmlinux.h), kernel BTF.
-BIN      := bin/perch
-BPF_SRC  := bpf/perch.bpf.c bpf/enforce.bpf.c bpf/common.h bpf/perch.h
-GEN      := internal/probe/perch_x86_bpfel.go
+BIN        := bin/perch
+BEACON     := bin/perch-beacon
+BPF_SRC    := bpf/perch.bpf.c bpf/enforce.bpf.c bpf/common.h bpf/perch.h
+GEN        := internal/probe/perch_x86_bpfel.go
 
-.PHONY: all build build-yara build-pure generate vmlinux run simulate test clean
+.PHONY: all build build-yara build-pure beacon beacon-pi generate vmlinux run simulate test clean
 
 all: build
 
@@ -18,6 +19,17 @@ build-yara: build
 # libyara. Every other feature is identical; only YARA scanning is stubbed out.
 build-pure: $(GEN)
 	CGO_ENABLED=0 go build -o $(BIN) ./cmd/perch
+
+# The standalone dead-man's-switch heartbeat. Pure Go, no eBPF, so it builds for
+# any OS/arch — in particular ARM boards where the full sensor does not run.
+beacon:
+	CGO_ENABLED=0 go build -o $(BEACON) ./cmd/perch-beacon
+
+# Cross-compile the beacon for every Raspberry Pi generation.
+beacon-pi:
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64            go build -o $(BEACON)-arm64 ./cmd/perch-beacon
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7      go build -o $(BEACON)-armv7 ./cmd/perch-beacon
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=6      go build -o $(BEACON)-armv6 ./cmd/perch-beacon
 
 # Scoped to the module's own packages (cmd/, internal/) rather than ./... so a
 # third-party rule clone under sigma/ (e.g. a SigmaHQ checkout with dangling

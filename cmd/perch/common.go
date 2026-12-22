@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/perch/perch/internal/attest"
 	"github.com/perch/perch/internal/clamav"
 	"github.com/perch/perch/internal/detect"
 	"github.com/perch/perch/internal/integrity"
@@ -146,6 +147,11 @@ func allMetas(engine *detect.Engine, rateLimit float64) []detect.Meta {
 	}
 	out = append(out, scan.Metas()...)
 	for _, m := range integrity.Metas() {
+		if !containsID(out, m.ID) {
+			out = append(out, m)
+		}
+	}
+	for _, m := range attest.Metas() {
 		if !containsID(out, m.ID) {
 			out = append(out, m)
 		}

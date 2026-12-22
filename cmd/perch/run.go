@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -20,6 +22,7 @@ import (
 
 	"github.com/cilium/ebpf"
 
+	"github.com/perch/perch/internal/attest"
 	"github.com/perch/perch/internal/behavior"
 	"github.com/perch/perch/internal/detect"
 	"github.com/perch/perch/internal/event"
@@ -33,6 +36,7 @@ import (
 	"github.com/perch/perch/internal/response"
 	"github.com/perch/perch/internal/rules"
 	"github.com/perch/perch/internal/scan"
+	"github.com/perch/perch/internal/store"
 	"github.com/perch/perch/internal/suggest"
 	"github.com/perch/perch/internal/timeline"
 )
@@ -75,7 +79,13 @@ func runMonitor(args []string) error {
 
 		integ      = fs.Bool("integrity", true, "periodic tamper checks: own files, canary, BPF programs, kprobes, taint, hidden modules/processes")
 		integEvery = fs.Duration("integrity-interval", 30*time.Second, "interval of the integrity checks")
-		ctlPath    = fs.String("control", defaultControlSocket, "control socket for \"perch stop\" ('' = off)")
+
+		attestOn        = fs.Bool("attest", false, "emit a forward-secure, hash-chained heartbeat of perch's state to an out-of-band sink (dead-man's-switch: silence or divergence is the alarm)")
+		attestEvery     = fs.Duration("attest-interval", time.Minute, "interval between heartbeat beats")
+		attestSeedFile  = fs.String("attest-seed-file", "", "file with the hex heartbeat seed; if unset a seed is generated and logged once (copy it to the verifier)")
+		attestSyslog    = fs.String("attest-syslog", "", "also send heartbeats to this remote syslog collector host:port over TLS")
+		attestSyslogIns = fs.Bool("attest-syslog-insecure", false, "use plaintext TCP for -attest-syslog (trusted local relay only)")
+		ctlPath         = fs.String("control", defaultControlSocket, "control socket for \"perch stop\" ('' = off)")
 
 		exclFile     = fs.String("exclusions", "", "YAML exclusions (allowlist) file; suppresses matching alerts and response (default <state-dir>/exclusions.yml)")
 		showExcluded = fs.Bool("show-excluded", false, "print the full detail of excluded alerts (they are otherwise shown as a one-line INFO false-positive marker)")
@@ -431,6 +441,8 @@ func runMonitor(args []string) error {
 	}
 
 	// ---- integrity
+	var attestProd *attest.Producer
+	var attestClose func()
 	var integMon *integrity.Monitor
 	var integWG sync.WaitGroup
 	if *integ {
@@ -470,6 +482,94 @@ func runMonitor(args []string) error {
 			engine.Raise(m, f, &event.Header{PID: uint32(os.Getpid()), Comm: "perch", Time: time.Now()})
 		})
 		integMon.Baseline()
+	}
+
+	// ---- attest (forward-secure dead-man's-switch heartbeat)
+	// Emits an authenticated, hash-chained digest of perch's running state to an
+	// out-of-band sink. The alarm fires on the verifier, off-box: silence, a
+	// sequence gap or a bad MAC all mean this host went quiet or was tampered
+	// with. The seed is held only in memory here (never persisted), so an
+	// attacker who later compromises the host cannot forge earlier heartbeats.
+	if *attestOn {
+		var seed []byte
+		if *attestSeedFile != "" {
+			b, err := os.ReadFile(*attestSeedFile)
+			if err != nil {
+				return fmt.Errorf("attest seed-file: %w", err)
+			}
+			if seed, err = hex.DecodeString(strings.TrimSpace(string(b))); err != nil || len(seed) < attest.SeedLen {
+				return fmt.Errorf("attest seed-file %q: expected at least %d bytes of hex", *attestSeedFile, attest.SeedLen)
+			}
+		} else {
+			var err error
+			if seed, err = attest.NewSeed(); err != nil {
+				return fmt.Errorf("attest seed: %w", err)
+			}
+			slog.Warn("attest: generated an ephemeral heartbeat seed — copy it to the verifier now and set -attest-seed-file to reuse it; it is not stored",
+				"seed", hex.EncodeToString(seed))
+		}
+		chain, err := attest.NewChain(seed, attest.Options{})
+		for i := range seed { // wipe the seed from memory; the chain kept only k_0
+			seed[i] = 0
+		}
+		if err != nil {
+			return fmt.Errorf("attest chain: %w", err)
+		}
+		db, err := store.Open(filepath.Join(*stateDir, "db"))
+		if err != nil {
+			return fmt.Errorf("attest store: %w", err)
+		}
+		storeSink, err := attest.NewStoreSink(db)
+		if err != nil {
+			return fmt.Errorf("attest sink: %w", err)
+		}
+		sinks := attest.MultiSink{storeSink}
+		if *attestSyslog != "" {
+			ss, err := attest.NewSyslogSink(attest.SyslogConfig{Addr: *attestSyslog, Plaintext: *attestSyslogIns})
+			if err != nil {
+				return fmt.Errorf("attest syslog: %w", err)
+			}
+			sinks = append(sinks, ss)
+		}
+		state := func() (any, error) {
+			rs := engine.Rules()
+			ids := make([]string, 0, len(rs))
+			for _, r := range rs {
+				ids = append(ids, r.Meta().ID)
+			}
+			sort.Strings(ids)
+			rh := sha256.Sum256([]byte(strings.Join(ids, "\n")))
+			progIDs := p.ProgramIDs()
+			if enf != nil {
+				progIDs = append(progIDs, enf.ProgramIDs()...)
+			}
+			progs := make([]uint32, len(progIDs))
+			for i, id := range progIDs {
+				progs[i] = uint32(id)
+			}
+			slices.Sort(progs)
+			drops := p.Drops()
+			if enf != nil {
+				drops += enf.Drops()
+			}
+			return map[string]any{
+				"time":         time.Now().UTC().Format(time.RFC3339Nano),
+				"pid":          os.Getpid(),
+				"rules":        len(ids),
+				"rules_sha256": hex.EncodeToString(rh[:]),
+				"bpf_programs": progs,
+				"drops":        drops,
+				"enforcer":     enf != nil,
+			}, nil
+		}
+		attestProd = attest.New(attest.Config{Interval: *attestEvery, Chain: chain, Sink: sinks, State: state},
+			func(m detect.Meta, f *detect.Finding) {
+				engine.Raise(m, f, &event.Header{PID: uint32(os.Getpid()), Comm: "perch", Time: time.Now()})
+			})
+		attestClose = func() { sinks.Close(); chain.Close() }
+	}
+	if attestClose != nil {
+		defer attestClose()
 	}
 
 	slog.Info("perch running", "rules", len(engine.Rules()), "yaml_rules", len(ruleSet.Rules),
@@ -608,6 +708,10 @@ func runMonitor(args []string) error {
 	if integMon != nil {
 		integWG.Add(1)
 		go func() { defer integWG.Done(); integMon.Run(ctx) }()
+	}
+	if attestProd != nil {
+		integWG.Add(1)
+		go func() { defer integWG.Done(); attestProd.Run(ctx) }()
 	}
 	if scanner != nil && *sweep {
 		scanWG.Add(1)

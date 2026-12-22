@@ -53,6 +53,15 @@ SECURITY-TESTING.md updates; and the standing journal + commit-to-`master` step
 
 ## Track A — r0 tamper-evidence (signed dead-man's-switch)
 
+> **Status: implemented (A1–A5).** `internal/attest` holds the forward-secure
+> hash chain (A1), the state-digest producer (A2), a pluggable sink with remote
+> syslog-over-TLS (A3) plus store and append-only-file sinks (A4), and the
+> verifier (A5, exposed by `perch-beacon verify`). It is wired into `perch` via
+> `-attest`, and a standalone **`perch-beacon`** binary runs the heartbeat on
+> hosts without the eBPF sensor — in particular **Raspberry Pi** (verified under
+> emulation on arm64, armv7 and armv6: forward security, tamper detection, a
+> sequence gap, and silence all behave). A6 (peer mutual-watch) remains to do.
+
 The single biggest honest gain against r0: accept that the kernel can eventually
 blind perch, and make doing so impossible to do *quietly*. The crux is the
 signing model — a static on-box key is worthless because r0 steals it and

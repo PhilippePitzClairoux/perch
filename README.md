@@ -67,6 +67,7 @@ Blocking executables and `-protect` need the BPF LSM: the kernel must have `CONF
 | `perch vulndb sync\|info [-dir DIR] [-ecosystems LIST]` | manage the embedded scanner's offline OSV database (`sync` downloads it, `info` shows what is cached) |
 | `perch browser [-json] [-domains] [-user U] [-since DUR] [-limit N]` | list the URLs visited from browsers (Chrome/Chromium/Edge/Brave/Vivaldi/Opera and Firefox), read from their on-disk history; `-domains` aggregates by site |
 | `perch mitre [-gaps] [-layer FILE]` | ATT&CK coverage report or Navigator layer |
+| `perch-beacon enroll\|run\|verify` | standalone dead-man's-switch heartbeat for hosts without the eBPF sensor (e.g. a Raspberry Pi): `enroll` mints a seed, `run` emits a forward-secure signed liveness/integrity beacon to syslog/file, `verify` replays a chain and alarms on a break or silence |
 | `perch report [-timeline FILE] [-top N] [-json]` | summarise a timeline NDJSON file: record/kind/severity counts, time span, and the top rules and processes (read-only; safe against a live file) |
 | `perch ps [-tree] [-sort cpu\|mem\|pid\|threads] [-n N]` | snapshot the live process tree from `/proc` (pid, ppid, user, state, threads, RSS, CPU, command) |
 | `perch doctor` | preflight readiness checks: root/caps, kernel, BPF LSM, inotify budget, sensitive-path capacity, YARA, tracefs; non-zero exit on a hard failure |
@@ -115,6 +116,11 @@ Blocking executables and `-protect` need the BPF LSM: the kernel must have `CONF
 | **integrity** | | |
 | `-integrity` | true | own-file hashes, canary heartbeat, BPF program/kprobe inventory, kernel taint, hidden modules/processes |
 | `-integrity-interval` | 30s | |
+| `-attest` | false | emit a forward-secure, hash-chained heartbeat of perch's state to an out-of-band sink (dead-man's-switch: silence or divergence is the alarm) |
+| `-attest-interval` | 1m | time between heartbeats |
+| `-attest-seed-file` | (none) | file with the hex heartbeat seed; if unset a seed is generated and logged once (copy it to the verifier) |
+| `-attest-syslog` | (none) | also stream heartbeats to this remote syslog collector `host:port` over TLS |
+| `-attest-syslog-insecure` | false | use plaintext TCP for `-attest-syslog` (trusted local relay only) |
 | `-control` | /run/perch.sock | root-only control socket for `perch stop` |
 | **timeline** | | |
 | `-timeline` | false | record every event, alert and response to a durable timeline and serve a local web GUI |
@@ -455,5 +461,7 @@ Write a YAML rule if you can ([RULES.md](RULES.md)). For a Go rule, implement `d
 - **x86_64 only.** This covers the syscall table and the `pt_regs` argument access. Porting to arm64 means a different `-target`/`__TARGET_ARCH_arm64` and another syscall table.
 - **Blocking is by inode.** A blocked file that is copied elsewhere is a new inode. Block by SHA-256 to catch copies; those are enforced when the copy is first executed (kill and then inode block). A blocked inode is only honoured while its size is unchanged, which guards against inode reuse.
 - **Self-protection is not a root-proof boundary.** A root attacker can still unload BPF programs through other means, reboot, or use kernel exploits. Enforcement-map deletions with `bpftool` are detected and self-healed within one integrity interval (`SELF_PROTECTION_MAP_TAMPERED`), so there is a window of up to `-integrity-interval` before an entry is restored; shorten the interval if that matters. The goal is that tampering is denied where possible and always loud: canary, program inventory, map reseal, alerts.
+
+- **Dead-man's-switch heartbeat (`-attest`).** Against a kernel-capable (ring-0) adversary that can eventually blind perch, on-box detection has a ceiling — so perch also emits a **forward-secure, hash-chained, authenticated heartbeat** of its state to an **out-of-band** sink (remote syslog over TLS, and/or an append-only store). Each beat is MAC'd with a one-time key that is immediately ratcheted (`kₙ₊₁ = H(kₙ)`) and wiped, so an attacker who compromises the host at time *n* **cannot forge or alter any earlier beat**; a monotonic counter and per-beat hash chaining make a dropped or spliced beat detectable. The alarm lives on the **verifier**, off the monitored host: silence past the interval, a sequence gap, or a bad MAC is itself the alert. The seed is shared with the verifier out of band at enrollment and is held only in memory on the monitored host (never written to its disk), because an attacker who read it could rewrite history. For hosts where the eBPF sensor does not run — notably **Raspberry Pi and other ARM boards** — the same engine ships as the dependency-free, pure-Go **`perch-beacon`** binary (`make beacon-pi` cross-builds arm64/armv7/armv6), attesting host liveness, monitored-file hashes and the kernel IMA log.
 - **Text output is for a trusted console.** Process names, argv and filenames are attacker-controlled; in text mode they are escaped (control bytes, ANSI, CR/LF rendered as `\xNN`) so a crafted argv cannot forge or erase log lines on a terminal. Prefer `-json` when shipping to a log pipeline.
 - **Allowlists** (setuid tools, credential readers, package managers, …) are maps at the top of `internal/detect/rules.go`. Tune them for your fleet.
