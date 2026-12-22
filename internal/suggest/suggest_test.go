@@ -3,6 +3,7 @@ package suggest
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -208,5 +209,41 @@ func TestTrackerFiresOnce(t *testing.T) {
 	// A disabled tracker never fires.
 	if _, ok := NewTracker(0).Observe("TMP_EXEC", "/tmp/app", "app", nil, now); ok {
 		t.Fatal("threshold 0 disables suggestions")
+	}
+}
+
+func TestAppliedSuggestionIsSettled(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.ndjson")
+	var b strings.Builder
+	for _, exe := range []string{"/opt/app/a", "/opt/app/b", "/opt/app/c"} {
+		for range 5 {
+			b.WriteString(`{"kind":"alert","type":"R1","comm":"x","raw":{"exe":"` + exe + `"}}` + "\n")
+		}
+	}
+	os.WriteFile(path, []byte(b.String()), 0o600)
+	get := func(items ...exclude.Exclusion) []Candidate {
+		c, err := FromTimeline(path, 2, exclude.NewSet(items), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	if c := get(); len(c) != 1 || c[0].Exe != "/opt/app/*" {
+		t.Fatalf("candidates = %+v", c)
+	}
+	// Narrowed to one program: the rest must not come back as a new suggestion.
+	e := exclude.Exclusion{Rules: []string{"R1"}, Exe: []string{"/opt/app/a"}}
+	if len(get(e)) != 1 {
+		t.Error("an unrelated exclusion settled the suggestion")
+	}
+	e.Suggestions = []exclude.Suggestion{{Rule: "R1", Exe: "/opt/app/*"}}
+	if c := get(e); len(c) != 0 {
+		t.Errorf("still suggested: %+v", c)
+	}
+	// Turned into an exclusion for another rule: not settled.
+	e.Rules = []string{"R2"}
+	e.KeepSuggestions()
+	if len(get(e)) != 1 {
+		t.Error("settled by an exclusion for another rule")
 	}
 }

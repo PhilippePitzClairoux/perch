@@ -185,6 +185,8 @@ button.mini:hover { border-color: var(--crit); color: var(--crit); }
   border-radius: 6px; padding: 8px 10px; display: grid;
   grid-template-columns: 1fr auto; grid-template-areas: "rule btn" "prog btn" "count btn"; gap: 1px 10px;
 }
+.sugg.pick { cursor: pointer; }
+.sugg.pick:hover, .sugg.pick:focus-visible, .sugg.sel { border-color: var(--accent); }
 .sugg-rule { grid-area: rule; font-weight: 700; color: var(--high); }
 .sugg-prog { grid-area: prog; color: var(--fg); word-break: break-all; }
 .sugg-count { grid-area: count; color: var(--muted); }

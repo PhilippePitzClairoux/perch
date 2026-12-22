@@ -132,6 +132,7 @@ async function loadTimeline() {
   let data;
   try { data = await (await api("/api/events?" + tlQuery())).json(); }
   catch { $("meta").textContent = "connection lost — is perch running?"; return; }
+  data.records = data.records || []; // null when nothing matches
   const rows = $("rows"); rows.textContent = "";
   $("meta").textContent = `${data.matched} match${data.matched === 1 ? "" : "es"} of ${data.total} in buffer` +
     (data.matched > data.records.length ? ` — showing newest ${data.records.length}` : "");
@@ -1171,12 +1172,39 @@ function readExclForm() {
 // the form is adding a new one. It drives the form title and submit button and
 // is sent as replace_index so the server updates in place.
 let editIndex = null;
+// formSuggestion is the suggestion the form was filled from, or null. Adding
+// the exclusion settles it, even if it was changed in the form.
+let formSuggestion = null;
+function sameSuggestion(a, b) {
+  return !!a && !!b && ["rule", "exe", "comm", "container"].every((k) => (a[k] || "") === (b[k] || ""));
+}
+function setFormSuggestion(c) {
+  formSuggestion = c;
+  $("xCancel").classList.toggle("hidden", !c && editIndex === null);
+  if (c) $("xFormTitle").textContent = "Add an exclusion from a suggestion";
+  for (const card of document.querySelectorAll("#suggestions .sugg"))
+    card.classList.toggle("sel", sameSuggestion(card.suggestion, c));
+}
+// fillFromSuggestion loads a suggestion into the form for review. Nothing is
+// saved, and the suggestion stays listed, until the form is submitted.
+function fillFromSuggestion(c) {
+  clearExclForm();
+  $("xReason").value = "suggested from " + c.count + " alerts";
+  $("xRules").value = c.rule;
+  $("xExe").value = c.exe || "";
+  $("xComm").value = c.exe ? "" : (c.comm || "");
+  $("xContainer").value = c.container || "";
+  setFormSuggestion(c);
+  $("exclForm").scrollIntoView({ block: "start" });
+  $("xReason").focus();
+  xMsg("filled in from the suggestion — change what you like, then Add, or Cancel to leave it", true);
+}
 function setExclEditMode(i) {
   editIndex = (i === null || i === undefined) ? null : i;
   const editing = editIndex !== null;
   $("xAdd").textContent = editing ? "Update exclusion" : "Add exclusion";
   $("xFormTitle").textContent = editing ? "Edit exclusion #" + editIndex : "Add an exclusion";
-  $("xCancel").classList.toggle("hidden", !editing);
+  setFormSuggestion(null);
 }
 function clearExclForm() {
   for (const id of ["xId", "xReason", "xRules", "xComm", "xExe", "xCmd", "xUid", "xContainer"]) $(id).value = "";
@@ -1238,7 +1266,13 @@ async function loadSuggestions() {
   const box = $("suggestions"); box.textContent = "";
   if (!list.length) { box.appendChild(el("p", "muted", "No recurring benign alerts to suggest.")); return; }
   for (const c of list) {
-    const card = el("div", "sugg");
+    const card = el("div", "sugg pick");
+    card.suggestion = c;
+    card.classList.toggle("sel", sameSuggestion(c, formSuggestion));
+    card.tabIndex = 0;
+    card.title = "click to fill in the form with this suggestion";
+    card.addEventListener("click", () => fillFromSuggestion(c));
+    card.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && ev.target === card) { ev.preventDefault(); fillFromSuggestion(c); } });
     card.appendChild(el("div", "sugg-rule", c.rule));
     const prog = el("div", "sugg-prog", (c.exe || ("comm:" + (c.comm || "?"))) + (c.container ? " in " + c.container : ""));
     if (c.members && c.members.length) prog.title = c.members.join("\n");
@@ -1247,13 +1281,14 @@ async function loadSuggestions() {
     if (c.members && c.members.length) count += " · " + c.members.length + " paths";
     card.appendChild(el("div", "sugg-count", count));
     const add = el("button", "mini", "exclude");
+    add.title = "add this exclusion as suggested";
     add.addEventListener("click", async () => {
       add.disabled = true;
       const body = { reason: "suggested from " + c.count + " alerts", rules: [c.rule] };
       if (c.exe) body.exe = [c.exe]; else if (c.comm) body.comm = [c.comm];
       if (c.container) body.container = [c.container];
       const [ok, msg] = await post("/api/exclusions", body);
-      if (ok) { xMsg("added exclusion for " + c.rule, true); loadExclusions(); }
+      if (ok) { xMsg("added exclusion for " + c.rule, true); if (sameSuggestion(c, formSuggestion)) clearExclForm(); loadExclusions(); }
       else { xMsg(msg, false); add.disabled = false; }
     });
     const clr = el("button", "mini ghost", "clear");
@@ -1264,10 +1299,11 @@ async function loadSuggestions() {
       if (c.exe) body.exe = c.exe; else if (c.comm) body.comm = c.comm;
       if (c.container) body.container = c.container;
       const [ok, msg] = await post("/api/suggestions/dismiss", body);
-      if (ok) { xMsg("cleared suggestion for " + c.rule, true); loadSuggestions(); }
+      if (ok) { xMsg("cleared suggestion for " + c.rule, true); if (sameSuggestion(c, formSuggestion)) clearExclForm(); loadSuggestions(); }
       else { xMsg(msg, false); clr.disabled = false; }
     });
     const btns = el("div", "sugg-btns");
+    btns.addEventListener("click", (ev) => ev.stopPropagation());
     btns.appendChild(add);
     btns.appendChild(clr);
     card.appendChild(btns);
@@ -1625,11 +1661,15 @@ $("dvulnscan").addEventListener("click", async () => {
 $("exclForm").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const e = readExclForm();
-  if (!e.rules.length && !e.comm.length && !e.exe.length && !e.cmdline.length && !e.uid.length) {
-    xMsg("set at least one matcher (rule, comm, exe, cmdline or uid)", false); return;
+  if (!e.rules.length && !e.comm.length && !e.exe.length && !e.cmdline.length && !e.uid.length && !e.container.length) {
+    xMsg("set at least one matcher (rule, comm, exe, cmdline, uid or container)", false); return;
   }
   const updating = editIndex !== null;
   if (updating) e.replace_index = editIndex;
+  if (formSuggestion) {
+    const { rule, exe, comm, container } = formSuggestion;
+    e.suggestions = [{ rule, exe, comm, container }];
+  }
   $("xAdd").disabled = true;
   const [ok, msg] = await post("/api/exclusions", e);
   $("xAdd").disabled = false;

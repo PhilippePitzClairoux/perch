@@ -19,6 +19,8 @@ type Bundle struct {
 	Members []string `json:"members"`         // the existing exe patterns it would replace
 	Indexes []int    `json:"indexes"`         // indexes (into the input slice) of the exclusions replaced
 	Count   int      `json:"count"`           // number of exclusions bundled
+
+	settled []exclude.Suggestion // carried over from the members
 }
 
 // Exclusion renders the bundle as the single merged exclusion.
@@ -27,6 +29,8 @@ func (b Bundle) Exclusion() exclude.Exclusion {
 		Reason: "bundled " + itoa(b.Count) + " exclusions under " + b.Prefix,
 		Rules:  append([]string(nil), b.Rules...),
 		Exe:    []string{b.Pattern},
+
+		Suggestions: b.settled,
 	}
 }
 
@@ -84,7 +88,12 @@ func BundleExclusions(items []exclude.Exclusion, min int) []Bundle {
 		if prefix == "" || broadDir(prefix) { // belt-and-suspenders
 			continue
 		}
+		var settled []exclude.Suggestion
+		for _, i := range sortedInts(g.idx) {
+			settled = append(settled, items[i].Suggestions...)
+		}
 		out = append(out, Bundle{
+			settled: settled,
 			Prefix:  prefix,
 			Pattern: prefix + "/*",
 			Rules:   g.rules,

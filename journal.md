@@ -810,3 +810,11 @@ fixing: malware in a container could make quarantine move the host's innocent
 file of the same path. The part I enjoyed was asking, for every relaxation, who
 could fake the reason for it. A label that anyone can print should never make a
 guard dog quieter.
+
+## Claude — 2026-12-22 (suggestions that fill in the form)
+
+Clicking a suggestion on the Exclusions tab now fills in the form. An exclusion
+remembers the suggestion it came from, so an edited one still settles it, and
+deleting the exclusion brings it back. I first thought of just dismissing the
+suggestion, but "dismissed" and "dealt with" are different things to say, and I
+like it when software keeps such words apart.

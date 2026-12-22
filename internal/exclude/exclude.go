@@ -34,8 +34,38 @@ type Exclusion struct {
 	// Container limits the exclusion to containers, by ID, name or image (glob).
 	// Without it, an exclusion on exe covers only the host: a path means a
 	// different file in every container.
-	Container []string  `yaml:"container,omitempty" json:"container,omitempty"`
-	Added     time.Time `yaml:"added,omitempty" json:"added,omitempty"`
+	Container []string `yaml:"container,omitempty" json:"container,omitempty"`
+	// Suggestions this exclusion settled. They are not made again while it
+	// exists, even if it was edited and covers less.
+	Suggestions []Suggestion `yaml:"suggestions,omitempty" json:"suggestions,omitempty"`
+	Added       time.Time    `yaml:"added,omitempty" json:"added,omitempty"`
+}
+
+// Suggestion identifies an automatic exclusion suggestion.
+type Suggestion struct {
+	Rule      string `yaml:"rule" json:"rule"`
+	Exe       string `yaml:"exe,omitempty" json:"exe,omitempty"` // glob
+	Comm      string `yaml:"comm,omitempty" json:"comm,omitempty"`
+	Container string `yaml:"container,omitempty" json:"container,omitempty"` // image
+}
+
+// Covers reports whether an alert is one the suggestion was made from.
+func (s Suggestion) Covers(rule, exe, comm, image string) bool {
+	if s.Rule != rule || s.Container != image {
+		return false
+	}
+	if s.Exe != "" {
+		return event.Glob(s.Exe, exe)
+	}
+	return exe == "" && s.Comm == comm
+}
+
+// KeepSuggestions drops suggestions about rules the exclusion does not cover:
+// it was then turned into something else.
+func (e *Exclusion) KeepSuggestions() {
+	e.Suggestions = slices.DeleteFunc(e.Suggestions, func(s Suggestion) bool {
+		return s.Rule == "" || len(e.Rules) > 0 && !anyGlobFold(e.Rules, s.Rule)
+	})
 }
 
 // empty reports whether the exclusion constrains nothing (matches everything),

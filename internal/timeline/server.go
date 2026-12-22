@@ -850,8 +850,13 @@ func (s *Server) handleExclusions(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "replace_index out of range", http.StatusBadRequest)
 				return
 			}
+			if in.Suggestions == nil {
+				in.Suggestions = items[i].Suggestions
+			}
+			in.KeepSuggestions()
 			items[i] = in.Exclusion
 		} else {
+			in.KeepSuggestions()
 			items = append(items, in.Exclusion)
 		}
 		if err := exclude.Save(s.opt.ExclusionsPath, items); err != nil {

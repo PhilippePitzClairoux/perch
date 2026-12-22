@@ -124,9 +124,13 @@ type alertLine struct {
 
 // FromTimeline reads the NDJSON timeline at path and returns exclusion
 // candidates for alerts that fired at least min times, ignoring alerts already
-// excluded, any that the current exclusion set (cur, may be nil) covers, and
+// excluded, any that the current exclusion set (cur, may be nil) covers or was made for, and
 // any suggestion the operator has cleared (dis, may be nil).
 func FromTimeline(path string, min int, cur *exclude.Set, dis *Dismissed) ([]Candidate, error) {
+	var settled []exclude.Suggestion
+	for _, e := range cur.List() {
+		settled = append(settled, e.Suggestions...)
+	}
 	groups := map[string]*agg{}
 	tally := func(line []byte) {
 		if len(line) == 0 {
@@ -147,6 +151,11 @@ func FromTimeline(path string, min int, cur *exclude.Set, dis *Dismissed) ([]Can
 		// Skip if an existing exclusion would already cover this alert.
 		if ok, _ := cur.Match(exclude.Subject{Rule: a.Type, Comm: a.Comm, Exe: exe, Container: a.Container}); ok {
 			return
+		}
+		for _, s := range settled {
+			if s.Covers(a.Type, exe, a.Comm, image) {
+				return
+			}
 		}
 		k, kexe, kcomm := groupKey(a.Type, exe, a.Comm, image)
 		g := groups[k]

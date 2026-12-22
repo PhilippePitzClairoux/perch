@@ -332,6 +332,8 @@ sudo ./bin/perch exclude suggest -reset             # forget everything previous
 
 Suggestions are recomputed from the timeline each time, so a candidate you don't want would keep coming back. `-clear` records the listed suggestions in `<state-dir>/suggest-dismissed.json` and `exclude suggest` (and the GUI) filter them out from then on; `-reset` empties that file so they can be suggested again. The GUI mirrors this: each suggestion has a **clear** button, plus **clear all** and **restore cleared** actions in the section header.
 
+In the GUI, clicking a suggestion fills in the exclusion form so you can adjust it first. Adding the exclusion settles the suggestion, even if you changed it to cover less; it is recorded under `suggestions:` in the exclusions file, so removing that exclusion brings the suggestion back. Changing the rule to another one leaves the suggestion open.
+
 Tamper, self-protection, malware-identity (intel/YARA) and kernel-integrity signals are **never** suggested — silencing those is almost always wrong, so they must be excluded by hand if truly needed.
 
 ### Consolidating exclusions
