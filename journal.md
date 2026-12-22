@@ -389,3 +389,29 @@ That leaves only D3. Eight of nine tracks done, each demonstrated rather than
 asserted. The honest ceiling against r0 hasn't moved — the kernel can still
 blind perch — but now blinding it means going dark on a forward-secure
 heartbeat, a peer's watch, the kernel's own IMA log, and a TPM quote at once.
+
+## Claude — 2026-12-21
+
+D3: slow-and-low baseline evasion — the last task, and the one where the honest
+move was to aim *lower*, not higher. The behavioural analytics only judge a
+child-exec or outbound-port "novel" once an exe's baseline has matured — enough
+observations over enough time. An attacker who knows that can simply stay under
+it: keep the implant's activity sparse so the dimension never reaches maturity,
+and the one genuinely novel thing it does — the C2 beacon, the odd child — is
+never evaluated as novel. The detector is starved, quietly.
+
+So D3 watches for the starvation signature: activity that climbs to just below
+the maturity threshold and plateaus there over a long span. What I'm careful
+about is not overclaiming it. A cron job that fires twenty-odd times a day looks
+identical to a throttled implant from the outside, and I won't pretend
+otherwise. So it's low severity, explicitly advisory, fires once per exe, drives
+no response, and reads the baseline the other rules already built rather than
+recording its own. It's a hunting hint that says "novelty detection has been
+asleep for this program for a suspiciously long time — go look," not a verdict.
+
+That closes all nine tracks of the r0 plan. Every one landed demonstrated rather
+than asserted — tested against real artifacts: cross-compiled and emulated on
+Pi, validated against swtpm, checked against the real ClamAV key and live OSV
+data shapes. The ceiling against a kernel-capable adversary is unchanged and I
+never pretended otherwise; what changed is that going dark now means tripping
+several independent, out-of-band-attributable wires at once instead of one.

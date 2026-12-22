@@ -60,6 +60,9 @@ type Config struct {
 	MinAge      time.Duration // and age before mature (default 15m)
 	MaxProfiles int           // cap on tracked executables (default 8192)
 	MaxValues   int           // cap on distinct values per dimension (default 256)
+	StallSpan   time.Duration // slow-and-low window: a dimension that stays just
+	// below MinObs for at least this long is suspected of dodging the maturity
+	// gate so novelty is never evaluated (default MinAge*16; <0 disables).
 }
 
 // Profiler maintains the baselines. All methods are safe for concurrent use.
@@ -85,6 +88,11 @@ func New(cfg Config) *Profiler {
 	}
 	if cfg.MaxValues == 0 {
 		cfg.MaxValues = 256
+	}
+	if cfg.StallSpan == 0 {
+		cfg.StallSpan = cfg.MinAge * 16 // default slow-and-low window
+	} else if cfg.StallSpan < 0 {
+		cfg.StallSpan = 0 // negative → disable the heuristic
 	}
 	p := &Profiler{profiles: map[string]*Profile{}, cfg: cfg}
 	if cfg.Path != "" {
@@ -213,6 +221,47 @@ func (p *Profiler) Len() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return len(p.profiles)
+}
+
+// Stalled describes a dimension that appears to be dodging the maturity gate:
+// it has accumulated close to MinObs observations but has plateaued just under
+// it across a long span, so its baseline never matures and novelty is never
+// evaluated. This is a heuristic hint (benign rarely-active programs can look
+// the same), not a confident detection.
+type Stalled struct {
+	Key   string
+	Dim   Dim
+	Total uint64
+	Need  uint64 // MinObs: the maturity threshold this sits just below
+	First time.Time
+	Last  time.Time
+}
+
+// stalledDim reports whether (key, dim) is in the slow-and-low window as of now:
+// total observations in [75% of MinObs, MinObs) spread across at least
+// StallSpan. Read-only; it does not record anything.
+func (p *Profiler) stalledDim(key string, dim Dim, now time.Time) (Stalled, bool) {
+	if p == nil || p.cfg.StallSpan <= 0 {
+		return Stalled{}, false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	pr := p.profiles[key]
+	if pr == nil {
+		return Stalled{}, false
+	}
+	d := pr.Dims[dim]
+	if d == nil {
+		return Stalled{}, false
+	}
+	floor := p.cfg.MinObs - p.cfg.MinObs/4 // 75% of the maturity threshold
+	if d.Total < floor || d.Total >= p.cfg.MinObs {
+		return Stalled{}, false // not near the threshold, or already matured
+	}
+	if pr.Last.Sub(pr.First) < p.cfg.StallSpan {
+		return Stalled{}, false // activity has not actually spanned long enough
+	}
+	return Stalled{Key: key, Dim: dim, Total: d.Total, Need: p.cfg.MinObs, First: pr.First, Last: pr.Last}, true
 }
 
 type persisted struct {

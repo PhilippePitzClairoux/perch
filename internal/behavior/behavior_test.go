@@ -154,3 +154,50 @@ func TestConnRuleViaEngine(t *testing.T) {
 		t.Fatalf("want %s, got %+v", MetaConn.ID, as)
 	}
 }
+
+func TestStalledDimDirect(t *testing.T) {
+	prof := New(Config{MinObs: 20, MinAge: -1, StallSpan: time.Hour})
+	t0 := time.Now().Add(-3 * time.Hour)
+	// 18 observations spread over 2h → Total in [15,20), span 2h >= StallSpan.
+	for i := 0; i < 18; i++ {
+		prof.Record("exe", DimChild, "worker", t0.Add(time.Duration(i)*7*time.Minute))
+	}
+	if s, ok := prof.stalledDim("exe", DimChild, time.Now()); !ok || s.Total != 18 || s.Need != 20 {
+		t.Fatalf("expected stalled Total=18 Need=20, got %+v ok=%v", s, ok)
+	}
+	// Push it to maturity → no longer stalled.
+	for i := 0; i < 3; i++ {
+		prof.Record("exe", DimChild, "worker", t0.Add(3*time.Hour))
+	}
+	if _, ok := prof.stalledDim("exe", DimChild, time.Now()); ok {
+		t.Fatal("a matured dimension must not be reported as stalled")
+	}
+}
+
+func TestStalledDimNeedsLongSpan(t *testing.T) {
+	prof := New(Config{MinObs: 20, MinAge: -1, StallSpan: time.Hour})
+	burst := time.Now()
+	for i := 0; i < 18; i++ {
+		prof.Record("exe", DimChild, "worker", burst) // all at once → zero span
+	}
+	if _, ok := prof.stalledDim("exe", DimChild, time.Now()); ok {
+		t.Fatal("a same-instant burst is not slow-and-low and must not flag")
+	}
+}
+
+func TestEvasionRuleViaEngine(t *testing.T) {
+	prof := New(Config{MinObs: 4, MinAge: -1, StallSpan: time.Millisecond})
+	e := detect.NewEngine(proc.NewTable(), detect.Options{NoBuiltin: true, Dedup: time.Minute, Extra: Rules(prof)})
+	t0 := time.Now()
+	e.Handle(&event.Exec{Header: event.Header{Type: event.TypeExec, PID: 100, PPID: 1, Comm: "svc", Time: t0}, Filename: "/usr/bin/svc"})
+	child := func(n int) {
+		e.Handle(&event.Exec{Header: event.Header{Type: event.TypeExec, PID: uint32(200 + n), PPID: 100, Comm: "worker", Time: t0.Add(time.Duration(n) * time.Millisecond)}, Filename: "/usr/bin/worker"})
+	}
+	child(1) // total 1
+	child(2) // total 2
+	child(3) // total 3 → in [3,4), span 2ms ≥ 1ms → evasion fires
+	as := drain(e)
+	if !fired(as, MetaEvasion.ID) {
+		t.Fatalf("want %s, got %+v", MetaEvasion.ID, as)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/perch/perch/internal/detect"
@@ -19,14 +20,18 @@ var (
 	MetaConn = detect.Meta{ID: "UNUSUAL_OUTBOUND_CONNECTION",
 		Name:     "A program connected to a destination port it has never used in its learned baseline",
 		Severity: detect.SevMedium, MITRE: []string{"T1071", "T1571"}}
+	MetaEvasion = detect.Meta{ID: "BASELINE_EVASION_SUSPECTED",
+		Name:     "A program's activity sits just below the baseline maturity threshold over a long span, so novelty detection never engages (possible slow-and-low evasion)",
+		Severity: detect.SevLow, MITRE: []string{"T1562"}}
 )
 
 // Metas lists the behavioural rules (for coverage/listing).
-func Metas() []detect.Meta { return []detect.Meta{MetaChild, MetaConn} }
+func Metas() []detect.Meta { return []detect.Meta{MetaChild, MetaConn, MetaEvasion} }
 
 // Rules returns the behavioural rules bound to the profiler p.
 func Rules(p *Profiler) []detect.Rule {
-	return []detect.Rule{childRule{p}, connRule{p}}
+	ev := &evasionRule{p: p, alerted: map[string]bool{}}
+	return []detect.Rule{childRule{p}, connRule{p}, ev}
 }
 
 func profKey(p proc.Process) string {
@@ -113,6 +118,80 @@ func (r connRule) OnNet(c *detect.Ctx, e *event.Net) *detect.Finding {
 			parentName(pr), e.Dst, value, obs.DimTotal),
 		Details: map[string]any{"path": pr.Exe},
 	}
+}
+
+// ---- slow-and-low baseline evasion -----------------------------------------
+//
+// A ring-0-aware adversary who knows perch learns a per-exe baseline and only
+// alerts on *novel* behaviour once that baseline matures can evade it by keeping
+// a dimension's activity just under the maturity threshold: the baseline never
+// matures, so a genuinely novel (malicious) child or connection is never judged
+// novel. This rule watches for that plateau and raises a low-severity, advisory
+// hint. It records nothing itself (childRule/connRule already did) and fires at
+// most once per (exe, dimension).
+
+type evasionRule struct {
+	p       *Profiler
+	mu      sync.Mutex
+	alerted map[string]bool
+}
+
+func (*evasionRule) Meta() detect.Meta { return MetaEvasion }
+
+func (r *evasionRule) once(key string, dim Dim) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	k := key + "|" + string(dim)
+	if r.alerted[k] {
+		return false
+	}
+	r.alerted[k] = true
+	return true
+}
+
+func (r *evasionRule) finding(s Stalled, what string) *detect.Finding {
+	span := s.Last.Sub(s.First).Round(time.Minute)
+	return &detect.Finding{
+		Key: s.Key + "|stalled|" + string(s.Dim),
+		Message: fmt.Sprintf("%s has made only %d %s over %s and has plateaued just below the %d needed to mature its baseline — novelty detection never engages for it (possible slow-and-low evasion)",
+			s.Key, s.Total, what, span, s.Need),
+		Details: map[string]any{"dim": string(s.Dim), "total": s.Total, "need": s.Need},
+	}
+}
+
+func (r *evasionRule) OnExec(c *detect.Ctx, e *event.Exec) *detect.Finding {
+	parent, ok := c.Procs.Get(e.PPID)
+	if !ok {
+		return nil
+	}
+	key := profKey(parent)
+	if key == "" {
+		return nil
+	}
+	s, stalled := r.p.stalledDim(key, DimChild, at(e.Time))
+	if !stalled || !r.once(key, DimChild) {
+		return nil
+	}
+	return r.finding(s, "child executions")
+}
+
+func (r *evasionRule) OnNet(c *detect.Ctx, e *event.Net) *detect.Finding {
+	if e.Dir != event.NetConnect {
+		return nil
+	}
+	pr, ok := c.Procs.Get(e.PID)
+	if !ok {
+		return nil
+	}
+	key := profKey(pr)
+	if key == "" {
+		return nil
+	}
+	s, stalled := r.p.stalledDim(key, DimConn, at(e.Time))
+	if !stalled || !r.once(key, DimConn) {
+		return nil
+	}
+	return r.finding(s, "outbound connections")
 }
 
 // ---- helpers ---------------------------------------------------------------

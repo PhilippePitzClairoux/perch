@@ -185,14 +185,16 @@ medium severity, exclusion-friendly).
 
 ## Track D — detect the lights being turned off
 
-> **Status: D1 done (pre-existing), D2 implemented, D3 pending.** D1 — writes to
+> **Status: D1 done (pre-existing), D2 and D3 implemented.** D1 — writes to
 > `/sys/kernel/tracing`, `/sys/kernel/debug/tracing`, the kprobes dir and
 > `ftrace_enabled` were already covered by the shipped `TRACING_SUBSYSTEM_TAMPER`
 > rule; its tracer allowlist was broadened (perfetto/traced/lttng/rasdaemon/…).
 > D2 — `internal/integrity` now detects kprobe/uprobe **removal** (instrumentation
 > torn down, e.g. `echo > kprobe_events`), via a new `KPROBE_OR_FTRACE_HOOK_REMOVED`
-> finding, excluding the churny `enabled_functions` list. D3 (slow-and-low
-> baseline-evasion heuristic) remains to do.
+> finding, excluding the churny `enabled_functions` list. D3 — a low/advisory
+> `BASELINE_EVASION_SUSPECTED` heuristic flags activity held just below the
+> behavioural maturity gate (slow-and-low), so novelty detection can't be
+> starved silently.
 
 - **D1 · Anti-tracing write detections.** Add `/sys/kernel/tracing/*` and
   `/sys/kernel/debug` control files to the sensitive-path set; rules for
@@ -204,9 +206,21 @@ medium severity, exclusion-friendly).
   detects additions) to kprobe/ftrace disappearance.
   - Depends: none.
   - Accept: fires when a baselined hook vanishes.
-- **D3 · Slow-and-low baseline-evasion heuristic.** *(Lower priority.)* Flag an
-  exe whose activity repeatedly sits just under `internal/behavior` thresholds.
+- **D3 · Slow-and-low baseline-evasion heuristic.** *(Done.)* Flag an exe whose
+  activity repeatedly sits just under `internal/behavior` thresholds.
   - Depends: none.
+  - **Done:** `internal/behavior` learns a per-exe baseline and only judges
+    novelty once a dimension *matures* (≥ `MinObs` observations over ≥ `MinAge`).
+    A ring-0-aware adversary can evade that by keeping a dimension's activity
+    just below `MinObs` so it never matures and a malicious novel child/conn is
+    never judged novel. `Profiler.stalledDim` + the `evasionRule`
+    (`BASELINE_EVASION_SUSPECTED`, **low/advisory**, no response) fire once per
+    (exe, dimension) when observations plateau in `[75% of MinObs, MinObs)`
+    across at least `StallSpan` (default `MinAge*16`; `-behavior-stall-span`,
+    negative disables). Deliberately low-severity and honest: a rarely-active
+    benign program can look the same, so this is a hunting hint, not a confident
+    detection or an autoblock. It records nothing itself (read-only over the
+    baseline the existing rules build).
 
 ## Track E — signature-database verification
 
@@ -299,6 +313,5 @@ A1 → A2 / A3 / A4 → A5 → A6 · C1 → C2 · E1 → E2 · G1 → G2.
 **Priority order if done serially:**
 A (A1–A4) → E (E1–E3) → C → D1/D2 → B1 → F1 → G → then B2 / A5 / A6 / D3.
 
-**Progress:** A (A1–A6), B1, B2, C, D1/D2, E, F1 and G are implemented. The one
-remaining item is **D3** (slow-and-low baseline-evasion heuristic, lowest
-priority).
+**Progress:** every track is implemented — A (A1–A6), B1, B2, C, D1/D2/D3, E,
+F1 and G.

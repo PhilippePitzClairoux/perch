@@ -91,12 +91,13 @@ func runMonitor(args []string) error {
 		exclFile     = fs.String("exclusions", "", "YAML exclusions (allowlist) file; suppresses matching alerts and response (default <state-dir>/exclusions.yml)")
 		showExcluded = fs.Bool("show-excluded", false, "print the full detail of excluded alerts (they are otherwise shown as a one-line INFO false-positive marker)")
 
-		behave       = fs.Bool("behavior", true, "behavioural analytics: learn a per-executable baseline and flag novel child processes and outbound ports")
-		behaveState  = fs.String("behavior-state", "", "behavioural baseline file (default <state-dir>/behavior.json)")
-		behaveMinObs = fs.Uint64("behavior-min-obs", 30, "observations before a program's baseline is trusted (warm-up)")
-		behaveMinAge = fs.Duration("behavior-min-age", 15*time.Minute, "age before a program's baseline is trusted (warm-up)")
-		suggestExcl  = fs.Bool("suggest-exclusions", true, "log an exclusion suggestion when a non-malware rule repeatedly fires for the same program")
-		suggestAfter = fs.Int("suggest-threshold", 25, "alerts for the same (rule, program) before a suggestion is logged")
+		behave          = fs.Bool("behavior", true, "behavioural analytics: learn a per-executable baseline and flag novel child processes and outbound ports")
+		behaveState     = fs.String("behavior-state", "", "behavioural baseline file (default <state-dir>/behavior.json)")
+		behaveMinObs    = fs.Uint64("behavior-min-obs", 30, "observations before a program's baseline is trusted (warm-up)")
+		behaveMinAge    = fs.Duration("behavior-min-age", 15*time.Minute, "age before a program's baseline is trusted (warm-up)")
+		behaveStallSpan = fs.Duration("behavior-stall-span", 0, "flag a program whose activity plateaus just below the maturity threshold for this long as possible slow-and-low evasion (0 = default MinAge*16; negative disables)")
+		suggestExcl     = fs.Bool("suggest-exclusions", true, "log an exclusion suggestion when a non-malware rule repeatedly fires for the same program")
+		suggestAfter    = fs.Int("suggest-threshold", 25, "alerts for the same (rule, program) before a suggestion is logged")
 
 		tl         = fs.Bool("timeline", false, "record every event, alert and response to a durable timeline and serve a local web GUI")
 		tlAddr     = fs.String("timeline-addr", "127.0.0.1:7117", "address for the timeline web GUI ('' = persist only, no GUI); bind to loopback only")
@@ -203,7 +204,7 @@ func runMonitor(args []string) error {
 		if bpath == "" {
 			bpath = filepath.Join(*stateDir, "behavior.json")
 		}
-		profiler = behavior.New(behavior.Config{Path: bpath, MinObs: *behaveMinObs, MinAge: *behaveMinAge})
+		profiler = behavior.New(behavior.Config{Path: bpath, MinObs: *behaveMinObs, MinAge: *behaveMinAge, StallSpan: *behaveStallSpan})
 		extra = append(extra, behavior.Rules(profiler)...)
 	}
 
