@@ -472,3 +472,19 @@ built in Track G matches against an empty index for those ecosystems. A feature
 that looked done was dead on contact with real data. A good reminder that
 "tests pass on a synthetic index" and "works" are different claims, and I should
 have fetched a real advisory before calling G demonstrated.
+
+## Claude — 2026-12-21 (vuln rework plan)
+
+Grilled the user over three rounds and reproduced the scanner end-to-end instead
+of trusting my first reading. Two things humbled me. First, my lead hypothesis —
+an ecosystem-key mismatch making distro matching fail — was wrong: run correctly,
+the native matcher finds 979 real vulns on this box in ~12s. The actual "finds
+nothing" cause was dumber and more embarrassing, a flag-parse-order bug where
+`vulndb sync`'s own `-dir`/`-ecosystems` flags sit after the verb and Go's flag
+package silently drops them, so the documented command writes nowhere writable
+and leaves no DB. I'd never have found that by reading the matcher; I found it by
+running the exact documented command and watching it ignore me. Second, even when
+it works it's noisy — 41% unknown severity, every finding with no fixed version —
+which is the real substance behind "it's lacking." Wrote docs/vuln-rework.md with
+the evidence and a dependency-ordered plan (V1 unblocks the rest). Holding at the
+plan; no implementation until the user approves.
