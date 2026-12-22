@@ -254,7 +254,7 @@ func (r *Responder) OnScan(res scan.Result, alerts []scan.Alert) []Action {
 	}
 	if r.cfg.Quarantine && !res.Deleted && res.Pkg.State != scan.PkgVerified && !strings.HasPrefix(res.Path, "/proc/") {
 		a := Action{Kind: "quarantine", Target: res.Path}
-		if e, err := r.q.Add(res.Path, reason, "scanner"); err != nil {
+		if e, err := r.q.AddScanned(res.Path, res.Key, reason, "scanner"); err != nil {
 			a.Err = err.Error()
 		} else {
 			a.Detail = "id " + e.ID

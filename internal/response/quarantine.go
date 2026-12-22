@@ -61,6 +61,16 @@ func newID() string {
 
 // Add moves path into quarantine.
 func (q *Quarantine) Add(path, reason, detector string) (QuarantineEntry, error) {
+	return q.add(path, reason, detector, nil)
+}
+
+// AddScanned is Add, but only if path still names the file that was scanned.
+// It may not: a process in a container or chroot reports paths of its own.
+func (q *Quarantine) AddScanned(path string, key scan.FileKey, reason, detector string) (QuarantineEntry, error) {
+	return q.add(path, reason, detector, &key)
+}
+
+func (q *Quarantine) add(path, reason, detector string, want *scan.FileKey) (QuarantineEntry, error) {
 	path = filepath.Clean(path)
 	src, err := os.Open(path)
 	if err != nil {
@@ -73,6 +83,11 @@ func (q *Quarantine) Add(path, reason, detector string) (QuarantineEntry, error)
 	}
 	if !st.Mode().IsRegular() {
 		return QuarantineEntry{}, fmt.Errorf("%s: not a regular file", path)
+	}
+	if want != nil {
+		if k, _, err := scan.KeyOf(src); err != nil || k.Dev != want.Dev || k.Ino != want.Ino {
+			return QuarantineEntry{}, fmt.Errorf("%s is not the file that was scanned (is the process in a container or chroot?)", path)
+		}
 	}
 	e := QuarantineEntry{ID: newID(), Path: path, Size: st.Size(), Mode: st.Mode().Perm() | st.Mode()&(fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky),
 		Time: time.Now().UTC(), Reason: reason, Detector: detector, UID: -1, GID: -1}
