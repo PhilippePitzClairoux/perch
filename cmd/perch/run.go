@@ -586,6 +586,7 @@ func runMonitor(args []string) error {
 				VulnInterval:        *vf.interval,
 				TrivyPath:           *vf.trivyPath,
 				VulnAllowPull:       *vf.allowPull,
+				VulnComposeRoot:     *vf.composeRoot,
 				BrowserTrack:        *trackBrowser,
 				BrowserPath:         filepath.Join(*stateDir, "db", "docs", "browser.json.gz"),
 			})

@@ -622,3 +622,19 @@ local alpine:3.10 yielded the apk-tools CVE via the socket extractor. The
 Dockerfile FROM parser handles multi-stage aliases, scratch, --platform and
 unresolved ARGs. Wired as `perch deps -compose DIR`; a daemon flag could follow
 if wanted.
+
+## Claude — 2026-12-21 (compose in the GUI + none-severity frontend fixes)
+
+The user asked whether the compose work shows up in the Dependencies tab,
+especially when a scan is launched from the GUI. Honest answer was "partly": the
+vuln *engine* rework was already live in the GUI scan (refreshVulns calls the new
+deps.Scan), but compose scanning was CLI-only — refreshVulns never set
+ComposeRoot. So I wired it: a daemon flag -vuln-compose-root DIR flows through
+timeline.Options.VulnComposeRoot into the background scan, default off (no
+filesystem walk unless asked). While in the frontend I found two gaps the rework
+had exposed: the GUI's SEV_ORDER didn't include the new "none" severity, so a
+"none" finding was dropped from the summary bar, sorted *above* critical in the
+findings table (indexOf === -1), and had no CSS colour; and the "unavailable"
+fallback text still told users to install trivy when it now means "sync the OSV
+index". Fixed all three. The compose scan path itself is the same deps.Scan I
+already proved end-to-end, so the daemon wiring is the only new surface.

@@ -547,7 +547,7 @@ async function loadTrends() {
   // Vulnerability severity distribution (independent of the time window).
   let v;
   try { v = await (await fetch("/api/vulns")).json(); } catch { v = null; }
-  const sevColor = { critical: "#ff5c6c", high: "#ff9f43", medium: "#ffd24a", low: "#4aa3ff", unknown: "#8b98a9" };
+  const sevColor = { critical: "#ff5c6c", high: "#ff9f43", medium: "#ffd24a", low: "#4aa3ff", none: "#5a6b7a", unknown: "#8b98a9" };
   const vbars = v && v.summary ? SEV_ORDER.filter((k) => v.summary[k])
     .map((k) => ({ label: k, value: v.summary[k], color: sevColor[k] })) : [];
   barChart($("chartVulns"), vbars);
@@ -558,8 +558,8 @@ async function loadTrends() {
 // ----------------------------------------------------------- dependencies
 let depsData = { packages: [], images: [], sources: [] };
 let vulnData = null;          // full VulnReport from /api/vulns
-const SEV_ORDER = ["critical", "high", "medium", "low", "unknown"];
-function sevClass(sev) { return "sev-" + (sev === "unknown" ? "unknown" : sev); }
+const SEV_ORDER = ["critical", "high", "medium", "low", "none", "unknown"];
+function sevClass(sev) { return "sev-" + (SEV_ORDER.includes(sev) ? sev : "unknown"); }
 // imageRefJS mirrors deps.imageRef: the ref trivy scans and keys findings by.
 function imageRefJS(im) {
   if (im.repository && im.repository !== "<none>") {
@@ -604,7 +604,7 @@ function renderVulnBar() {
   const sum = vulnData.summary || {};
   if (!vulnData.available) {
     const chip = el("span", "chip chip-err",
-      vulnData.err || "vulnerability scanning unavailable (install trivy, run with -vuln-scan)");
+      vulnData.err || "vulnerability scanning unavailable (enable -vuln-scan; sync the OSV index with 'perch vulndb sync')");
     bar.appendChild(chip);
     return;
   }

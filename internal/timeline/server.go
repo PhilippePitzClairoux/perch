@@ -60,6 +60,11 @@ type Options struct {
 	// offline index it keeps in <DepsPath dir>/vulndb is synced on first use and
 	// when it goes stale.
 	VulnNative bool
+	// VulnComposeRoot, when non-empty, makes the background scan also discover
+	// docker-compose files under this directory and scan each service passively
+	// (build-context lockfiles + already-local referenced images; never builds
+	// or pulls). Empty disables compose scanning.
+	VulnComposeRoot string
 	// VulnEcosystems overrides the OSV ecosystems synced in native mode
 	// (default Debian, Ubuntu, Alpine).
 	VulnEcosystems []string
@@ -335,11 +340,12 @@ func (s *Server) refreshVulns(ctx context.Context) {
 	cacheDir := s.vulnCacheDir()
 	s.ensureOSVIndex(cctx, cacheDir)
 	so := deps.ScanOptions{
-		ScanHost:  s.opt.VulnScanHost,
-		CacheDir:  cacheDir,
-		Native:    s.opt.VulnNative,
-		TrivyPath: s.opt.TrivyPath,
-		AllowPull: s.opt.VulnAllowPull,
+		ScanHost:    s.opt.VulnScanHost,
+		CacheDir:    cacheDir,
+		Native:      s.opt.VulnNative,
+		TrivyPath:   s.opt.TrivyPath,
+		AllowPull:   s.opt.VulnAllowPull,
+		ComposeRoot: s.opt.VulnComposeRoot,
 	}
 	rep := deps.Scan(cctx, inv, so)
 	inv.Vulns = &rep

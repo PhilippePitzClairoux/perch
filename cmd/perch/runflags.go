@@ -146,21 +146,23 @@ func addTimelineFlags(fs *flag.FlagSet) *timelineFlags {
 
 // vulnFlags controls background vulnerability scanning.
 type vulnFlags struct {
-	scan      *bool
-	scanHost  *bool
-	native    *bool
-	interval  *time.Duration
-	trivyPath *string
-	allowPull *bool
+	scan        *bool
+	scanHost    *bool
+	native      *bool
+	interval    *time.Duration
+	trivyPath   *string
+	allowPull   *bool
+	composeRoot *string
 }
 
 func addVulnFlags(fs *flag.FlagSet) *vulnFlags {
 	return &vulnFlags{
-		scan:      fs.Bool("vuln-scan", false, "periodically scan container images (and -vuln-scan-host packages) for known vulnerabilities; results persist and appear in the GUI"),
-		scanHost:  fs.Bool("vuln-scan-host", false, "also vulnerability-scan the host's own package database (with -vuln-scan)"),
-		native:    fs.Bool("vuln-native", false, "force pure-Go image extraction over the container socket instead of using trivy for the image SBOM (OSV is always the matcher; the offline index in <state-dir>/vulndb is synced automatically)"),
-		interval:  fs.Duration("vuln-interval", 6*time.Hour, "how often the background vulnerability scan runs"),
-		trivyPath: fs.String("trivy-path", "", "path to the trivy binary used for the image SBOM (default: 'trivy' on PATH; ignored with -vuln-native)"),
-		allowPull: fs.Bool("vuln-allow-pull", false, "let trivy's SBOM step pull images from a remote registry when absent locally (default: scan only local images)"),
+		scan:        fs.Bool("vuln-scan", false, "periodically scan container images (and -vuln-scan-host packages) for known vulnerabilities; results persist and appear in the GUI"),
+		scanHost:    fs.Bool("vuln-scan-host", false, "also vulnerability-scan the host's own package database (with -vuln-scan)"),
+		native:      fs.Bool("vuln-native", false, "force pure-Go image extraction over the container socket instead of using trivy for the image SBOM (OSV is always the matcher; the offline index in <state-dir>/vulndb is synced automatically)"),
+		interval:    fs.Duration("vuln-interval", 6*time.Hour, "how often the background vulnerability scan runs"),
+		trivyPath:   fs.String("trivy-path", "", "path to the trivy binary used for the image SBOM (default: 'trivy' on PATH; ignored with -vuln-native)"),
+		allowPull:   fs.Bool("vuln-allow-pull", false, "let trivy's SBOM step pull images from a remote registry when absent locally (default: scan only local images)"),
+		composeRoot: fs.String("vuln-compose-root", "", "also scan docker-compose services under this directory on each background scan (build-context lockfiles + already-local referenced images; never builds or pulls); empty = off"),
 	}
 }
