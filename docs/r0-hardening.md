@@ -124,6 +124,17 @@ own hashing cannot see (including pre-start).
 
 ## Track C — direct kernel-ingress detection
 
+> **Status: implemented.** Two new rules in `rules/syscalls.yml`, auto-watched
+> and allowlist-scoped: `KERNEL_MODULE_LOADED_SYSCALL` (C1 — `init_module` /
+> `finit_module` by a non-loader process, catching a module loaded from memory
+> or an fd with no `/lib/modules` write) and `BPF_PROG_LOAD_SYSCALL` (C2 —
+> `bpf(BPF_PROG_LOAD)`, `arg0==5`, by a process outside the known-loader
+> allowlist). Program-type filtering is not possible at the syscall boundary
+> (the `bpf` attr is behind a pointer the sensor does not deref), so C2
+> complements the integrity poller's `BPF_PROGRAM_LOADED` rather than replacing
+> it; watching `bpf` is higher-volume, so the rule is disable/exclusion-friendly
+> and documented as such.
+
 Promote the vectors caught only indirectly today to first-class syscall
 detections, scoped to control noise (Q4: allowlist + program-type filtering,
 medium severity, exclusion-friendly).

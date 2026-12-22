@@ -99,3 +99,50 @@ detection:
     name|re: '^(runc|crun|containerd.*|dockerd|podman|conmon|bwrap|unshare|systemd.*|nsenter|firejail|lxc.*|sandboxd|chrome|chromium|Xorg)$'
   condition: newuser and not runtime
 message: "{name} created a user namespace via unshare ({cmdline})"
+---
+id: KERNEL_MODULE_LOADED_SYSCALL
+name: Kernel module loaded via syscall (possible rootkit)
+description: >
+  init_module loads a module image straight from memory — no file on disk at
+  all — and finit_module loads one from a file descriptor; both bypass the
+  writes to /lib/modules that file-based rules watch. Legitimate module loading
+  is done by a small set of tools (udev, modprobe/insmod, a few runtimes), so a
+  direct caller outside that set is a strong kernel-rootkit / persistence signal.
+severity: high
+mitre: [T1547.006, T1014]
+syscalls: [init_module, finit_module]
+event: syscall
+detection:
+  load:
+    syscall: [init_module, finit_module]
+  loader:
+    name|re: '^(systemd-udevd|udevadm|modprobe|insmod|kmod|systemd|NetworkManager|wpa_supplicant|dockerd|containerd.*|crun|runc|libvirtd|lxc.*|kata.*|cryptsetup|mdadm|zpool|dmsetup)$'
+  condition: load and not loader
+message: "{name} loaded a kernel module via {syscall} ({cmdline})"
+---
+id: BPF_PROG_LOAD_SYSCALL
+name: BPF program loaded by syscall from an unexpected process
+description: >
+  bpf(BPF_PROG_LOAD) loads a BPF program into the kernel — the mechanism behind
+  eBPF rootkits and tracing-based evasion. perch, systemd, container runtimes
+  and observability agents do this legitimately; a load from anything else is
+  worth surfacing. The program type (tracing/LSM/kprobe) is not visible at the
+  syscall boundary, so the integrity monitor's foreign-BPF poller
+  (BPF_PROGRAM_LOADED) classifies types out of band; this rule catches the load
+  attempt in real time even if the program is detached before the next poll.
+  Note: watching bpf() emits every bpf syscall, which is higher volume on hosts
+  running heavy eBPF tooling — disable this rule (-disable BPF_PROG_LOAD_SYSCALL)
+  or add an exclusion if it is noisy in your fleet.
+severity: medium
+mitre: [T1014, T1562.001]
+syscalls: [bpf]
+event: syscall
+detection:
+  progload:
+    syscall: bpf
+    arg0: 5
+  known:
+    name|re: '^(perch|systemd.*|dockerd|containerd.*|runc|crun|cilium.*|bpftool|falco|tetragon|tracee|bpftrace|node_exporter|libvirtd|crio|cri-o|kubelet|calico.*|ovs.*|systemd-journal.*)$'
+  condition: progload and not known
+message: "{name} loaded a BPF program via bpf(BPF_PROG_LOAD) ({cmdline})"
+dedup_key: "{pid}"

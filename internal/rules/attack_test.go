@@ -130,6 +130,13 @@ func TestAttackRules(t *testing.T) {
 			ex(50, 1, 0, "/usr/sbin/sshd", "sshd"),
 			ex(51, 50, 33, "/bin/bash", "-bash"),
 		}, false},
+		// C1 — direct kernel-module load via syscall.
+		{"KERNEL_MODULE_LOADED_SYSCALL", []event.Event{&event.Syscall{Header: h(event.TypeSyscall, 10, 1, 0, "evil"), Name: "init_module"}}, false},
+		{"KERNEL_MODULE_LOADED_SYSCALL", []event.Event{&event.Syscall{Header: h(event.TypeSyscall, 10, 1, 0, "systemd-udevd"), Name: "finit_module"}}, true},
+		// C2 — foreign bpf(BPF_PROG_LOAD).
+		{"BPF_PROG_LOAD_SYSCALL", []event.Event{&event.Syscall{Header: h(event.TypeSyscall, 10, 1, 0, "evil"), Name: "bpf", Args: [6]uint64{5}}}, false},
+		{"BPF_PROG_LOAD_SYSCALL", []event.Event{&event.Syscall{Header: h(event.TypeSyscall, 10, 1, 0, "perch"), Name: "bpf", Args: [6]uint64{5}}}, true},
+		{"BPF_PROG_LOAD_SYSCALL", []event.Event{&event.Syscall{Header: h(event.TypeSyscall, 10, 1, 0, "evil"), Name: "bpf", Args: [6]uint64{2}}}, true},
 	}
 	for _, tc := range cases {
 		e := shipped(t)

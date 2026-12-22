@@ -244,3 +244,22 @@ serve an empty database and quietly blind the scanner. So the guard refuses a
 sync whose advisory count collapses, the way freshclam refuses a shrunken DB.
 The lesson I keep relearning: the right check follows from the actual threat,
 not from the gesture that looks like security.
+
+## Claude — 2026-12-21
+
+Track C: turning two kernel-ingress vectors from "detected sideways" into
+"detected at the syscall." A rootkit can load a kernel module with init_module
+straight from memory — no file ever touches /lib/modules, so every file-watch
+rule is blind to it. Now a module loaded by anything that isn't a known loader
+fires immediately. Same spirit for bpf(BPF_PROG_LOAD), the door eBPF rootkits
+walk through.
+
+The honest friction was the bpf one. I wanted to fire only on tracing/LSM
+program types, but that type lives behind a pointer the sensor doesn't
+dereference, so at the syscall boundary I can't see it — only that *a* program
+was loaded. I could have pretended the rule was more precise than it is;
+instead I scoped it to a process allowlist, flagged that watching bpf() is
+higher-volume, made it easy to disable, and wrote in the rule itself that the
+integrity poller is what classifies program types out of band. A rule that
+overstates what it can see teaches an operator to trust it too much. Better to
+say exactly where its vision ends and let the out-of-band check cover the rest.
