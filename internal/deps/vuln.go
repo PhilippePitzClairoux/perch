@@ -46,7 +46,10 @@ type VulnReport struct {
 }
 
 // severityOrder ranks severities most-serious first, for sorting findings.
-var severityOrder = map[string]int{"critical": 0, "high": 1, "medium": 2, "low": 3, "unknown": 4}
+// "none" (a real CVSS 0.0 rating) ranks below "low" but above "unknown" (which
+// means we have no rating at all); both must be listed or they would sort to
+// int-zero and float above "critical".
+var severityOrder = map[string]int{"critical": 0, "high": 1, "medium": 2, "low": 3, "none": 4, "unknown": 5}
 
 // Runner executes an external command and returns its stdout. It is injectable
 // so tests can drive the parser without a real trivy binary installed.
@@ -256,6 +259,8 @@ func normalizeSeverity(s string) string {
 		return "medium"
 	case "low":
 		return "low"
+	case "none":
+		return "none"
 	default:
 		return "unknown"
 	}

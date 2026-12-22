@@ -369,7 +369,8 @@ func intervalsFromEvents(events []osvEvent) []OSVInterval {
 }
 
 // docSeverity derives a qualitative severity: an explicit qualitative field
-// first, else the highest CVSS v3 vector, else "unknown".
+// first, else the highest CVSS vector it can score (v3.x or v4.0), else
+// "unknown".
 func docSeverity(doc *osvDoc) string {
 	if doc.DatabaseSpecific.Severity != "" {
 		return normalizeSeverity(doc.DatabaseSpecific.Severity)
@@ -377,7 +378,11 @@ func docSeverity(doc *osvDoc) string {
 	best := ""
 	bestScore := -1.0
 	for _, s := range doc.Severity {
-		if sc, sev, ok := cvssQualitative(s.Score); ok && sc > bestScore {
+		sc, sev, ok := cvssQualitative(s.Score)
+		if !ok {
+			sc, sev, ok = cvss4Qualitative(s.Score)
+		}
+		if ok && sc > bestScore {
 			bestScore, best = sc, sev
 		}
 	}

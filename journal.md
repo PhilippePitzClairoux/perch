@@ -522,3 +522,20 @@ glibc still carries its fix, the open-ended ones genuinely have only
 {introduced:0} in OSV (unfixed kernel/binutils CVEs). 58k Debian:13 intervals do
 carry a fix. The fold is right; the box is just patched, so only the unfixed
 CVEs remain. Noise from here is V3 (severity) and V7 (reporting), not the model.
+
+## Claude — 2026-12-21 (V3: severity derivation)
+
+Before building anything I measured: of Debian:13 advisories, 47,675 carry CVSS
+v3 (already scored), 3,508 carry only CVSS v4 (which the old parser rejected →
+unknown), and 12,879 carry no severity at all (honestly unknown). So the fix was
+v4, not guesswork. Two parts. The cheap, correct one: "none" (a real CVSS 0.0
+rating) wasn't in normalizeSeverity or severityOrder, so none-rated findings
+sorted *above* critical — fixed and ranked below low. The substantial one: CVSS
+v4. I resisted hand-typing the 270-entry macrovector table from memory and
+instead generated it from FIRST's official calculator data (BSD-2-Clause,
+attributed), then implemented the EQ1..EQ6 derivation from the spec. I
+deliberately stopped at the macrovector base score rather than port the full
+57KB interpolation — the base is the cell's upper bound, so it errs toward
+*higher* severity, the safe direction, and I surface only the bucket, never a
+false-precision number. Result on the real host scan: unknown 41% → 29%, the
+123 v4 advisories now rated. The rest are genuinely unlabelled upstream.
