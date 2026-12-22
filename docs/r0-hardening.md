@@ -128,15 +128,30 @@ own hashing cannot see (including pre-start).
     logged. A brand-new path is recorded silently (IMA measures new files
     constantly). Wired via `-ima` (default on with `-integrity`); a clean no-op
     where IMA is not enabled. Pure-Go sysfs read, so it also builds for the Pi.
-- **B2 · TPM PCR quote attestation.** *(Stretch.)* Behind a `tpm` build tag via
+- **B2 · TPM PCR quote attestation.** *(Done.)* Behind a `tpm` build tag via
   `github.com/google/go-tpm`. A PCR quote is the only on-box integrity source a
-  userspace rootkit cannot forge.
+  ring-0 adversary cannot forge: the attestation key never leaves the TPM.
   - Depends: none (parallel to B1).
   - Accept: produces a verifiable quote where a TPM exists; absent cleanly
     otherwise.
   - Ethos: **deliberate, isolated dependency exception** — mirrors the YARA
     precedent (build-tagged, optional). Justified: no stdlib TPM, and
-    hand-rolling TPM2 marshalling would be large and bug-prone.
+    hand-rolling TPM2 marshalling would be large and bug-prone. Verified: the
+    default binary does **not** link go-tpm (`go tool nm` clean); only the
+    `-tags tpm` build does.
+  - **Done:** `internal/attest/tpm.go` (tag `tpm`) creates an ECC-P256
+    restricted-signing attestation key under the endorsement hierarchy and
+    exposes `TPMQuoter.Quote(nonce, pcrs)` → a self-contained `TPMQuote` (AK
+    public, signed TPMS_ATTEST, ECDSA R/S) plus `VerifyQuote(quote, nonce)`,
+    which checks the signature, the nonce (anti-replay) and returns the attested
+    PCR digest — all offline, no TPM needed to verify. The verifier pins the AK
+    fingerprint and PCR digest (TOFU) and alarms on change. `perch-beacon run
+    -tpm [-tpm-device D] [-tpm-pcrs L]` folds a fresh quote into each heartbeat;
+    `OpenTPMQuoter` accepts a `/dev/tpmrm0` device or an swtpm unix socket (vTPM
+    in VMs/containers). Demonstrated end-to-end against a software TPM (swtpm):
+    quote→verify round trip, tamper and nonce-mismatch rejection, and a PCR
+    digest that changes after `PCRExtend` (so TOFU would alarm). `make
+    beacon-tpm` builds the TPM-enabled beacon.
 
 ## Track C — direct kernel-ingress detection
 
@@ -283,3 +298,7 @@ A1 → A2 / A3 / A4 → A5 → A6 · C1 → C2 · E1 → E2 · G1 → G2.
 
 **Priority order if done serially:**
 A (A1–A4) → E (E1–E3) → C → D1/D2 → B1 → F1 → G → then B2 / A5 / A6 / D3.
+
+**Progress:** A (A1–A6), B1, B2, C, D1/D2, E, F1 and G are implemented. The one
+remaining item is **D3** (slow-and-low baseline-evasion heuristic, lowest
+priority).

@@ -4,7 +4,7 @@ BEACON     := bin/perch-beacon
 BPF_SRC    := bpf/perch.bpf.c bpf/enforce.bpf.c bpf/common.h bpf/perch.h
 GEN        := internal/probe/perch_x86_bpfel.go
 
-.PHONY: all build build-yara build-pure beacon beacon-pi generate vmlinux run simulate test clean
+.PHONY: all build build-yara build-pure beacon beacon-tpm beacon-pi generate vmlinux run simulate test clean
 
 all: build
 
@@ -24,6 +24,11 @@ build-pure: $(GEN)
 # any OS/arch — in particular ARM boards where the full sensor does not run.
 beacon:
 	CGO_ENABLED=0 go build -o $(BEACON) ./cmd/perch-beacon
+
+# The beacon with TPM PCR-quote support (adds the go-tpm dependency, pure-Go).
+# Only this target links go-tpm; the default beacon stays dependency-free.
+beacon-tpm:
+	CGO_ENABLED=0 go build -tags tpm -o $(BEACON) ./cmd/perch-beacon
 
 # Cross-compile the beacon for every Raspberry Pi generation.
 beacon-pi:

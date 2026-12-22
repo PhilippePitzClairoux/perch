@@ -28,6 +28,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -82,6 +83,10 @@ func usage() {
         -ima            include a digest of the kernel IMA measurement log
         -sign-key FILE  ed25519 private key (seed) to also sign each entry
         -state FILE     persist ratchet state so a restart resumes the chain
+        -tpm            include a TPM PCR quote in each beat (build with
+                        -tags tpm; the one signal a ring-0 attacker cannot forge)
+        -tpm-device D   TPM device (default /dev/tpmrm0)
+        -tpm-pcrs L     PCR indexes to quote (default 0,1,7)
         -once           emit a single beat and exit (for testing)
 
   perch-beacon verify -seed-file FILE [options] [FILE|-]
@@ -141,12 +146,29 @@ func runBeacon(args []string) error {
 	ima := fs.Bool("ima", false, "include a digest of the kernel IMA measurement log")
 	signKey := fs.String("sign-key", "", "ed25519 private key seed file to sign entries")
 	stateFile := fs.String("state", "", "persist ratchet state here so a restart resumes the chain (0600)")
+	tpmOn := fs.Bool("tpm", false, "include a TPM PCR quote in each beat (requires a build with -tags tpm)")
+	tpmDevice := fs.String("tpm-device", "/dev/tpmrm0", "TPM resource-manager device")
+	tpmPCRs := fs.String("tpm-pcrs", "0,1,7", "comma-separated PCR indexes to quote")
 	once := fs.Bool("once", false, "emit a single heartbeat and exit")
 	fs.Parse(args)
 
 	seed, err := loadSeed(*seedFile)
 	if err != nil {
 		return err
+	}
+
+	var tpmAdd func(map[string]any) error
+	if *tpmOn {
+		pcrs, perr := parseUintCSV(*tpmPCRs)
+		if perr != nil {
+			return perr
+		}
+		add, closeFn, terr := newTPMState(*tpmDevice, pcrs)
+		if terr != nil {
+			return terr
+		}
+		tpmAdd = add
+		defer closeFn()
 	}
 	var opt attest.Options
 	if *signKey != "" {
@@ -192,7 +214,15 @@ func runBeacon(args []string) error {
 	}
 
 	files := splitCSV(*filesCSV)
-	state := func() (any, error) { return hostDigest(files, *ima), nil }
+	state := func() (any, error) {
+		d := hostDigest(files, *ima)
+		if tpmAdd != nil {
+			if err := tpmAdd(d); err != nil {
+				return nil, err
+			}
+		}
+		return d, nil
+	}
 
 	prod := attest.New(attest.Config{Interval: *interval, Chain: chain, Sink: sinks, State: state}, nil)
 
@@ -617,6 +647,24 @@ func splitCSV(s string) []string {
 		}
 	}
 	return out
+}
+
+func parseUintCSV(s string) ([]uint, error) {
+	var out []uint
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p == "" {
+			continue
+		}
+		n, err := strconv.ParseUint(p, 10, 32)
+		if err != nil {
+			return nil, fmt.Errorf("invalid PCR index %q: %w", p, err)
+		}
+		out = append(out, uint(n))
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no PCR indexes given")
+	}
+	return out, nil
 }
 
 func signalContext() (context.Context, context.CancelFunc) {

@@ -10,4 +10,6 @@ require (
 
 require github.com/hillu/go-yara/v4 v4.3.4
 
+require github.com/google/go-tpm v0.9.8
+
 tool github.com/cilium/ebpf/cmd/bpf2go

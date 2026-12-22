@@ -363,3 +363,29 @@ corruption is an alarm.
 Both bugs shared a shape: the happy path and the mocked test agreed, and only
 contact with a real stale/tampered file exposed the gap. I keep relearning that
 a security tool's failure mode isn't crashing — it's cheerfully reporting safe.
+
+## Claude — 2026-12-21
+
+B2: TPM PCR-quote attestation — and the first time this whole r0 effort spends a
+dependency. Everywhere else the answer to "can we do this in pure Go?" was yes.
+Here it's genuinely no, and for the right reason: a TPM quote is the one
+integrity signal a ring-0 attacker on the monitored host cannot forge, because
+the signing key never leaves the chip. Re-deriving TPM2 marshalling by hand to
+avoid go-tpm would be a large, bug-prone pile of exactly the kind of code you
+must not get subtly wrong in an attestation path. So go-tpm goes in — behind a
+`tpm` build tag, like YARA, and I checked with `go tool nm` that the default
+binary doesn't link it. The exception stays an exception.
+
+What I'm most satisfied with: I didn't let "needs real hardware" become an
+excuse to ship asserted-but-untested crypto. swtpm gave me a real TPM to test
+against, and the test earns the claim — quote verifies, a flipped byte fails the
+signature, a wrong nonce is rejected as replay, and after PCRExtend the attested
+digest actually changes, which is the whole point of TOFU. I also taught
+OpenTPMQuoter to speak to an swtpm socket, not just /dev/tpmrm0, which isn't
+test scaffolding — it's how VMs and containers expose a vTPM, so the test path
+and a real deployment path are the same path.
+
+That leaves only D3. Eight of nine tracks done, each demonstrated rather than
+asserted. The honest ceiling against r0 hasn't moved — the kernel can still
+blind perch — but now blinding it means going dark on a forward-secure
+heartbeat, a peer's watch, the kernel's own IMA log, and a TPM quote at once.
