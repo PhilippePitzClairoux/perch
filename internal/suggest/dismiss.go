@@ -5,19 +5,17 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
+
+	"github.com/perch/perch/internal/exclude"
 )
 
 // DismissedEntry identifies one exclusion suggestion the operator has cleared.
-// It mirrors the fields that give a Candidate its identity.
-type DismissedEntry struct {
-	Rule      string `json:"rule"`
-	Exe       string `json:"exe,omitempty"`
-	Comm      string `json:"comm,omitempty"`
-	Container string `json:"container,omitempty"`
-}
+// Without a parent, it is cleared for any.
+type DismissedEntry exclude.Suggestion
 
 // Dismissed is a persisted set of cleared suggestion identities. FromTimeline
-// filters its candidates against it, so a suggestion the operator has cleared
+// ignores the alerts they were made from, so a suggestion the operator has cleared
 // does not reappear on the next scan. The zero value is not usable; build one
 // with LoadDismissed or newDismissed.
 type Dismissed struct {
@@ -35,26 +33,18 @@ func newDismissed(es []DismissedEntry) *Dismissed {
 
 func (d *Dismissed) add(e DismissedEntry) bool {
 	k, kexe, kcomm := groupKey(e.Rule, e.Exe, e.Comm, e.Container)
+	k += "\x00" + strings.Join(e.Parent, ",")
 	if d.keys[k] {
 		return false
 	}
 	d.keys[k] = true
-	d.entries = append(d.entries, DismissedEntry{Rule: e.Rule, Exe: kexe, Comm: kcomm, Container: e.Container})
+	d.entries = append(d.entries, DismissedEntry{Rule: e.Rule, Exe: kexe, Comm: kcomm, Container: e.Container, Parent: e.Parent})
 	return true
 }
 
 // Add records a candidate as cleared and reports whether it was newly added.
 func (d *Dismissed) Add(c Candidate) bool {
-	return d.add(DismissedEntry{Rule: c.Rule, Exe: c.Exe, Comm: c.Comm, Container: c.Container})
-}
-
-// Has reports whether the candidate has been cleared. Nil-safe.
-func (d *Dismissed) Has(c Candidate) bool {
-	if d == nil {
-		return false
-	}
-	k, _, _ := groupKey(c.Rule, c.Exe, c.Comm, c.Container)
-	return d.keys[k]
+	return d.add(DismissedEntry{Rule: c.Rule, Exe: c.Exe, Comm: c.Comm, Container: c.Container, Parent: c.Parent})
 }
 
 // Len is the number of cleared suggestions. Nil-safe.

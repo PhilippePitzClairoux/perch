@@ -356,7 +356,9 @@ perch proposes exclusions for you — it never applies them on its own. When a n
 exclusion suggestion ... rule=EXEC_FROM_TMP exe=/opt/ci/runner count=25 hint="perch exclude add -rule EXEC_FROM_TMP -exe /opt/ci/runner"
 ```
 
-For a full report, `exclude suggest` mines the timeline file (so `-timeline` must be or have been enabled) and lists every `(rule, program)` pair that fired at least `-min` times, skipping anything already covered by the current exclusions:
+A suggestion is limited to the parent processes that caused the alert that often themselves, up to three. If `make` started a program 500 times and `nginx` twice, it covers `make`, and the program still alerts when `nginx` starts it. A parent is given by its path, or by its name if it is a script and perch only knows the path of its interpreter. The suggestion covers any parent only if there are more of them, none of which stands out, or if perch does not know them; it says so then. Clearing or accepting a suggestion settles it for the parents it lists, so another parent can bring up a new one.
+
+For a full report, `exclude suggest` mines the timeline file (so `-timeline` must be or have been enabled) and lists every `(rule, program)` pair that fired at least `-min` times, with the parent processes it keeps coming from, skipping anything already covered by the current exclusions:
 
 ```sh
 sudo ./bin/perch exclude suggest -min 25            # review candidates

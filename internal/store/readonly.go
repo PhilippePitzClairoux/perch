@@ -21,13 +21,18 @@ func IsLogDir(dir string) bool {
 // mini-databases, oldest-first by default. It never creates or modifies a file,
 // which is what the offline `report`/`suggest` readers need.
 func ScanLogDir(dir string, newestFirst bool, fn func(rec []byte) bool) error {
+	return ScanLogDirKind(dir, "", newestFirst, fn)
+}
+
+// ScanLogDirKind is ScanLogDir for the records of one kind ("" for all).
+func ScanLogDirKind(dir, kind string, newestFirst bool, fn func(rec []byte) bool) error {
 	live := filepath.Join(dir, logFileName)
 	archives, _ := filepath.Glob(filepath.Join(dir, archiveDir, "seg-*"+archiveExt))
 	sort.Strings(archives)
 
 	order := "ASC"
 	scan := func(db *sql.DB) bool {
-		cont, _ := scanDB(db, order, fn)
+		cont, _ := scanDB(db, kind, order, fn)
 		return cont
 	}
 	if newestFirst {

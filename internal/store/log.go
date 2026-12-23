@@ -288,7 +288,7 @@ func (l *Log) Scan(newestFirst bool, fn func(rec []byte) bool) error {
 		// newest archive first
 		sort.Sort(sort.Reverse(sort.StringSlice(archives)))
 	}
-	cont, err := scanDB(db, order, fn)
+	cont, err := scanDB(db, "", order, fn)
 	if err != nil || !cont {
 		return err
 	}
@@ -297,7 +297,7 @@ func (l *Log) Scan(newestFirst bool, fn func(rec []byte) bool) error {
 		if err != nil {
 			continue
 		}
-		cont, err = scanDB(adb, order, fn)
+		cont, err = scanDB(adb, "", order, fn)
 		adb.Close()
 		cleanup()
 		if err != nil {
@@ -310,8 +310,12 @@ func (l *Log) Scan(newestFirst bool, fn func(rec []byte) bool) error {
 	return nil
 }
 
-func scanDB(db *sql.DB, order string, fn func([]byte) bool) (bool, error) {
-	rows, err := db.Query(`SELECT raw FROM events ORDER BY seq ` + order)
+func scanDB(db *sql.DB, kind, order string, fn func([]byte) bool) (bool, error) {
+	where, args := "", []any{}
+	if kind != "" {
+		where, args = "WHERE kind = ? ", []any{kind}
+	}
+	rows, err := db.Query(`SELECT raw FROM events `+where+`ORDER BY seq `+order, args...)
 	if err != nil {
 		return true, nil // a cold/corrupt archive should not abort the whole scan
 	}

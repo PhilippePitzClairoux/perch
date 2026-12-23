@@ -1301,7 +1301,7 @@ let editIndex = null;
 // the exclusion settles it, even if it was changed in the form.
 let formSuggestion = null;
 function sameSuggestion(a, b) {
-  return !!a && !!b && ["rule", "exe", "comm", "container"].every((k) => (a[k] || "") === (b[k] || ""));
+  return !!a && !!b && ["rule", "exe", "comm", "container", "parent"].every((k) => String(a[k] || "") === String(b[k] || ""));
 }
 function setFormSuggestion(c) {
   formSuggestion = c;
@@ -1319,6 +1319,7 @@ function fillFromSuggestion(c) {
   $("xExe").value = c.exe || "";
   $("xComm").value = c.exe ? "" : (c.comm || "");
   $("xContainer").value = c.container || "";
+  $("xParent").value = (c.parent || []).join(", ");
   setFormSuggestion(c);
   $("exclForm").scrollIntoView({ block: "start" });
   $("xReason").focus();
@@ -1407,8 +1408,12 @@ async function loadSuggestions() {
     const prog = el("div", "sugg-prog", (c.exe || ("comm:" + (c.comm || "?"))) + (c.container ? " in " + c.container : ""));
     if (c.members && c.members.length) prog.title = c.members.join("\n");
     card.appendChild(prog);
+    const parents = c.parent || [];
+    if (parents.length) prog.appendChild(el("div", "muted", "started by " + parents.join(" or ")));
+    else if (c.parents) prog.appendChild(el("div", "muted", "started by any process (" + c.parents + " seen)"));
     let count = c.count + " alerts";
     if (c.members && c.members.length) count += " · " + c.members.length + " paths";
+    if (c.other) count += " · " + c.other + " more from other parents stay";
     card.appendChild(el("div", "sugg-count", count));
     const add = el("button", "mini", "exclude");
     add.title = "add this exclusion as suggested";
@@ -1417,6 +1422,7 @@ async function loadSuggestions() {
       const body = { reason: "suggested from " + c.count + " alerts", rules: [c.rule] };
       if (c.exe) body.exe = [c.exe]; else if (c.comm) body.comm = [c.comm];
       if (c.container) body.container = [c.container];
+      if (parents.length) body.parent = parents;
       const [ok, msg] = await post("/api/exclusions", body);
       if (ok) { xMsg("added exclusion for " + c.rule, true); if (sameSuggestion(c, formSuggestion)) clearExclForm(); loadExclusions(); }
       else { xMsg(msg, false); add.disabled = false; }
@@ -1428,6 +1434,7 @@ async function loadSuggestions() {
       const body = { rule: c.rule };
       if (c.exe) body.exe = c.exe; else if (c.comm) body.comm = c.comm;
       if (c.container) body.container = c.container;
+      if (parents.length) body.parent = parents;
       const [ok, msg] = await post("/api/suggestions/dismiss", body);
       if (ok) { xMsg("cleared suggestion for " + c.rule, true); if (sameSuggestion(c, formSuggestion)) clearExclForm(); loadSuggestions(); }
       else { xMsg(msg, false); clr.disabled = false; }
@@ -1798,8 +1805,8 @@ $("exclForm").addEventListener("submit", async (ev) => {
   const updating = editIndex !== null;
   if (updating) e.replace_index = editIndex;
   if (formSuggestion) {
-    const { rule, exe, comm, container } = formSuggestion;
-    e.suggestions = [{ rule, exe, comm, container }];
+    const { rule, exe, comm, container, parent } = formSuggestion;
+    e.suggestions = [{ rule, exe, comm, container, parent }];
   }
   $("xAdd").disabled = true;
   const [ok, msg] = await post("/api/exclusions", e);

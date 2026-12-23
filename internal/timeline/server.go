@@ -1049,12 +1049,9 @@ func (s *Server) handleSuggestionDismiss(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req struct {
-		Rule      string `json:"rule"`
-		Exe       string `json:"exe"`
-		Comm      string `json:"comm"`
-		Container string `json:"container"`
-		All       bool   `json:"all"`
-		Reset     bool   `json:"reset"`
+		exclude.Suggestion
+		All   bool `json:"all"`
+		Reset bool `json:"reset"`
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -1092,7 +1089,7 @@ func (s *Server) handleSuggestionDismiss(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	case req.Rule != "":
-		if dis.Add(suggest.Candidate{Rule: req.Rule, Exe: req.Exe, Comm: req.Comm, Container: req.Container}) {
+		if dis.Add(suggest.Candidate{Rule: req.Rule, Exe: req.Exe, Comm: req.Comm, Container: req.Container, Parent: req.Parent}) {
 			added++
 		}
 	default:

@@ -19,6 +19,7 @@ import (
 	"sync"
 	"text/tabwriter"
 	"time"
+	"unicode"
 
 	"github.com/perch/perch/internal/browser"
 	"github.com/perch/perch/internal/clamav"
@@ -460,6 +461,31 @@ func nonEmpty(a, b string) string {
 
 // ------------------------------------------------------------- exclusions
 
+// excludeCommand returns the command line that adds a suggestion. The names in
+// it may be chosen by a hostile process, so they are quoted for the shell.
+func excludeCommand(c suggest.Candidate) string {
+	cmd := "perch exclude add"
+	add := func(name, v string) {
+		if v == "" {
+			return
+		}
+		if strings.ContainsFunc(v, func(r rune) bool {
+			return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_-./:,@+", r)
+		}) {
+			v = "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
+		}
+		cmd += " -" + name + " " + v
+	}
+	add("rule", c.Rule)
+	add("exe", c.Exe)
+	if c.Exe == "" {
+		add("comm", c.Comm)
+	}
+	add("parent", strings.Join(c.Parent, ","))
+	add("container", c.Container)
+	return cmd
+}
+
 func runExclude(args []string) error {
 	fs := flag.NewFlagSet("exclude", flag.ExitOnError)
 	stateDir := fs.String("state-dir", defaultStateDir, "state directory")
@@ -632,7 +658,7 @@ func runExclude(args []string) error {
 			return nil
 		}
 		tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(tw, "RULE\tPROGRAM\tCOUNT\tFIRST\tLAST")
+		fmt.Fprintln(tw, "RULE\tPROGRAM\tPARENT\tCOUNT\tFIRST\tLAST")
 		for _, c := range cands {
 			prog := c.Exe
 			if prog == "" {
@@ -644,7 +670,16 @@ func runExclude(args []string) error {
 			if len(c.Members) > 0 {
 				prog = fmt.Sprintf("%s (%d paths)", prog, len(c.Members))
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\n", c.Rule, prog, c.Count,
+			parent := strings.Join(c.Parent, ", ")
+			if parent == "" {
+				parent = "any"
+				if c.Parents > 0 {
+					parent = fmt.Sprintf("any (%d seen)", c.Parents)
+				}
+			} else if c.Other > 0 {
+				parent += fmt.Sprintf(" (not %d alerts from others)", c.Other)
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\t%s\n", c.Rule, prog, parent, c.Count,
 				c.First.Format("2006-01-02 15:04"), c.Last.Format("2006-01-02 15:04"))
 		}
 		tw.Flush()

@@ -8,11 +8,14 @@ package suggest
 
 import (
 	"bufio"
+	"cmp"
 	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -35,11 +38,18 @@ type Candidate struct {
 	Exe  string `json:"exe,omitempty"`
 	Comm string `json:"comm,omitempty"`
 	// Container is the image the alerts came from; empty on the host.
-	Container string    `json:"container,omitempty"`
-	Members   []string  `json:"members,omitempty"`
-	Count     int       `json:"count"`
-	First     time.Time `json:"first"`
-	Last      time.Time `json:"last"`
+	Container string `json:"container,omitempty"`
+	// Parent lists the parent processes the alerts keep coming from, as in an
+	// exclusion. It is empty if they come from all over, or are unknown.
+	Parent  []string `json:"parent,omitempty"`
+	Members []string `json:"members,omitempty"`
+	Count   int      `json:"count"`
+	// Other counts the alerts from other parents, which are not covered.
+	Other int `json:"other,omitempty"`
+	// Parents is how many parents were seen, if Parent is empty.
+	Parents int       `json:"parents,omitempty"`
+	First   time.Time `json:"first"`
+	Last    time.Time `json:"last"`
 }
 
 // Exclusion renders the candidate as an exclusion entry.
@@ -61,6 +71,7 @@ func (c Candidate) Exclusion() exclude.Exclusion {
 	if c.Container != "" {
 		e.Container = []string{c.Container}
 	}
+	e.Parent = c.Parent
 	return e
 }
 
@@ -97,8 +108,135 @@ func imageOf(c *event.Containment) (image string, ok bool) {
 type agg struct {
 	rule, exe, comm string
 	container       string
-	count           int
-	first, last     time.Time
+	parents         map[string]*tally // "" for unknown
+}
+
+type tally struct {
+	count       int
+	first, last time.Time
+}
+
+func (t *tally) merge(o *tally) {
+	if t.count == 0 || o.first.Before(t.first) {
+		t.first = o.first
+	}
+	if o.last.After(t.last) {
+		t.last = o.last
+	}
+	t.count += o.count
+}
+
+func newAgg(rule, exe, comm, image string) *agg {
+	return &agg{rule: rule, exe: exe, comm: comm, container: image, parents: map[string]*tally{}}
+}
+
+func (g *agg) add(parent string, at time.Time) {
+	t := g.parents[parent]
+	if t == nil {
+		t = &tally{}
+		g.parents[parent] = t
+	}
+	t.merge(&tally{1, at, at})
+}
+
+// maxParents is how many parents a suggestion lists before it covers any.
+const maxParents = 3
+
+// parentValue returns how to name a parent in an exclusion, "" if unknown. That
+// is its path, or for a script its name, as the path is just the interpreter's.
+func parentValue(p detect.ProcInfo) string {
+	v := p.Exe
+	if v == "" || detect.IsInterpreter(v) && !detect.IsInterpreter(p.Comm) && !strings.HasPrefix(path.Base(v), p.Comm) {
+		v = p.Comm
+		if strings.Contains(v, "/") { // would be taken for a path
+			return ""
+		}
+	}
+	// A process can choose its name. It must not become a wildcard or a list.
+	if strings.ContainsAny(v, "*,") || strings.TrimSpace(v) != v {
+		return ""
+	}
+	return v
+}
+
+// chooseParents decides which parents a suggestion made from groups is for: the
+// ones that cause min alerts each. all means any parent. ok is false if there
+// is not enough to go by yet.
+func chooseParents(groups []*agg, min int) (parents []string, all, ok bool) {
+	counts := map[string]int{}
+	total, most := 0, 0
+	for _, g := range groups {
+		for p, t := range g.parents {
+			counts[p] += t.count
+			total += t.count
+			if p != "" {
+				most = max(most, counts[p])
+			}
+		}
+	}
+	if total < min {
+		return nil, false, false
+	}
+	known := 0
+	for p, n := range counts {
+		if p == "" {
+			continue
+		}
+		known++
+		if n >= min {
+			parents = append(parents, p)
+		}
+	}
+	sort.Strings(parents)
+	switch {
+	case len(parents) > maxParents:
+		return nil, true, true
+	case len(parents) > 0:
+		return parents, false, true
+	}
+	// No single one stands out: started from all over, or it is not known.
+	return nil, true, counts[""] >= min || known > maxParents && 2*most <= total
+}
+
+// candidate makes a suggestion from the alerts of one rule and image, about one
+// program or several in a common directory.
+func candidate(groups []*agg, min int) (Candidate, bool) {
+	parents, all, ok := chooseParents(groups, min)
+	if !ok {
+		return Candidate{}, false
+	}
+	c := Candidate{Rule: groups[0].rule, Comm: groups[0].comm, Container: groups[0].container, Parent: parents}
+	var sum tally
+	seen := map[string]bool{}
+	var paths []string
+	for _, g := range groups {
+		covered := false
+		for p, t := range g.parents {
+			if p != "" {
+				seen[p] = true
+			}
+			if !all && !slices.Contains(parents, p) {
+				c.Other += t.count
+				continue
+			}
+			sum.merge(t)
+			covered = true
+		}
+		if covered && g.exe != "" {
+			paths = append(paths, g.exe)
+		}
+	}
+	c.Count, c.First, c.Last = sum.count, sum.first, sum.last
+	if all {
+		c.Parents = len(seen)
+	}
+	if len(paths) == 1 {
+		c.Exe = paths[0]
+	} else if len(paths) > 1 {
+		sort.Strings(paths)
+		c.Exe, c.Members = commonDir(paths)+"/*", paths
+	}
+	return c, true
 }
 
 func groupKey(rule, exe, comm, container string) (string, string, string) {
@@ -134,8 +272,13 @@ func FromTimeline(path string, min int, cur *exclude.Set, dis *Dismissed) ([]Can
 	for _, e := range cur.List() {
 		settled = append(settled, e.Suggestions...)
 	}
+	if dis != nil {
+		for _, e := range dis.entries {
+			settled = append(settled, exclude.Suggestion(e))
+		}
+	}
 	groups := map[string]*agg{}
-	tally := func(line []byte) {
+	record := func(line []byte) {
 		if len(line) == 0 {
 			return
 		}
@@ -154,28 +297,23 @@ func FromTimeline(path string, min int, cur *exclude.Set, dis *Dismissed) ([]Can
 		// Skip if an existing exclusion would already cover this alert.
 		alert := detect.Alert{PID: a.Raw.PID, AncestryInfo: a.Raw.Ancestry}
 		parent, _ := alert.Parent()
-		if ok, _ := cur.Match(exclude.Subject{Rule: a.Type, Comm: a.Comm, Exe: exe, Container: a.Container,
-			ParentComm: parent.Comm, ParentExe: parent.Exe}); ok {
+		subj := exclude.Subject{Rule: a.Type, Comm: a.Comm, Exe: exe, Container: a.Container,
+			ParentComm: parent.Comm, ParentExe: parent.Exe}
+		if ok, _ := cur.Match(subj); ok {
 			return
 		}
 		for _, s := range settled {
-			if s.Covers(a.Type, exe, a.Comm, image) {
+			if s.Covers(subj, image) {
 				return
 			}
 		}
 		k, kexe, kcomm := groupKey(a.Type, exe, a.Comm, image)
 		g := groups[k]
 		if g == nil {
-			g = &agg{rule: a.Type, exe: kexe, comm: kcomm, container: image, first: a.Time}
+			g = newAgg(a.Type, kexe, kcomm, image)
 			groups[k] = g
 		}
-		g.count++
-		if a.Time.After(g.last) {
-			g.last = a.Time
-		}
-		if g.first.IsZero() || a.Time.Before(g.first) {
-			g.first = a.Time
-		}
+		g.add(parentValue(parent), a.Time)
 	}
 
 	// A directory is the embedded segmented store; a file is legacy NDJSON.
@@ -184,7 +322,7 @@ func FromTimeline(path string, min int, cur *exclude.Set, dis *Dismissed) ([]Can
 		if !ok {
 			return nil, fmt.Errorf("%s is not a perch timeline store", path)
 		}
-		if err := store.ScanLogDir(logDir, false, func(line []byte) bool { tally(line); return true }); err != nil {
+		if err := store.ScanLogDirKind(logDir, "alert", false, func(line []byte) bool { record(line); return true }); err != nil {
 			return nil, err
 		}
 	} else {
@@ -207,7 +345,7 @@ func FromTimeline(path string, min int, cur *exclude.Set, dis *Dismissed) ([]Can
 		sc := bufio.NewScanner(src)
 		sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
 		for sc.Scan() {
-			tally(sc.Bytes())
+			record(sc.Bytes())
 		}
 		if err := sc.Err(); err != nil {
 			return nil, err
@@ -233,30 +371,18 @@ func FromTimeline(path string, min int, cur *exclude.Set, dis *Dismissed) ([]Can
 	}
 	var cands []Candidate
 	for _, k := range ruleOrder {
-		cands = append(cands, groupByCommonPath(byRule[k])...)
+		cands = append(cands, groupByCommonPath(byRule[k], min)...)
 	}
 	for _, a := range commAggs {
-		cands = append(cands, Candidate{Rule: a.rule, Comm: a.comm, Container: a.container,
-			Count: a.count, First: a.first, Last: a.last})
+		if c, ok := candidate([]*agg{a}, min); ok {
+			cands = append(cands, c)
+		}
 	}
-
-	var out []Candidate
-	for _, c := range cands {
-		if c.Count < min { // below the repeat threshold (grouped count counts)
-			continue
-		}
-		if dis.Has(c) { // operator cleared this one
-			continue
-		}
-		out = append(out, c)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Count != out[j].Count {
-			return out[i].Count > out[j].Count
-		}
-		return out[i].Rule < out[j].Rule
+	sort.Slice(cands, func(i, j int) bool {
+		a, b := cands[i], cands[j]
+		return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(a.Rule, b.Rule), cmp.Compare(a.Exe+a.Comm, b.Exe+b.Comm)) < 0
 	})
-	return out, nil
+	return cands, nil
 }
 
 // groupByCommonPath merges per-exe aggregates for one rule and image into a single prefix
@@ -265,8 +391,7 @@ func FromTimeline(path string, min int, cur *exclude.Set, dis *Dismissed) ([]Can
 // feature uses, so the prefix can never widen into a shared directory like
 // "/usr/bin" or "/home/<user>/.local/share"). Paths that do not group stay as
 // exact-path candidates.
-func groupByCommonPath(exeAggs []*agg) []Candidate {
-	rule, container := exeAggs[0].rule, exeAggs[0].container
+func groupByCommonPath(exeAggs []*agg, min int) []Candidate {
 	anchors := map[string][]*agg{}
 	order := []string{}
 	for _, a := range exeAggs {
@@ -284,30 +409,20 @@ func groupByCommonPath(exeAggs []*agg) []Candidate {
 		grp := anchors[anchor]
 		if len(grp) >= 2 {
 			paths := make([]string, 0, len(grp))
-			total := 0
-			var first, last time.Time
 			for _, a := range grp {
 				paths = append(paths, a.exe)
-				total += a.count
-				if first.IsZero() || a.first.Before(first) {
-					first = a.first
-				}
-				if a.last.After(last) {
-					last = a.last
-				}
 			}
-			sort.Strings(paths)
 			if prefix := commonDir(paths); prefix != "" && !broadDir(prefix) {
-				out = append(out, Candidate{
-					Rule: rule, Container: container, Exe: prefix + "/*", Members: paths,
-					Count: total, First: first, Last: last,
-				})
+				if c, ok := candidate(grp, min); ok {
+					out = append(out, c)
+				}
 				continue
 			}
 		}
 		for _, a := range grp { // singleton, or no safe shared prefix
-			out = append(out, Candidate{Rule: rule, Container: container, Exe: a.exe,
-				Count: a.count, First: a.first, Last: a.last})
+			if c, ok := candidate([]*agg{a}, min); ok {
+				out = append(out, c)
+			}
 		}
 	}
 	return out
@@ -317,7 +432,7 @@ func groupByCommonPath(exeAggs []*agg) []Candidate {
 // (rule, program) pair once, when it crosses the threshold.
 type Tracker struct {
 	mu        sync.Mutex
-	counts    map[string]int
+	groups    map[string]*agg
 	suggested map[string]bool
 	threshold int
 }
@@ -325,28 +440,38 @@ type Tracker struct {
 // NewTracker returns a live tracker that suggests a pair after it has fired
 // threshold times (<=0 disables).
 func NewTracker(threshold int) *Tracker {
-	return &Tracker{counts: map[string]int{}, suggested: map[string]bool{}, threshold: threshold}
+	return &Tracker{groups: map[string]*agg{}, suggested: map[string]bool{}, threshold: threshold}
 }
 
 // Observe records one alert and returns a Candidate exactly once, when the
 // (rule, program) pair first crosses the threshold. Nil-safe.
-func (t *Tracker) Observe(rule, exe, comm string, ct *event.Containment, at time.Time) (Candidate, bool) {
-	image, ok := imageOf(ct)
-	if t == nil || t.threshold <= 0 || !suggestable(rule) || !ok {
+func (t *Tracker) Observe(a *detect.Alert) (Candidate, bool) {
+	if t == nil || t.threshold <= 0 {
+		return Candidate{}, false
+	}
+	image, ok := imageOf(a.Container)
+	if !ok || !suggestable(a.Rule.ID) {
 		return Candidate{}, false
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	k, kexe, kcomm := groupKey(rule, exe, comm, image)
+	k, kexe, kcomm := groupKey(a.Rule.ID, a.Exe, a.Comm, image)
 	if t.suggested[k] {
 		return Candidate{}, false
 	}
-	t.counts[k]++
-	if t.counts[k] < t.threshold {
-		return Candidate{}, false
+	g := t.groups[k]
+	if g == nil {
+		g = newAgg(a.Rule.ID, kexe, kcomm, image)
+		t.groups[k] = g
 	}
-	t.suggested[k] = true
-	return Candidate{Rule: rule, Exe: kexe, Comm: kcomm, Container: image, Count: t.counts[k], Last: at}, true
+	parent, _ := a.Parent()
+	g.add(parentValue(parent), a.Time)
+	c, ok := candidate([]*agg{g}, t.threshold)
+	if ok {
+		t.suggested[k] = true
+		delete(t.groups, k)
+	}
+	return c, ok
 }
 
 func itoa(n int) string {

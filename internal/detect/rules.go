@@ -92,6 +92,10 @@ func imageName(s string) string {
 	return strings.TrimRight(s, "0123456789.")
 }
 
+// IsInterpreter reports whether name, a path or a process name, is a shell or
+// another program that runs scripts.
+func IsInterpreter(name string) bool { return isShell(name) || isInterpreter(name) }
+
 func isShell(name string) bool { return shells[imageName(name)] }
 func isInterpreter(name string) bool {
 	return interpreters[imageName(name)] || interpreters[filepath.Base(name)]

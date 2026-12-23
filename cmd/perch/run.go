@@ -690,18 +690,10 @@ func runMonitor(args []string) error {
 				continue // suppressed: no response
 			}
 			printer.Alert(a)
-			if c, ok := sugg.Observe(a.Rule.ID, a.Exe, a.Comm, a.Container, a.Time); ok {
-				hint := "perch exclude add -rule " + c.Rule
-				if c.Exe != "" {
-					hint += " -exe " + c.Exe
-				} else {
-					hint += " -comm " + c.Comm
-				}
-				if c.Container != "" {
-					hint += " -container " + c.Container
-				}
+			if c, ok := sugg.Observe(&a); ok {
+				hint := excludeCommand(c)
 				slog.Info("exclusion suggestion: rule keeps firing for one program; review and run the hint if benign",
-					"rule", c.Rule, "exe", c.Exe, "comm", c.Comm, "count", c.Count, "hint", hint)
+					"rule", c.Rule, "exe", c.Exe, "comm", c.Comm, "parent", c.Parent, "count", c.Count, "hint", hint)
 			}
 			for _, act := range resp.OnAlert(a) {
 				printer.Record("response", act.String(), act)

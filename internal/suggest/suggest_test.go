@@ -3,10 +3,12 @@ package suggest
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/perch/perch/internal/detect"
 	"github.com/perch/perch/internal/exclude"
 )
 
@@ -190,24 +192,24 @@ func TestTrackerFiresOnce(t *testing.T) {
 	tr := NewTracker(3)
 	now := time.Now()
 	for i := 0; i < 2; i++ {
-		if _, ok := tr.Observe("TMP_EXEC", "/tmp/app", "app", nil, now); ok {
+		if _, ok := tr.Observe(&detect.Alert{Rule: detect.Meta{ID: "TMP_EXEC"}, Exe: "/tmp/app", Comm: "app", Time: now}); ok {
 			t.Fatalf("fired early at i=%d", i)
 		}
 	}
-	c, ok := tr.Observe("TMP_EXEC", "/tmp/app", "app", nil, now)
+	c, ok := tr.Observe(&detect.Alert{Rule: detect.Meta{ID: "TMP_EXEC"}, Exe: "/tmp/app", Comm: "app", Time: now})
 	if !ok || c.Count != 3 {
 		t.Fatalf("expected a suggestion at threshold, got ok=%v %+v", ok, c)
 	}
-	if _, ok := tr.Observe("TMP_EXEC", "/tmp/app", "app", nil, now); ok {
+	if _, ok := tr.Observe(&detect.Alert{Rule: detect.Meta{ID: "TMP_EXEC"}, Exe: "/tmp/app", Comm: "app", Time: now}); ok {
 		t.Fatal("must suggest a pair only once")
 	}
 	// A never-suggestable rule never fires.
 	tr2 := NewTracker(1)
-	if _, ok := tr2.Observe("SELF_PROTECTION_MAP_TAMPERED", "/x", "x", nil, now); ok {
+	if _, ok := tr2.Observe(&detect.Alert{Rule: detect.Meta{ID: "SELF_PROTECTION_MAP_TAMPERED"}, Exe: "/x", Comm: "x", Time: now}); ok {
 		t.Fatal("self-protection must never be suggested")
 	}
 	// A disabled tracker never fires.
-	if _, ok := NewTracker(0).Observe("TMP_EXEC", "/tmp/app", "app", nil, now); ok {
+	if _, ok := NewTracker(0).Observe(&detect.Alert{Rule: detect.Meta{ID: "TMP_EXEC"}, Exe: "/tmp/app", Comm: "app", Time: now}); ok {
 		t.Fatal("threshold 0 disables suggestions")
 	}
 }
@@ -245,5 +247,109 @@ func TestAppliedSuggestionIsSettled(t *testing.T) {
 	e.KeepSuggestions()
 	if len(get(e)) != 1 {
 		t.Error("settled by an exclusion for another rule")
+	}
+}
+
+func alertFrom(rule, exe, pcomm, pexe string, n int) string {
+	p := ""
+	if pcomm != "" {
+		p = `,"ancestry_info":[{"pid":7,"comm":"x"},{"pid":6,"comm":"` + pcomm + `","exe":"` + pexe + `"}]`
+	}
+	return strings.Repeat(`{"kind":"alert","type":"`+rule+`","comm":"x","raw":{"pid":7,"exe":"`+exe+`"`+p+"}}\n", n)
+}
+
+func TestParents(t *testing.T) {
+	const x = "/opt/app/x"
+	mk := alertFrom("R", x, "make", "/usr/bin/make", 20)
+	scattered := ""
+	for _, p := range []string{"a", "b", "c", "d", "e", "f"} {
+		scattered += alertFrom("R", x, p, "/usr/bin/"+p, 3)
+	}
+	for _, c := range []struct {
+		name, lines string
+		want        []Candidate
+	}{
+		{"one", mk, []Candidate{{Exe: x, Parent: []string{"/usr/bin/make"}, Count: 20}}},
+		{"rare other one", mk + alertFrom("R", x, "nginx", "/usr/sbin/nginx", 2),
+			[]Candidate{{Exe: x, Parent: []string{"/usr/bin/make"}, Count: 20, Other: 2}}},
+		{"two", mk + alertFrom("R", x, "ninja", "/usr/bin/ninja", 10),
+			[]Candidate{{Exe: x, Parent: []string{"/usr/bin/make", "/usr/bin/ninja"}, Count: 30}}},
+		{"script", alertFrom("R", x, "backup.sh", "/usr/bin/bash", 10), []Candidate{{Exe: x, Parent: []string{"backup.sh"}, Count: 10}}},
+		{"shell", alertFrom("R", x, "sh", "/usr/bin/bash", 10), []Candidate{{Exe: x, Parent: []string{"/usr/bin/bash"}, Count: 10}}},
+		{"everywhere", scattered, []Candidate{{Exe: x, Count: 18, Parents: 6}}},
+		{"not enough yet", alertFrom("R", x, "make", "/usr/bin/make", 9) + alertFrom("R", x, "nginx", "/usr/sbin/nginx", 2), nil},
+		{"unknown", alertFrom("R", x, "", "", 10), []Candidate{{Exe: x, Count: 10}}},
+		{"wildcard as a name", alertFrom("R", x, "*", "/usr/bin/bash", 10), []Candidate{{Exe: x, Count: 10}}},
+		{"directory", alertFrom("R", "/opt/app/a", "make", "/usr/bin/make", 6) + alertFrom("R", "/opt/app/b", "make", "/usr/bin/make", 6) +
+			alertFrom("R", "/opt/app/c", "nginx", "/usr/sbin/nginx", 1),
+			[]Candidate{{Exe: "/opt/app/*", Members: []string{"/opt/app/a", "/opt/app/b"}, Parent: []string{"/usr/bin/make"}, Count: 12, Other: 1}}},
+	} {
+		got, err := FromTimeline(writeTimeline(t, strings.TrimSpace(c.lines)), 10, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range got {
+			got[i].First, got[i].Last = time.Time{}, time.Time{}
+		}
+		for i := range c.want {
+			c.want[i].Rule = "R"
+		}
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s:\n got %+v\nwant %+v", c.name, got, c.want)
+		}
+	}
+}
+
+// Accepting or clearing a suggestion for one parent leaves the others open.
+func TestSettledPerParent(t *testing.T) {
+	path := writeTimeline(t, strings.TrimSpace(alertFrom("R", "/opt/app/x", "make", "/usr/bin/make", 20)))
+	first, err := FromTimeline(path, 10, nil, nil)
+	if err != nil || len(first) != 1 {
+		t.Fatal(first, err)
+	}
+	dis := newDismissed(nil)
+	dis.Add(first[0])
+	dpath := filepath.Join(t.TempDir(), "d.json")
+	if err := SaveDismissed(dpath, dis); err != nil {
+		t.Fatal(err)
+	}
+	if dis, err = LoadDismissed(dpath); err != nil {
+		t.Fatal(err)
+	}
+	accepted := exclude.NewSet([]exclude.Exclusion{first[0].Exclusion()})
+	later := writeTimeline(t, strings.TrimSpace(alertFrom("R", "/opt/app/x", "make", "/usr/bin/make", 30)+
+		alertFrom("R", "/opt/app/x", "nginx", "/usr/sbin/nginx", 10)))
+	for name, get := range map[string]func(string) ([]Candidate, error){
+		"accepted": func(p string) ([]Candidate, error) { return FromTimeline(p, 10, accepted, nil) },
+		"cleared":  func(p string) ([]Candidate, error) { return FromTimeline(p, 10, nil, dis) },
+	} {
+		if c, _ := get(path); len(c) != 0 {
+			t.Errorf("%s: still suggested: %+v", name, c)
+		}
+		if c, _ := get(later); len(c) != 1 || !reflect.DeepEqual(c[0].Parent, []string{"/usr/sbin/nginx"}) || c[0].Count != 10 {
+			t.Errorf("%s: got %+v", name, c)
+		}
+	}
+	// Cleared by an older perch, which knew no parents.
+	old := newDismissed([]DismissedEntry{{Rule: "R", Exe: "/opt/app/x"}})
+	if c, _ := FromTimeline(later, 10, nil, old); len(c) != 0 {
+		t.Errorf("cleared for any parent, but got %+v", c)
+	}
+}
+
+func TestTrackerParent(t *testing.T) {
+	tr := NewTracker(5)
+	see := func(parent string) (Candidate, bool) {
+		return tr.Observe(&detect.Alert{Rule: detect.Meta{ID: "R"}, PID: 7, Exe: "/opt/x",
+			AncestryInfo: []detect.ProcInfo{{PID: 7}, {PID: 6, Comm: parent, Exe: "/usr/bin/" + parent}}})
+	}
+	see("nginx")
+	for range 4 {
+		if c, ok := see("make"); ok {
+			t.Fatalf("too early: %+v", c)
+		}
+	}
+	if c, ok := see("make"); !ok || c.Count != 5 || c.Other != 1 || !reflect.DeepEqual(c.Parent, []string{"/usr/bin/make"}) {
+		t.Errorf("got %+v, %v", c, ok)
 	}
 }

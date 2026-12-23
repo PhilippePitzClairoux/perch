@@ -50,17 +50,22 @@ type Suggestion struct {
 	Exe       string `yaml:"exe,omitempty" json:"exe,omitempty"` // glob
 	Comm      string `yaml:"comm,omitempty" json:"comm,omitempty"`
 	Container string `yaml:"container,omitempty" json:"container,omitempty"` // image
+	// Parent is as in Exclusion; empty if the suggestion is for any parent.
+	Parent []string `yaml:"parent,omitempty" json:"parent,omitempty"`
 }
 
 // Covers reports whether an alert is one the suggestion was made from.
-func (s Suggestion) Covers(rule, exe, comm, image string) bool {
-	if s.Rule != rule || s.Container != image {
+func (s Suggestion) Covers(a Subject, image string) bool {
+	if s.Rule != a.Rule || s.Container != image {
+		return false
+	}
+	if len(s.Parent) > 0 && !slices.ContainsFunc(s.Parent, a.hasParent) {
 		return false
 	}
 	if s.Exe != "" {
-		return event.Glob(s.Exe, exe)
+		return event.Glob(s.Exe, a.Exe)
 	}
-	return exe == "" && s.Comm == comm
+	return a.Exe == "" && s.Comm == a.Comm
 }
 
 // KeepSuggestions drops suggestions about rules the exclusion does not cover:

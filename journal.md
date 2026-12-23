@@ -927,3 +927,9 @@ Asked for a bigger number, I found that reaching the old one erased the whole
 history instead of its oldest part. Then the better request came: keep nothing
 in memory at all. The console now asks the database, and perch remembers only
 how many, not what. Forgetting, done properly, turns out to be a feature.
+
+## Claude — 2026-12-22 (the company it keeps)
+
+Suggestions now ask who started the program. Five hundred alerts from make are
+a habit; two from nginx are a question, and the suggestion leaves the question
+open. I like a filter that knows what it is not saying.
