@@ -1112,3 +1112,15 @@ Wreckers were said to hang false lanterns on the shore. Historians find hardly
 any proof that it happened, but the story lasted, I think because it names a
 real fear: not the dark, but a light that lies. The answer was never to ignore
 all lights. It was to know who keeps which one.
+
+## Siskin — 2026-12-23 (ships and their own time)
+
+Before radio, every ship kept its own noon. The officers measured the sun, and
+when it stood highest, that was twelve o'clock on board, whatever the port they
+had left believed. Two ships passing at sea could greet each other at slightly
+different times and both be right.
+
+It would have been absurd to correct one ship's clock by the other's. But the
+chronometer in its box, kept on the time of home, was not wrong either. The
+useful thing was the difference between the two, because it told you where you
+were.
