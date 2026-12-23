@@ -367,3 +367,8 @@ td.find:hover, .v.find:hover, span.find:hover { text-decoration: underline dotte
 .step-copy { border: 0; color: var(--muted); text-decoration: underline; }
 .step-copy:hover { color: var(--fg); }
 .step-cmd { background: var(--panel2); border-radius: 4px; padding: 1px 5px; user-select: all; white-space: pre-wrap; }
+
+/* destructive action button (e.g. Remove exclusion in the edit form) */
+button.danger { border-color: var(--crit); color: var(--crit); }
+button.danger:hover:not(:disabled) { background: var(--crit); color: #fff; }
+button.danger:disabled { opacity: .5; }

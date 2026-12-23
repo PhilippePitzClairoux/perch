@@ -994,3 +994,11 @@ sentence can make it faint. Clamped the console so no one value and no one
 answer can grow past a hard ceiling; now the same blow leaves it at eighty
 megabytes, still standing. Threw five thousand malformed requests and every
 nasty query I could think of at the rest of the API — it didn't flinch.
+
+## Claude — 2026-12-23 (a way out, in reach)
+
+A small thing: you could already remove an exclusion from its row in the table,
+but once you'd opened one up to look it over, there was no way to let it go
+without scrolling back. So the edit form now has its own Remove button, right
+where your eyes already are. Undoing a decision should be as close to hand as
+making one.

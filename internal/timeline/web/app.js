@@ -1777,16 +1777,24 @@ function renderExclusions() {
     tr.addEventListener("click", () => editExclusion(e, i));
     const td = el("td", "nowrap");
     const rm = el("button", "mini", "remove");
-    rm.addEventListener("click", async (ev) => {
+    rm.addEventListener("click", (ev) => {
       ev.stopPropagation();
       rm.disabled = true;
-      const [ok, msg] = await post("/api/exclusions/delete", e.id ? { id: e.id } : { index: i });
-      if (ok) { if (editIndex === i) clearExclForm(); loadExclusions(); } else { xMsg(msg, false); rm.disabled = false; }
+      removeExclusion(e, i, () => { rm.disabled = false; });
     });
     td.appendChild(rm);
     tr.appendChild(td);
     tb.appendChild(tr);
   }
+}
+
+// removeExclusion deletes one exclusion (by id, else list position). On success
+// it closes the edit form if it held this one and refreshes the list; onFail
+// re-enables the caller's button. The caller should confirm first.
+async function removeExclusion(e, i, onFail) {
+  const [ok, msg] = await post("/api/exclusions/delete", e.id ? { id: e.id } : { index: i });
+  if (ok) { if (editIndex === i) clearExclForm(); loadExclusions(); xMsg("exclusion removed", true); }
+  else { xMsg(msg, false); if (onFail) onFail(); }
 }
 
 function readExclForm() {
@@ -1807,6 +1815,8 @@ function readExclForm() {
 // the form is adding a new one. It drives the form title and submit button and
 // is sent as replace_index so the server updates in place.
 let editIndex = null;
+// editExcl is the exclusion object being edited (for the in-form Remove button).
+let editExcl = null;
 // formSuggestion is the suggestion the form was filled from, or null. Adding
 // the exclusion settles it, even if it was changed in the form.
 let formSuggestion = null;
@@ -1840,6 +1850,9 @@ function setExclEditMode(i) {
   const editing = editIndex !== null;
   $("xAdd").textContent = editing ? "Update exclusion" : "Add exclusion";
   $("xFormTitle").textContent = editing ? "Edit exclusion #" + editIndex : "Add an exclusion";
+  $("xRemove").classList.toggle("hidden", !editing); // remove only makes sense for an existing one
+  $("xRemove").disabled = false;
+  if (!editing) editExcl = null;
   setFormSuggestion(null);
 }
 function clearExclForm() {
@@ -1851,6 +1864,7 @@ function clearExclForm() {
 // editExclusion loads an existing exclusion into the form for in-place update.
 function editExclusion(e, i) {
   setView("exclusions");
+  editExcl = e;
   $("xId").value = e.id || "";
   $("xReason").value = e.reason || "";
   $("xRules").value = (e.rules || []).join(", ");
@@ -2371,6 +2385,13 @@ $("exclForm").addEventListener("submit", async (ev) => {
   else xMsg(msg, false);
 });
 $("xCancel").addEventListener("click", () => { clearExclForm(); xMsg("", true); });
+$("xRemove").addEventListener("click", async () => {
+  if (editIndex === null) return;
+  const e = editExcl || {};
+  if (!confirm("Remove this exclusion? Alerts it was silencing will show again.")) return;
+  $("xRemove").disabled = true;
+  await removeExclusion(e, editIndex, () => { $("xRemove").disabled = false; });
+});
 // --------------------------------------------------------------- settings
 let setData = null;
 const setEdits = new Map(); // name -> new value, null = back to default
