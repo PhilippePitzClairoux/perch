@@ -704,7 +704,7 @@ function searchButton(label, query) {
   b.addEventListener("click", () => { resetTimeline(); addFilter({ query }); });
   return b;
 }
-let stepsOpen = true;
+let stepsOpen = false; // once opened, it stays so for the next alerts
 function renderInvestigation(box, r, steps) {
   const v = alertValues(r), list = el("ol", "steps"), btn = el("button", "disclose"), body = el("div");
   const searches = [], add = (label, q) => searches.push(searchButton(label, q));
@@ -762,7 +762,7 @@ function renderInvestigation(box, r, steps) {
 
 // renderFields lists all that was recorded, under the names by which the search
 // knows it.
-let fieldsOpen = true;
+let fieldsOpen = false; // likewise
 async function renderFields(body, r) {
   const box = el("div"); body.appendChild(box);
   const known = new Map((await loadFields()).map((f) => [f.name, f])), rows = [], seen = new Set();
@@ -788,7 +788,7 @@ async function renderFields(body, r) {
 }
 
 // renderAncestry shows the alerting process with its command line, then the
-// full parent chain, shown by default with a button to collapse it.
+// full parent chain, collapsed until its button is clicked.
 function renderAncestry(body, anc) {
   body.appendChild(el("div", "k", "process ancestry"));
   const subj = anc[0];
@@ -802,8 +802,8 @@ function renderAncestry(body, anc) {
   const parents = anc.slice(1);
   if (!parents.length) return;
   const noun = parents.length === 1 ? "parent process" : "parent processes";
-  const btn = el("button", "disclose", "\u25BC hide " + parents.length + " " + noun);
-  const wrap = el("div", "anc-parents");
+  const btn = el("button", "disclose", "\u25B6 show " + parents.length + " " + noun);
+  const wrap = el("div", "anc-parents hidden");
   const tbl = el("table", "ancestry");
   const head = el("tr"), thead = el("thead"), rows = el("tbody");
   for (const h of ["pid", "ppid", "uid", "process", "command line"]) head.appendChild(el("th", null, h));
