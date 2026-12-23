@@ -244,12 +244,97 @@ document.addEventListener("contextmenu", (ev) => {
 });
 
 // --------------------------------------------------------- tab switching
-function setView(v) {
+// The address names the page, so that reloading, bookmarks and the back button
+// work. quiet leaves the address alone.
+const pages = [...document.querySelectorAll("#nav [data-view]")], menus = [...document.querySelectorAll("#nav .menu")];
+const pageOfAddress = () => { const v = location.hash.slice(1); return pages.some((t) => t.dataset.view === v) ? v : "timeline"; };
+function setView(v, quiet) {
+  if (!quiet && v !== view) history.pushState(null, "", "#" + v);
   view = v;
-  for (const t of document.querySelectorAll(".tab")) t.classList.toggle("active", t.dataset.view === v);
+  for (const t of pages) {
+    t.classList.toggle("active", t.dataset.view === v);
+    if (t.dataset.view === v) t.setAttribute("aria-current", "page"); else t.removeAttribute("aria-current");
+  }
+  for (const m of menus) {
+    const title = m.firstElementChild, page = m.querySelector(".active[data-view]");
+    title.classList.toggle("active", !!page);
+    title.replaceChildren(title.dataset.name ||= title.textContent);
+    if (page) title.appendChild(el("span", "current", " · " + page.textContent));
+  }
+  showAttention();
   for (const s of document.querySelectorAll(".view")) s.classList.toggle("hidden", s.id !== "view-" + v);
-  refresh();
+  return refresh();
 }
+// --- menus: open under the mouse, or pinned open by a click or the keyboard
+function pinMenu(m) {
+  for (const x of menus) {
+    x.classList.toggle("open", x === m);
+    x.firstElementChild.setAttribute("aria-expanded", String(x === m));
+  }
+}
+for (const m of menus) {
+  const title = m.firstElementChild, items = [...m.querySelectorAll("[data-view]")];
+  title.addEventListener("click", () => {
+    const close = m.classList.contains("open");
+    m.classList.toggle("picked", close);
+    pinMenu(close ? null : m);
+  });
+  m.addEventListener("pointerenter", (e) => {
+    if (e.pointerType !== "mouse") return; // a finger only clicks
+    if (!m.classList.contains("open")) pinMenu(null);
+    m.classList.add("over");
+  });
+  m.addEventListener("pointerleave", () => m.classList.remove("over", "picked"));
+  m.addEventListener("focusout", (e) => { if (e.relatedTarget && !m.contains(e.relatedTarget)) pinMenu(null); });
+  m.addEventListener("keydown", (e) => {
+    const at = items.indexOf(document.activeElement);
+    if (e.key === "Escape") { title.focus(); pinMenu(null); m.classList.add("picked"); return; }
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault(); m.classList.remove("picked"); pinMenu(m);
+    items[(at + (e.key === "ArrowDown" ? 1 : at < 0 ? 0 : -1) + items.length) % items.length].focus();
+  });
+}
+for (const t of pages) {
+  t.addEventListener("click", () => {
+    const m = t.closest(".menu");
+    if (m) { m.classList.add("picked"); m.firstElementChild.focus(); } // or it would stay open under the mouse
+    pinMenu(null);
+    setView(t.dataset.view);
+  });
+}
+document.addEventListener("click", (e) => { if (!e.target.closest("#nav .menu")) pinMenu(null); });
+window.addEventListener("popstate", () => setView(pageOfAddress(), true));
+
+// --- marks on the pages with a problem. Opening a page settles its mark until
+// there is more of the problem.
+let attention = {}; // by page: {count, text}
+function showAttention() {
+  let seen = {};
+  try { seen = JSON.parse(localStorage.getItem("perch-seen")) || {}; } catch { /* as if nothing was */ }
+  const before = JSON.stringify(seen);
+  for (const t of pages) {
+    const v = t.dataset.view, a = attention[v];
+    if (!a) continue;
+    if (v === view || a.count < seen[v]) seen[v] = a.count;
+    const on = a.count > (seen[v] || 0);
+    t.classList.toggle("attention", on);
+    t.title = on ? a.text : "";
+  }
+  for (const m of menus) {
+    const marked = [...m.querySelectorAll("[data-view].attention")];
+    m.firstElementChild.classList.toggle("attention", marked.length > 0);
+    m.firstElementChild.title = marked.map((t) => t.title).join("\n");
+  }
+  if (JSON.stringify(seen) !== before) try { localStorage.setItem("perch-seen", JSON.stringify(seen)); } catch { /* it will be marked again */ }
+}
+async function loadAttention() {
+  if (document.hidden || loginDone) return;
+  // Not through api: this must neither ask to sign in nor keep the session alive.
+  const headers = { "X-Perch-Background": "1", "X-Perch-Session": sessionStorage.getItem("perch-session") || "" };
+  try { const r = await fetch("/api/attention", { headers }); if (r.ok) { attention = await r.json(); showAttention(); } } catch { /* next time */ }
+}
+setInterval(loadAttention, 60000);
+
 // liveRefresh keeps slow views, such as a search through millions of events,
 // from loading all the time: it waits ten times as long as the last one took.
 let liveBusy = false, liveNext = 0, liveView = "";
@@ -2372,7 +2457,6 @@ function setLive() {
 let debounce;
 const soon = (fn) => { clearTimeout(debounce); debounce = setTimeout(fn, 200); };
 
-for (const t of document.querySelectorAll(".tab")) t.addEventListener("click", () => setView(t.dataset.view));
 $("refresh").addEventListener("click", refresh);
 $("live").addEventListener("change", setLive);
 $("interval").addEventListener("change", setLive);
@@ -2711,4 +2795,4 @@ $("setRestart").addEventListener("click", async () => {
 $("sMin").addEventListener("change", loadSuggestions);
 $("bMin").addEventListener("change", loadBundles);
 
-refresh();
+Promise.resolve(setView(pageOfAddress(), true)).then(loadAttention);

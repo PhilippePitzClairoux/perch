@@ -209,6 +209,7 @@ func NewServer(store *Store, addr string, opt Options) *Server {
 	mux.HandleFunc("/api/settings", s.handleSettings)
 	mux.HandleFunc("/api/restart", s.handleRestart)
 	mux.HandleFunc("/api/perf", s.handlePerf)
+	mux.HandleFunc("/api/attention", s.handleAttention)
 	mux.HandleFunc("/api/series", s.handleSeries)
 	mux.HandleFunc("/api/query", s.handleQuery)
 	mux.HandleFunc("/api/export", s.handleExport)

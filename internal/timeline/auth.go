@@ -38,6 +38,9 @@ const (
 	maxConcurrent = 4 // password checks at once
 )
 
+// backgroundHeader marks the requests that the page makes by itself.
+const backgroundHeader = "X-Perch-Background"
+
 // publicPaths are served without a session: the page itself, which holds no
 // data, and the liveness probe. Everything else needs one.
 var publicPaths = map[string]bool{
@@ -81,7 +84,7 @@ func newAuthGate(a Authenticator, store *Store) *authGate {
 // require lets only public paths and requests with a live session through.
 func (g *authGate) require(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !publicPaths[r.URL.Path] && !g.valid(r.Header.Get(sessionHeader)) {
+		if !publicPaths[r.URL.Path] && !g.valid(r.Header.Get(sessionHeader), r.Header.Get(backgroundHeader) != "") {
 			http.Error(w, "sign in required", http.StatusUnauthorized)
 			return
 		}
@@ -89,7 +92,9 @@ func (g *authGate) require(next http.Handler) http.Handler {
 	})
 }
 
-func (g *authGate) valid(token string) bool {
+// valid checks a session. Only what a person does keeps it from timing out, not
+// what the page asks by itself in the background.
+func (g *authGate) valid(token string, background bool) bool {
 	if token == "" {
 		return false
 	}
@@ -104,7 +109,9 @@ func (g *authGate) valid(token string) bool {
 		g.mu.Unlock()
 		return false
 	}
-	s.used = now
+	if !background {
+		s.used = now
+	}
 	name, recheck := s.user, now.Sub(s.checked) >= accessRecheck
 	if recheck {
 		s.checked = now

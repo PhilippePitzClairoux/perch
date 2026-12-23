@@ -56,7 +56,7 @@ func TestConsoleAuth(t *testing.T) {
 	// The real server: every route but the page and the probe is closed.
 	for _, p := range []string{"/api/events", "/api/stats", "/api/processes", "/api/connections", "/api/exclusions",
 		"/api/exclusions/delete", "/api/suggestions", "/api/deps", "/api/vulns", "/api/browser", "/api/hosts", "/api/series",
-		"/api/query", "/api/export", "/api/signatures", "/api/settings", "/api/restart", "/api/logout", "/metrics", "//api/events", "/api/login/../events", "/nope"} {
+		"/api/query", "/api/perf", "/api/attention", "/api/export", "/api/signatures", "/api/settings", "/api/restart", "/api/logout", "/metrics", "//api/events", "/api/login/../events", "/nope"} {
 		for _, m := range []string{"GET", "POST"} {
 			if w := do(srv.srv.Handler, m, p, "bogus", "{}"); w.Code != http.StatusUnauthorized {
 				t.Errorf("%s %s = %d", m, p, w.Code)
@@ -103,6 +103,25 @@ func TestConsoleAuth(t *testing.T) {
 	now = now.Add(20 * time.Minute)
 	if ok(tok) {
 		t.Fatal("session outlived its maximum")
+	}
+
+	// What the page asks by itself does not count as use.
+	_, tok = login("boss", "good")
+	background := func() int {
+		r := httptest.NewRequest("GET", "http://127.0.0.1/api/x", nil)
+		r.Header.Set(sessionHeader, tok)
+		r.Header.Set(backgroundHeader, "1")
+		w := httptest.NewRecorder()
+		gate.ServeHTTP(w, r)
+		return w.Code
+	}
+	now = now.Add(sessionIdle - time.Second)
+	if c := background(); c != http.StatusOK {
+		t.Fatalf("background request = %d", c)
+	}
+	now = now.Add(time.Second)
+	if c := background(); c != http.StatusUnauthorized {
+		t.Fatalf("background requests kept the session alive: %d", c)
 	}
 
 	// Logout, and losing access.

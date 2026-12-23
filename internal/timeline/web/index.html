@@ -21,19 +21,39 @@
 </div>
 <header>
   <div class="brand"><img src="icon.svg" alt="">perch</div>
-  <nav class="tabs">
+  <nav class="tabs" id="nav" aria-label="pages">
     <button class="tab active" data-view="timeline">Timeline</button>
-    <button class="tab" data-view="processes">Processes</button>
-    <button class="tab" data-view="connections">Connections</button>
-    <button class="tab" data-view="hosts">Hosts</button>
-    <button class="tab" data-view="dns">DNS</button>
-    <button class="tab" data-view="trends">Trends</button>
-    <button class="tab" data-view="deps">Dependencies</button>
-    <button class="tab" data-view="browser">Browsing</button>
-    <button class="tab" data-view="signatures">Signatures</button>
     <button class="tab" data-view="exclusions">Exclusions</button>
-    <button class="tab" data-view="perf">Performance</button>
-    <button class="tab" data-view="settings">Settings</button>
+    <div class="menu">
+      <button class="tab menu-title" aria-expanded="false">Activity</button>
+      <div class="menu-items">
+        <button class="tab" data-view="processes">Processes</button>
+        <button class="tab" data-view="browser">Browsing</button>
+        <button class="tab" data-view="trends">Trends</button>
+      </div>
+    </div>
+    <div class="menu">
+      <button class="tab menu-title" aria-expanded="false">Network</button>
+      <div class="menu-items">
+        <button class="tab" data-view="connections">Connections</button>
+        <button class="tab" data-view="hosts">Hosts</button>
+        <button class="tab" data-view="dns">DNS</button>
+      </div>
+    </div>
+    <div class="menu">
+      <button class="tab menu-title" aria-expanded="false">Detection</button>
+      <div class="menu-items">
+        <button class="tab" data-view="signatures">Signatures</button>
+        <button class="tab" data-view="deps">Dependencies</button>
+      </div>
+    </div>
+    <div class="menu">
+      <button class="tab menu-title" aria-expanded="false">System</button>
+      <div class="menu-items">
+        <button class="tab" data-view="perf">Performance</button>
+        <button class="tab" data-view="settings">Settings</button>
+      </div>
+    </div>
   </nav>
   <div class="spacer"></div>
   <div class="live">
