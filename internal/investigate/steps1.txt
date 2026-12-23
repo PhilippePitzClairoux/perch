@@ -1,0 +1,385 @@
+# How to investigate alerts. Before the first step the console offers searches
+# that fit any alert: what the process did, who started it, how common this is,
+# what else happened. So write here what is special about the rule.
+#
+# A key is the ID of a rule (SIGMA-<first 8 characters> for Sigma), an ATT&CK
+# technique or a tactic. Several keys may share steps. {pid}, {ppid}, {uid},
+# {comm}, {exe}, {path}, {dst}, {dst_port} and {query} are filled in from the
+# alert. `search ...` is a query for the Timeline, other `code` a command.
+# A line starting with @ inserts one of these:
+@pkg = Find out which package the program is from: `rpm -qf {exe} || dpkg -S {exe}`. If none, it was installed by hand; find out by whom.
+@pkgfile = Find out which package the file is from: `rpm -qf {path} || dpkg -S {path}`. If none, something else put it there.
+@exe = Examine the program without running it: `ls -l {exe}; file {exe}; sha256sum {exe}`. Look up the checksum on virustotal.com; do not upload a file that may be confidential.
+@file = Examine the file without running it: `ls -l {path}; file {path}; sha256sum {path}`. Look up the checksum on virustotal.com; do not upload a file that may be confidential.
+@live = If the process still runs, look at what it is and where it is connected: `sudo ls -l /proc/{pid}/exe /proc/{pid}/cwd; sudo ss -tunap | grep pid={pid},`.
+@who = See who was logged in at that time, and from where: `last -F | head -20`.
+@dest = Find out who owns the address: `whois {dst}`. A name you know, or a server you use, is a good sign; a rented server abroad is not.
+@net = See where it connected: `search type: net and (pid: {pid} or ppid: {pid})`.
+@jobs = Look for jobs you do not know: `sudo ls -la /etc/cron.d /etc/cron.hourly /etc/cron.daily /var/spool/cron; systemctl list-timers --all`.
+@isolate = If you cannot explain it, disconnect the machine from the network but leave it switched on, so that the evidence in memory is kept. Then change your passwords from another machine.
+@secrets = If you cannot explain it, treat what was in there as stolen: change those passwords and revoke those keys, from another machine.
+@script = Read the script named in the command line. Look for downloads, encoded text and anything it installs.
+@web = Look for requests to the web server just before the alert, in `/var/log/nginx/access.log`, `/var/log/apache2/access.log` or `/var/log/httpd/access_log`. A strange address in a request shows the hole that was used.
+@change = See when it was changed and compare it with a backup: `stat {path}`. The change time shown there cannot be faked easily.
+@fixlogs = Assume that logs on this machine are incomplete. Compare with copies elsewhere, such as a log server, and with the Timeline, which has its own records.
+
+# ---- shells and execution
+REVERSE_SHELL SHELL_NETWORK SCRIPT_INLINE_SOCKET AWK_SHELL_OR_SOCKET OPENSSL_ENCRYPTED_SHELL SIGMA-83dcd9f6 SIGMA-7f734ed0 SIGMA-259df6bc SIGMA-c6714a24 SIGMA-32e62bc7 SIGMA-b8bdac18 SIGMA-4e25af4b T1059.004:
+- Find the address at the other end: `search type: net and (pid: {pid} or pid: {ppid})`. If it is not a machine of yours, act at once.
+@live
+- Read what was typed in the shell: `search type: exec and ppid: {pid}`.
+- Go up the parents to the program that let the attacker in, often a web server or a document. That hole must be closed too.
+@isolate
+
+SERVER_SPAWNED_SHELL SERVER_SPAWNS_DOWNLOADER SIGMA-818f7b24 SIGMA-c0d3734d SIGMA-d292e0af SIGMA-904f6442 T1190:
+- Read the command. Listing files, `whoami`, `id`, `curl` or `wget` point to an attacker; a fixed helper program such as a converter is usually part of the application.
+@web
+- Look for scripts that were added to the website: `search op: (create or rename or open) and summary: "mode=write" and pid: {ppid}`.
+- Update the application. If it was an attack, restore it from before the alert and change the passwords in its configuration.
+
+COMPILE_BY_SERVICE:
+- See what was compiled, and whether the result was run: `search ppid: {ppid} and type: exec`.
+@web
+@isolate
+
+DATABASE_SPAWNS_PROCESS DATABASE_CODE_EXECUTION:
+- Read the command that was started. A backup or maintenance tool is normal; a shell or a download is not.
+- Look in the log of the database for the user and query of that time, such as COPY ... PROGRAM, sys_exec or CREATE FUNCTION: `sudo ls -lt /var/log/postgresql /var/log/mysql /var/lib/pgsql/data/log`.
+- Check who can reach the database: `sudo ss -tlnp | grep -E '5432|3306|6379|27017'`. It should rarely listen on all addresses.
+- If you cannot explain it, change the passwords of the database and remove functions you do not know.
+
+DATABASE_PLUGIN_WRITE:
+- See which program wrote the file: a package manager is fine, the database server itself is not.
+@file
+@pkgfile
+- List the functions that were added to the database, for example `SELECT * FROM mysql.func;`, and remove those you do not know.
+
+SUSPICIOUS_CMDLINE SIGMA-1543ae20 SIGMA-0cf7a157:
+- Read the whole command line above, and the alert text for the pattern that was found. Ask yourself what the command would do, not what it is called.
+- If it loads something from the internet, look at the address in a text viewer: `curl -s ADDRESS | less`. Do not run it.
+@who
+
+EXEC_FROM_TMP HIDDEN_DIR_EXEC_IN_TEMP SIGMA-312b42b1 SIGMA-2fade0b6 SIGMA-a39d7fa7 SIGMA-5cd16c8f:
+@exe
+- See what put the file there: `search path: {exe} or path2: {exe}`. An installer or build that you started explains it.
+@net
+@isolate
+
+FILELESS_EXEC PROCESS_IMAGE_DELETED:
+- While it runs, save a copy for examination: `sudo cp /proc/{pid}/exe /root/suspicious.bin; sha256sum /root/suspicious.bin`. Look up the checksum on virustotal.com.
+- See whether an update just replaced the program, which is harmless: `rpm -qa --last | head; tail /var/log/dpkg.log`.
+@live
+- Find out how it was started. A parent such as runc, a browser or a launcher is normal; a shell, web server or scheduled job is not.
+@isolate
+
+INTERPRETER_SCRIPT_FROM_TMP LUA_INLINE_OR_TEMP SIGMA-30bcce26:
+- Read the script, if it still exists. Its path is in the command line above.
+- See what put it there: `search path: /tmp/* and summary: "mode=write"`.
+@net
+
+PYTHON_INLINE_EXEC NODE_INLINE_EXEC SIGMA-55e862a8 SIGMA-2d2f44ff SIGMA-c4042d54:
+- Read the code in the command line. Decode any long text in it without running it: `echo TEXT | base64 -d | less`.
+- See what it started: `search type: exec and ppid: {pid}`. A call of "pty.spawn" is what attackers do to turn a simple shell into a comfortable one.
+- Look at the parent: an installer, build tool or editor is normal, a web server is not.
+
+OBFUSCATED_BASE64_EXEC OBFUSCATED_COMMAND SIGMA-ba592c6d SIGMA-fe2f9663 SIGMA-179b3686 SIGMA-e2072cab SIGMA-880973f3 T1140 T1027 T1027.010:
+- Find out what is hidden without running it. Take the encoded text from the command line: `echo TEXT | base64 -d | less`. For other disguises, replace the shell at the end by `cat`.
+- See what really ran after it was decoded: `search type: exec and (ppid: {pid} or ppid: {ppid})`.
+- If nobody can say why it was disguised, assume that it is an attack.
+@isolate
+
+INVISIBLE_CHARACTERS_IN_COMMAND SPACE_AFTER_FILENAME DISGUISED_FILE_TYPE_EXECUTED SIGMA-9d4548fa T1036:
+- Make the real name visible: `ls -lb "$(dirname {exe})"`. Hidden characters appear as numbers with a backslash.
+@exe
+- Find out where the file came from, for example a download, a mail or an archive, and tell others who got the same.
+
+CLIPBOARD_COMMAND_PASTED:
+- Ask the person at the machine which website or caller told them to paste this. Real support, captchas and updates never do.
+- See what the command loaded and started: `search type: (exec or net) and (ppid: {pid} or ppid: {ppid})`.
+- Assume that saved passwords and cookies were stolen: change them from another machine and sign out of all sessions.
+
+GTFOBINS_SHELL_ESCAPE SUDO_SHELL_ESCAPE TRUSTED_PROGRAM_RUNS_OTHER SIGMA-bb382fd5 SIGMA-8c1a5675 SIGMA-db1ac3be SIGMA-bed978f8 SIGMA-6adfbf8f SIGMA-4b09c71e SIGMA-9b5de532 SIGMA-47b3bbd4 SIGMA-093d68c7 SIGMA-e2326866 SIGMA-297241f3 SIGMA-8737b7f6 SIGMA-7ab8f73a:
+- See what was done in the shell that this gave: `search type: exec and ppid: {pid}`.
+- Check whether it ran with more rights than the user has: a UID of 0 with a normal user among the parents means yes.
+- If it came through sudo, look at who may run this tool: `sudo grep -rn {comm} /etc/sudoers /etc/sudoers.d`. Allowing it is the same as allowing everything.
+@who
+
+SERVICE_ACCOUNT_SHELL SSH_LOGIN_AS_SERVICE_ACCOUNT:
+- See which account it is and how it can log in: `getent passwd {uid}; sudo find / -xdev -name authorized_keys -ls`.
+@who
+- Read what was done: `search uid: {uid} and type: exec`.
+- If nobody did this on purpose, block the login with `sudo usermod -s /usr/sbin/nologin ACCOUNT`, and look for the hole in the service that runs under it.
+
+SIGMA-6104e693 SIGMA-ea3ecad2 T1059:
+- See what was done in this shell: `search type: exec and ppid: {pid}`.
+- Look at the first parent that is not a shell. A terminal, sshd or a login is normal; a web server, database or document viewer is not.
+@who
+
+UNIX_SOCKET_COMMAND SIGMA-9d779ce8 SIGMA-999c3b12 SIGMA-710bdbce:
+- See which programs use the socket or pipe: `sudo lsof -U | head -50; sudo find /tmp /dev/shm /var/tmp -type p -o -type s`.
+- A pipe that connects a shell with netcat or openssl is a back door: `search ppid: {ppid} and type: (exec or net)`.
+
+KEYSTROKES_INJECTED:
+- Find out what started it: a macro tool or test that you use explains it.
+- See what was done with it, right after the alert: `search type: exec and time >= now-1h`. Use the "around this time" search above if it is older.
+- If you did not start it, look for a program that starts at login: `ls -la ~/.config/autostart`.
+
+AT_JOB_SCHEDULED CRONTAB_INSTALLED_FROM_FILE AT_CRON_SPOOL_WRITE CRON_SPAWNS_DOWNLOADER SCHEDULED_UPLOAD SIGMA-d2d642d7 SIGMA-6c4e2f43 SIGMA-6b14bac8 SIGMA-1a2ea919 T1053.002 T1053.003 T1053:
+@jobs
+- Read the jobs of all users, and those of at: `sudo sh -c 'tail -n +1 /var/spool/cron/* /var/spool/cron/crontabs/* 2>/dev/null'; sudo atq`.
+- See what the job does when it runs: `search ancestry_info.comm: (cron or crond or atd)` for alerts, and `search type: exec and comm: (cron or crond)` for the jobs.
+- If you do not know the job, note what it starts before you remove it, and look for a second copy. Malware usually leaves several.
+
+SIGMA-403ed92c SIGMA-c2e234de:
+- See whether the list of jobs was only read or also changed, by looking at the next commands: `search type: exec and ppid: {ppid}`.
+@jobs
+
+SYSTEMD_RUN_TRANSIENT_TIMER SYSTEMD_SERVICE_STARTED_FROM_TEMP_UNIT SERVICE_FROM_TEMP_DIR SYSTEMCTL_FROM_SCRIPT_CONTEXT SYSTEMD_TIMER_CREATED SIGMA-1bac86ba SIGMA-2625cc59 T1543.002 T1543:
+- List recently changed services and timers: `ls -lt /etc/systemd/system ~/.config/systemd/user /run/systemd/transient 2>/dev/null | head -30`.
+- Read the one in question, above all the line ExecStart: `systemctl cat NAME; systemctl status NAME`.
+- See whether a package brought it: `rpm -qf FILE || dpkg -S FILE`. A service that starts something from /tmp or a home folder is suspicious.
+- If you do not know it, stop it with `sudo systemctl disable --now NAME`, but keep a copy of the file and the program.
+
+PRIVILEGED_CONTAINER_START CONTAINER_RESTARTS_ALWAYS CONTAINER_IMAGE_UNTRUSTED CONTAINER_BUILT_ON_HOST CONTAINER_IMAGE_IMPLANTED:
+- List all containers and what they are allowed to do: `sudo docker ps -a; sudo docker inspect -f '{{.Name}} {{.HostConfig.Privileged}} {{.HostConfig.Binds}}' $(sudo docker ps -aq)`.
+- Look at how the image was made: `sudo docker history --no-trunc IMAGE`. Look for downloads and for programs you do not know.
+- Check whether the Docker service can be reached from outside: `sudo ss -tlnp | grep -E ':237[56]'`. If so, a stranger may have started this.
+- A container that sees the whole disk can have changed the host. Look for new accounts, SSH keys and jobs there.
+
+CONTAINER_EXEC_SHELL CONTAINER_API_COMMAND DOCKER_SOCKET_ABUSE CONTAINER_SOCKET_ACCESS T1610 T1609:
+- See what was run in the containers: `search container: * and type: exec`.
+- Check who may use Docker, which equals root: `getent group docker; ls -l /var/run/docker.sock`.
+- If the access came from inside a container, find out why it has the socket: `sudo docker inspect -f '{{.Name}} {{.HostConfig.Binds}}' $(sudo docker ps -aq) | grep docker.sock`.
+- Look for containers you did not start: `sudo docker ps -a`.
+
+KUBERNETES_JOB_CREATED KUBERNETES_ROLE_GRANTED KUBERNETES_SECRETS_LISTED:
+- See which account was used: `kubectl config current-context; kubectl auth whoami`.
+- Look for new jobs and rights: `kubectl get jobs,cronjobs,daemonsets -A --sort-by=.metadata.creationTimestamp; kubectl get clusterrolebindings -o wide`.
+- The audit log of the cluster shows who did it and from where. If it was not you, revoke the account and replace the secrets.
+
+COMPILE_IN_TEMP:
+- See what was compiled and whether it was then run: `search type: exec and (ppid: {ppid} or filename: /tmp/*)`.
+- Read the source code, if it still exists. Exploits often name a CVE number.
+- An installer or build that you started explains it.
+
+DYNAMIC_LOADER_DIRECT_EXEC:
+- The file that really ran is the first path after the loader in the command line. Examine it with `file FILE; sha256sum FILE`, without running it.
+- See where it came from: `search path: /tmp/* or path: /dev/shm/*`.
+@net
+
+BUSYBOX_NETWORK_APPLET:
+- See whether it waits for connections or made one: `search type: net and pid: {pid}`.
+@live
+- In a small container this can be part of the start script; read that first.
+
+EXEC_WITH_EMPTY_ARGV PKEXEC_EMPTY_ARGV SUDOEDIT_HEAP_OVERFLOW SIGMA-f2bed782:
+- Check whether it worked, that is, whether the user got a root shell: `search uid: 0 and (ppid: {pid} or ppid: {ppid})`.
+- Check whether the hole is still open: `rpm -q sudo polkit || dpkg -l sudo policykit-1 polkitd`. Install all updates.
+@who
+- If a root shell followed, someone else was in control of this machine. Reinstall it rather than cleaning it.
+
+SHELL_FROM_PACKAGE_INSTALL PACKAGE_INSTALL_RUNS_SCRIPT:
+- Find the package: it is in the command line of a parent, or in the folder the script ran in.
+- Read what its script does: `npm view PACKAGE scripts` or the files `package.json` and `setup.py`. Check its name for typing mistakes and how old it is.
+- See what it contacted and read: `search ppid: {pid} and type: (net or dns or file or exec)`.
+- If it was harmful, change all passwords and keys this user has, including those for GitHub, npm and cloud services.
+
+SYSTEM_PACKAGE_FETCHES_CODE SIGMA-700fb7e8 SIGMA-95d61234:
+- See which packages were installed or removed: `rpm -qa --last | head -20; tail -40 /var/log/dpkg.log /var/log/dnf.rpm.log 2>/dev/null`.
+- Read the scripts of the package: `rpm -q --scripts PACKAGE; ls /var/lib/dpkg/info/PACKAGE.*inst`.
+- Make sure that it came from a source you trust: `dnf repolist -v 2>/dev/null; grep -r ^deb /etc/apt/sources.list /etc/apt/sources.list.d`.
+
+POWERSHELL_STARTED POWERSHELL_ENCODED_OR_DOWNLOAD VISUAL_BASIC_EXECUTED:
+- Read the script or command. An encoded one can be made readable: `echo TEXT | base64 -d | iconv -f UTF-16LE -t UTF-8`.
+- If it came with a document or mail, do not open that again; ask the sender through another channel.
+- See what followed: `search ppid: {pid}`.
+
+SIGMA-e4ffe466 SIGMA-457df417 IGNORES_HANGUP PROCESS_DETACHED_FROM_PARENT:
+- Check whether it still runs and what it is: `ps -o pid,ppid,user,lstart,cmd -p {pid}`.
+@exe
+@net
+- If you do not know it, look for what would start it again: `sudo ls -lt /etc/cron.d /etc/systemd/system | head -20`.
+
+DELAYED_EXECUTION:
+- Read what comes after the wait in the command line; that is the part that matters.
+- See whether it has happened yet: `search ppid: {pid} and type: (exec or net)`. If not, you can still stop it with `sudo kill {pid}`.
+
+CRASH_LOOP SERVICE_CRASHED AUTHENTICATION_SERVICE_CRASHED SECURITY_SERVICE_CRASHED:
+- Read the reason of the crash: `coredumpctl list | tail; journalctl -p err --since "-1 day" | tail -50`.
+- See who was connected to it: `search type: net and comm: {comm}`. Many connections from one address before the crash suggest an attack.
+- See whether it did something unusual afterwards, such as starting a shell: `search ppid: {pid}`.
+- Install updates for the program. If it crashes the same way again, report it to its developers.
+
+FORK_BOMB:
+- If the machine still answers, stop everything the user runs: `sudo pkill -KILL -u {uid}`. Otherwise restart it.
+- Find out where the command came from: a script, a scheduled job or a person.
+- Limit the number of processes per user in /etc/security/limits.conf, with a line such as "* hard nproc 4000".
+
+BROWSER_OR_MAIL_SPAWNED_SHELL PROGRAM_RUN_FROM_DOWNLOADS T1204 T1566:
+- Ask the person at the machine what they opened just before. Look at the newest downloads: `ls -lt ~/Downloads | head`.
+@exe
+- See what followed: `search ppid: {pid} and type: (exec or net or dns)`.
+- If it was a harmful attachment, warn others who got the same mail, and change the passwords saved in the browser.
+
+JAVA_JNDI_EXPLOIT_PATTERN:
+- See whether the text only appears in a search or log, or was given to a Java program. Only the second is dangerous.
+- See whether a Java program connected to the address in the text: `search type: (net or dns) and comm: java`.
+- Find old versions of Log4j, which must be 2.17.1 or newer: `sudo find / -xdev -name 'log4j-core*.jar'`.
+
+SIGMA-6eea1bf6 SIGMA-21541900:
+- Check the version of the agent omi, which must be 1.6.8-1 or newer: `rpm -q omi || dpkg -l omi`.
+- Check whether it can be reached from outside: `sudo ss -tlnp | grep -E ':(5985|5986|1270)'`.
+- See what was run through it: `search ppid: {pid}`.
+
+SIGMA-ea61bb82:
+- See whether the key combination was used by a program: `search path: /proc/sysrq-trigger or path: /proc/sys/kernel/sysrq`.
+- Check for an unexpected restart: `last -x reboot shutdown | head; journalctl -k -b -1 | tail -20`.
+@who
+
+SIGMA-f9b3edc5:
+- See with which account the agent is registered: `sudo cat /var/lib/amazon/ssm/registration; ps aux | grep ssm-agent`. A second agent, or an account that is not yours, lets a stranger control the machine.
+- Look in AWS under Systems Manager, Session Manager, History, for sessions you do not know.
+
+SIGMA-33e814e0 SIGMA-9691f58d SIGMA-f41dada5 SIGMA-38eb1dbb SIGMA-e80273e1 SIGMA-b28e4eb3 SIGMA-5f1573a7 SIGMA-2992ac4d SIGMA-d54c2f06:
+- Check who was logged in to the ESXi host, and from where: `grep -h logged /var/log/auth.log /var/log/hostd.log | tail`.
+- Look for accounts and rights you do not know: `esxcli system account list; esxcli system permission list`.
+- Ransomware lists the virtual machines, stops them and then encrypts them. If more such commands follow, disconnect the host from the network at once and check your backups.
+
+# ---- becoming root
+PRIVESC_EXEC PRIVESC_KERNEL SETUID_ROOT_ATTEMPT T1068 T1548:
+- See what was done with the rights of root: `search uid: 0 and (pid: {pid} or ppid: {pid})`.
+@pkg
+- Look for programs that make anyone root and belong to no package: `sudo find / -xdev -perm -4000 -type f -ls`.
+- Look for signs of a kernel exploit: `sudo dmesg -T | grep -iE 'oops|bug|segfault|tainted' | tail`. Install kernel updates.
+@isolate
+
+SETUID_BIT_SET_SYSCALL SIGMA-c21c4eaa T1548.001:
+@file
+@pkgfile
+- List all programs with this right, and check those that belong to no package: `sudo find / -xdev -perm /6000 -type f -ls`.
+- If you do not know it, take the right away with `sudo chmod u-s,g-s {path}`, and find out who set it.
+
+DANGEROUS_CAPABILITY_SET SIGMA-3a716279 SIGMA-ed447910:
+- List all programs with special rights: `sudo getcap -r / 2>/dev/null`. "cap_setuid", "cap_sys_admin" and "cap_dac_override" are nearly the same as root.
+- The program is named in the command line. An interpreter such as python with such a right is a back door.
+- Take the right away if it is not needed: `sudo setcap -r FILE`.
+
+USERNS_CREATE USERNS_ROOT_BY_UNPRIVILEGED UNSHARE_USER_NAMESPACE NAMESPACE_JOIN:
+@pkg
+- Browsers, Flatpak, Podman, Docker and build tools do this all the time. A program from /tmp or a shell that came from a web server does not.
+- See whether the process later became root on the real system: `search uid: 0 and (pid: {pid} or ppid: {pid})`.
+- If you do not need this feature for normal users, see how to restrict it: `sysctl user.max_user_namespaces`.
+
+CONTAINER_ESCAPE_NSENTER CGROUP_RELEASE_AGENT_ESCAPE T1611:
+- Find out which container it came from: `search container: * and (pid: {pid} or pid: {ppid})`. Started by you on the host, it is ordinary administration.
+- See what was then done on the host: `search ppid: {pid}`.
+- Look for changes on the host: `sudo find /etc /root /home -xdev -newermt "-1 day" -type f -ls`.
+- Stop the container, keep it for examination, and start it again only without --privileged.
+
+KERNEL_HELPER_PATH_WRITE:
+- See which program the kernel would now run: `cat /proc/sys/kernel/core_pattern /proc/sys/kernel/modprobe /proc/sys/kernel/hotplug /sys/kernel/uevent_helper 2>/dev/null`.
+- Normal are systemd-coredump, apport or abrt for the first, and /sbin/modprobe or /usr/sbin/modprobe for the second. Anything in /tmp or a container folder is an attack.
+@isolate
+
+PTRACE_RESTRICTION_RELAXED SIGMA-e497a24e:
+- Look at the present values: `sysctl kernel.yama.ptrace_scope kernel.randomize_va_space kernel.kptr_restrict kernel.unprivileged_bpf_disabled`. Usual are 1 or more, 2, 1 or more, and 1 or 2.
+- See whether the change is permanent: `grep -rnE 'ptrace_scope|randomize_va_space|kptr_restrict' /etc/sysctl.conf /etc/sysctl.d /usr/lib/sysctl.d`.
+- Debugging explains it. If not, look for what was run next: `search type: exec and ppid: {ppid}`.
+
+SIGMA-ddb26b76 SIGMA-00eee2a5 SIGMA-067d8238 SIGMA-0f79c4d2 T1548.003:
+- Look for rules you do not know, above all with NOPASSWD: `sudo grep -rnv '^#' /etc/sudoers /etc/sudoers.d /etc/doas.conf 2>/dev/null`.
+- See when these files were changed and by what: `ls -l --time-style=full-iso /etc/sudoers /etc/sudoers.d`, `search path: /etc/sudoers*`.
+@who
+
+# ---- kernel, memory, devices
+KERNEL_MODULE KERNEL_MODULE_LOADED_SYSCALL UNSIGNED_KERNEL_MODULE SIGMA-106d7cbd T1547.006 T1014:
+- Find the module and its origin: `lsmod | head -20; sudo dmesg -T | grep -i module | tail; modinfo NAME`.
+- See whether its file belongs to a package: `rpm -qf $(modinfo -n NAME) || dpkg -S $(modinfo -n NAME)`. Drivers from NVIDIA, VirtualBox and DKMS are built on the machine and belong to none.
+- Loaded by systemd-udevd or modprobe after you plugged something in, it is normal; loaded by hand from /tmp, it is a rootkit until proven otherwise.
+@isolate
+
+HIDDEN_KERNEL_MODULE HIDDEN_PROCESS ROOTKIT_TOOLING SIGMA-22236d75 SIGMA-0326c3c8 SIGMA-c0239255:
+- Do not trust what ps, ls and lsmod say on this machine; a rootkit changes their answers.
+- Check whether the alert comes back. A single one can be a process or module that was just ending.
+- Look at the disk from outside: start from a USB stick, or attach the disk to another machine, and run chkrootkit or rkhunter there.
+- If it is confirmed, reinstall the system. A rootkit cannot be removed reliably. Change all passwords used on it.
+
+KERNEL_TAINTED:
+- See why: `cat /proc/sys/kernel/tainted; sudo dmesg -T | grep -i taint`. The kernel says which module or error caused it.
+- A graphics driver or VirtualBox is harmless. A module you do not know needs a closer look: `modinfo NAME`.
+
+BPF_PROG_LOAD BPF_PROG_LOAD_SYSCALL BPF_PROGRAM_LOADED KPROBE_OR_FTRACE_HOOK_ADDED SIGMA-7692f583 SIGMA-f8341cb2:
+- List what is active and who loaded it: `sudo bpftool prog show; sudo bpftool link show; sudo cat /sys/kernel/tracing/kprobe_events`. The name of the process is after "pids".
+@pkg
+- systemd, Docker, Cilium, bpftrace and monitoring agents do this. A program without a package, or one from /tmp, may be a rootkit.
+
+KPROBE_OR_FTRACE_HOOK_REMOVED SENSOR_PROGRAM_REMOVED SENSOR_BLIND BPF_OBJECT_TAMPERING SELF_PROTECTION_MAP_TAMPERED TRACING_SUBSYSTEM_TAMPER:
+- See what was run at that time: `search type: exec and uid: 0`, in the hour before the alert.
+- Check that perch works: `pgrep -a perch; sudo bpftool prog show | grep -c perch`. Restart it if programs are missing.
+- If you did not use bpftool, bpftrace or perf yourself, someone with the rights of root is switching off the monitoring.
+@fixlogs
+@isolate
+
+PTRACE_INJECTION PROCESS_VM_READV PROCESS_VM_WRITEV PROCESS_MEMORY_ACCESS PROC_MEM_WRITE CREDENTIAL_PROCESS_MEMORY SIGMA-4cad6c64 T1055 T1055.008 T1055.009:
+- See which program was accessed. Its number is in the alert; look at it with `ps -o pid,user,lstart,cmd -p NUMBER`.
+@pkg
+- A debugger, a crash reporter or a browser working on its own processes is normal. A script or a program without a package that reads sshd, an agent or a browser is not.
+- If it was one that holds passwords, treat them as stolen: change them from another machine.
+
+CREDENTIAL_HOOK_TRACING:
+- Read which function is being watched. "SSL_write", "pam_authenticate" and "readline" mean traffic, passwords and typed commands.
+- Check whether it still runs, and where its output goes: `sudo ls -l /proc/{pid}/fd`.
+- If it was not a developer, change every password that was typed on this machine since then.
+
+RAW_DEVICE_ACCESS:
+@pkg
+- fsck, smartctl, parted, udisks, backup and virtual machine tools need this. See whether it also wrote: `search type: security and pid: {pid}`.
+- A tool such as debugfs or dd used by hand can read any file without a trace, for example the password file.
+
+RAW_SOCKET NETWORK_SNIFFER SIGMA-f4d3748a T1040:
+@pkg
+- See who is listening to the network now: `sudo ss -0 -p; ip -d link | grep -i promisc`.
+- Look for a recording: `sudo find /tmp /root /home /var/tmp -xdev \( -name '*.pcap*' -o -name '*.cap' \) -newermt "-2 days" -ls`.
+- If you did not start it, treat passwords that crossed the network unencrypted as stolen.
+
+USERFAULTFD_UNPRIVILEGED IO_URING_SETUP:
+@pkg
+- QEMU, databases, Node.js and other fast servers use this. A freshly compiled program or one from /tmp may be a kernel exploit.
+- See whether the process became root afterwards: `search uid: 0 and (pid: {pid} or ppid: {pid})`.
+
+SIGMA-b207d563 SYSCALL_FLOOD:
+- See how much work the process does now: `top -b -n1 -p {pid}; sudo strace -c -f -p {pid}`. Stop the second with Ctrl+C after a few seconds.
+@pkg
+- For a busy program you know, exclude it. For an unknown one, look at where it connects and what it reads.
+
+KEXEC_LOAD:
+- See whether a tool of the system did it: kdump and some updates do. Check with `systemctl status kdump; journalctl -b | grep -i kexec`.
+- See which kernel is prepared and which one runs: `cat /sys/kernel/kexec_loaded; uname -a`.
+- If nobody can explain it, do not restart the machine; examine it first.
+
+FIRMWARE_FLASHED FIRMWARE_DEVICE_WRITE:
+- See whether it was an ordinary update: `fwupdmgr get-history; journalctl -u fwupd --since "-1 day"`.
+- Do not switch the machine off if an update may have been interrupted.
+- If nobody did this on purpose, read the firmware back and compare it with that of the maker, or let the maker check the machine. Reinstalling the system does not remove such malware.
+
+USB_DEVICE_CONNECTED:
+- See what the device claims to be: `sudo dmesg -T | grep -i usb | tail -20; lsusb`.
+- Ask who was at the machine. A stick that also registers a keyboard is an attack tool; unplug it.
+- See whether files were copied or programs run from it: `search path: (/media/* or /run/media/* or /mnt/*)`.
+
+GATEWAY_MAC_CHANGED DEFAULT_GATEWAY_CHANGED ADVERSARY_IN_THE_MIDDLE_TOOL:
+- Compare the address of the router with the label on it or its settings page: `ip route; ip neigh`.
+- See whether two machines claim to be the router: `sudo dmesg -T | grep -i duplicate; ip neigh | sort -k5`.
+- Did you change networks, connect a VPN or replace the router? If not, do not log in anywhere from this network until it is clear.
+
+INPUT_DEVICE_READ KEYLOGGER_TOOL T1056.001:
+@pkg
+- See who reads the keyboard now: `sudo lsof /dev/input/event* 2>/dev/null`. The desktop itself (Xorg, a compositor, systemd-logind) is normal.
+- Look for a file in which it stores what is typed: `sudo ls -l /proc/{pid}/fd`.
+- If you do not know the program, change your passwords from another machine, not from this keyboard.
+
+SIGMA-49aae26c:
+- See whether the file was only read. The flag O_RDONLY in the alert means yes, and then nothing was changed. Every login, sudo and scheduled job reads these files.
+- Check whether the recording of typed text is switched on; this should show nothing: `grep -rn pam_tty_audit /etc/pam.d`.
+- Look for changes to these files: `search path: /etc/pam.d/* and (modify: true or summary: "mode=write")`. Only a system update should appear.
+- For a scheduled job (cron) that you know, exclude the rule for this program.

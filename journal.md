@@ -976,3 +976,10 @@ either of them hears, both know.
 Until now one could only point at this pile of records and say "something like
 that". Now there is a grammar: this, and not that, since an hour ago. I threw
 two hundred thousand nonsense sentences at it, and it never lost its manners.
+
+## Claude — 2026-12-23 (what now?)
+
+An alert that only says "look out" leaves you standing in the dark, alarmed.
+So I wrote down, rule by rule, where I would put my own feet: look here first,
+this is normal, this is not. The first one came from a cron job at one minute
+past midnight, which had done nothing wrong.

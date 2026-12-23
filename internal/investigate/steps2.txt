@@ -1,0 +1,370 @@
+# ---- passwords and keys
+CREDENTIAL_ACCESS CREDENTIAL_FILE_ACCESS SIGMA-df3fcaea SIGMA-fa4aaed5 SIGMA-f0025a69 T1003 T1003.008 T1552 T1552.001 T1552.004:
+- See which file was opened, and whether this program has a reason to: a login, a backup or a password change does.
+- See whether the content left the machine: `search (pid: {pid} or ppid: {ppid}) and type: (net or dns)`.
+@pkg
+@secrets
+
+CREDENTIAL_DUMPING_TOOL SIGMA-d7a650c4:
+- See which files it read: `search pid: {pid} and type: file`.
+- Find out who started it. Developers use gitleaks and trufflehog to check their own code; the other tools belong only in a security test.
+- Look for its results: `sudo find /tmp /root /home -xdev -newermt "-1 day" -type f -size -5M -ls | tail -40`.
+@secrets
+
+SHELL_HISTORY_READ SIGMA-eae8ce9f SIGMA-d7821ff1:
+- See whose history it was, and whether that person read it themselves.
+- Search it for passwords that were typed as part of a command: `grep -niE 'passw|token|secret|://[^ ]*:[^ ]*@' ~/.bash_history ~/.zsh_history`. Change those you find.
+- See what the same program did next: `search ppid: {ppid} and type: (exec or net)`.
+
+BROWSER_CREDENTIAL_ACCESS PASSWORD_STORE_ACCESS CRYPTO_WALLET_ACCESS T1555 T1539:
+@pkg
+- See whether the data was sent somewhere: `search (pid: {pid} or ppid: {pid}) and type: (net or dns)`. Stealers do this within seconds.
+- Look at what was installed or downloaded shortly before. A backup, sync or search program that you use is harmless.
+- If you cannot explain it, sign out of all sessions on important websites, change the passwords from another machine, and move the content of wallets to a new one.
+
+BROWSER_COOKIES_WRITTEN BROWSER_EXTENSION_SIDELOADED BROWSER_EXTENSION_LOADED_BY_COMMAND:
+- Look at the list of extensions in the browser (chrome://extensions or about:addons) and at its rules (chrome://policy or about:policies). Remove what you do not know.
+@pkg
+- Tests that control a browser, and company settings, do this on purpose.
+- If you cannot explain it, sign out everywhere and use a new browser profile.
+
+CLOUD_CREDENTIALS_READ CLOUD_METADATA_CREDENTIALS CLOUD_METADATA_CONNECT T1552.005:
+- Find out which program asked. Tools of the cloud provider and set-up scripts at start are normal; a web server or a shell command is not.
+- See whether it then sent something: `search (pid: {pid} or ppid: {ppid}) and type: (net or dns)`.
+- Look in the log of your cloud account (CloudTrail, Cloud Audit Logs, Activity Log) for actions from an address you do not know.
+- If in doubt, replace the keys, and give the machine a role with fewer rights.
+
+K8S_SERVICE_ACCOUNT_TOKEN API_TOKEN_REUSED:
+- See what the token was used for: `search (pid: {pid} or ppid: {ppid}) and type: (exec or net)`.
+- Check what it allows: `kubectl auth can-i --list --token=TOKEN`.
+- The audit log of the service shows where the token was used. If you cannot explain it, revoke it.
+
+SSH_AGENT_SOCKET_HIJACK:
+- See whose agent it is: the owner of the socket in the command line, `ls -l /tmp/ssh-*/agent.*`. Another user's agent means that someone acts in their name.
+- See where they logged in with it: `search type: net and dst_port: 22`.
+- Tell the owner to remove the keys from the agent with `ssh-add -D`, and to check those servers.
+
+REPEATED_SU_FAILURES AUTH_FAILURES_RECORDED SSH_LOGIN_FLOOD CREDENTIAL_STUFFING_TOOL T1110:
+- See which accounts were tried and from where: `sudo journalctl -u sshd -u ssh --since "-1 day" | grep -iE 'failed|invalid' | tail -30; sudo lastb -F | head`.
+- Check above all whether one of the attempts worked: `sudo journalctl -u sshd -u ssh --since "-1 day" | grep Accepted`.
+- If SSH can be reached from the internet, such attempts are constant. Allow only keys (PasswordAuthentication no), and use fail2ban.
+- If the attempts start on this machine, see which program makes them: `search type: net and pid: {pid}`.
+
+DOMAIN_CREDENTIAL_CACHE_ACCESS KERBEROS_TICKET_ACCESS KERBEROS_ATTACK_TOOL T1558:
+@pkg
+- sssd, winbind, sshd and krb5 tools read these files themselves. A copy made with cat, cp or python is suspicious.
+- See which tickets were there: `klist -A; sudo klist -k`.
+- Tell the administrators of the domain. They can see in its log whether the tickets were used, and can reset the accounts.
+
+CERTIFICATE_KEY_ACCESS CERTIFICATE_EXPORTED_OR_FORGED WEB_TOKEN_FORGED:
+- See which key it was and which services use it: `sudo grep -rln {path} /etc/nginx /etc/apache2 /etc/httpd /etc/postfix /etc/dovecot 2>/dev/null`.
+- See whether a copy was made or sent: `search (pid: {pid} or ppid: {ppid}) and type: (file or net)`.
+- A renewal, for example by certbot, reads and writes keys too. Otherwise revoke the certificate and create a new key.
+
+WIFI_PASSWORD_ACCESS WIFI_DISCOVERY WIFI_JOINED_BY_COMMAND EXFIL_OVER_OTHER_RADIO:
+- See what the machine is connected to, and what it knows: `nmcli device; nmcli connection show`.
+- NetworkManager, wpa_supplicant and the settings of the desktop do this themselves. For a script, find out where it came from.
+- If a password was read by something you do not know, change it on the router.
+
+PASSWORD_PROMPT_IMITATED:
+- Read the script that opened the window. Look at what it does with the text that was typed.
+@net
+- Ask whether someone typed a password into it. If so, change that password at once.
+
+LOGIN_PAGE_MODIFIED WEBSITE_DEFACED:
+- Compare the file with the original of the software or a backup: `stat {path}; git -C "$(dirname {path})" log -3 --stat 2>/dev/null`.
+- Look for code that sends or stores what was entered: `grep -nE 'curl|fsockopen|file_put_contents|mail\(|base64|eval' {path}`.
+@web
+- If it was not you, restore the website, update it, and let its users change their passwords.
+
+MFA_SECRET_ACCESS:
+@pkg
+- Logging in reads the secret, which is normal for sshd, sudo and login. A copy tool or script is not.
+- If in doubt, create new secrets for all accounts in the file, and check the last logins: `last -F | head`.
+
+PAM_MODULE_WRITE T1556:
+- Compare all login modules with their packages; changed ones are listed: `sudo rpm -Va 'pam*' || sudo debsums -s libpam-modules`.
+@file
+@pkgfile
+- Look for lines you do not know: `grep -rnE 'pam_exec|pam_permit|\.so' /etc/pam.d | grep -v include | less`. "pam_permit" as "sufficient" lets anyone in.
+- Keep a root shell open while you repair this, so that you cannot lock yourself out.
+
+# ---- keeping access
+PERSISTENCE_WRITE T1547 T1037:
+- Read the file. Look for download commands, encoded text, and programs in /tmp or hidden folders: `sudo less {path}`.
+@change
+- See what else the same program wrote: `search pid: {pid} and type: file and (modify: true or summary: "mode=write")`.
+- If it is a file with SSH keys, check that you know every line, and remove the others.
+- If you cannot explain it, look for more, as malware usually leaves several: `sudo find /etc /root /home -xdev -newermt "-1 day" -type f -ls`.
+
+UDEV_RULE_WRITE:
+- Read the rule and look for RUN and PROGRAM, which start something as root: `sudo grep -rnE 'RUN|PROGRAM' /etc/udev/rules.d /run/udev/rules.d`.
+@pkgfile
+- If you do not know it, remove the file and load the rules again with `sudo udevadm control --reload`.
+
+XDG_AUTOSTART_WRITE T1547.013:
+- Read the line Exec, which is what starts at login: `grep -H Exec ~/.config/autostart/*.desktop /etc/xdg/autostart/*.desktop`.
+@pkg
+- Chat, cloud and update programs add themselves. For one you do not know, examine the program it starts.
+
+RC_SCRIPT_WRITE:
+- Read the script: `sudo less {path}`. Look for lines at the end that do not fit the rest.
+@pkgfile
+@change
+
+PACKAGE_MANAGER_HOOK_WRITE:
+- Look for commands that run at each update: `grep -rnE 'Pre-Invoke|Post-Invoke|Exec' /etc/apt/apt.conf.d /etc/pacman.d/hooks 2>/dev/null; ls -lt /etc/dnf/plugins /etc/yum/pluginconf.d 2>/dev/null`.
+@pkgfile
+- Snapshot tools and etckeeper add such hooks. One that downloads something or starts a program from a home folder is malicious.
+
+SSH_RC_WRITE:
+- Read it; it runs at every SSH login: `sudo sh -c 'tail -n +1 /etc/ssh/sshrc /home/*/.ssh/rc /root/.ssh/rc 2>/dev/null'`.
+- Check the keys in the same folders too: `sudo sh -c 'tail -n +1 /home/*/.ssh/authorized_keys /root/.ssh/authorized_keys'`.
+@who
+
+LD_SO_CONF_WRITE LD_PRELOAD_ACTIVE SIGMA-4b3cb710 T1574.006 T1574:
+- See which libraries are loaded into every program: `cat /etc/ld.so.preload; grep -rn . /etc/ld.so.conf.d`. The first file normally does not exist.
+- Examine each library named there: `rpm -qf FILE || dpkg -S FILE; file FILE; sha256sum FILE`.
+- If a library belongs to no package and you do not know it, do not trust ls and ps on this machine. Look at the disk from a system on a USB stick.
+@isolate
+
+SHELL_PROFILE_WRITE SHELL_TRAP_PERSISTENCE SIGMA-a94cdd87 SIGMA-13f08f54 T1546.004 T1546:
+- Look at the end of the files, where additions are made: `tail -n 15 ~/.bashrc ~/.bash_profile ~/.profile ~/.zshrc /etc/profile /etc/bash.bashrc 2>/dev/null; ls -lt /etc/profile.d | head`.
+- Look for an alias or function that replaces sudo, ssh or ls, for a "trap", and for downloads.
+- Developer tools (nvm, conda, rustup, sdkman) add lines that name themselves. Did you install one just then?
+
+KERNEL_MODULE_FILE_WRITE:
+@pkgfile
+- DKMS builds drivers after a kernel update: `dkms status; journalctl --since "-1 day" | grep -i dkms`.
+- See whether the module was also loaded: `search syscall: (init_module or finit_module)`, `lsmod`.
+- If you do not know it, delete neither the file nor the traces; examine it first with `modinfo {path}; sha256sum {path}`.
+
+WEB_SHELL_WRITTEN T1505.003 T1505:
+- Read the file, but do not open it in a browser: `less {path}`. "eval", "system", "passthru" and "base64_decode" with input from outside mean a web shell.
+@web
+- Look for others: `sudo grep -rlE 'eval\(|passthru|shell_exec|base64_decode' /var/www --include='*.php' | head -20`.
+- See whether it was already used: `search type: exec and ppid: {pid}`.
+- If it is one, take the website offline, keep a copy, restore from a backup and close the hole.
+
+SYSTEM_BINARY_REPLACED BINARY_MODIFIED UNPACKAGED_SYSTEM_BINARY PROGRAM_MOVED_TO_SYSTEM_DIR SYSTEM_NAME_WRONG_LOCATION MASQUERADE_ARGV0 IMA_MEASURED_FILE_CHANGED T1554 T1036.005:
+@exe
+@pkg
+- Compare all programs with their packages. A "5" at the third place means other content: `sudo rpm -Va --nomtime | grep -E '^..5.*bin/' || sudo debsums -c`.
+- See whether an update ran at that time: `rpm -qa --last | head -5; tail -5 /var/log/dpkg.log`.
+- If a system program was changed without an update, reinstall the package, and find out who had the rights of root.
+
+ROOT_CERTIFICATE_INSTALLED SIGMA-78a80655 T1553.004:
+- See who issued it: `openssl x509 -in {path} -noout -subject -issuer -dates -fingerprint -sha256`.
+- List added certificates: `ls -lt /etc/pki/ca-trust/source/anchors /usr/local/share/ca-certificates /etc/ca-certificates/trust-source/anchors 2>/dev/null`.
+- Companies, mkcert, mitmproxy and virus scanners install such certificates. Remove one you do not know, and run `sudo update-ca-trust || sudo update-ca-certificates`.
+- If it was not wanted, passwords entered on websites since then may have been read.
+
+ACCOUNT_CREATED_OR_PRIVILEGED ACCOUNT_NAME_IMITATES_SYSTEM HIDDEN_ACCOUNT GREETER_CONFIG_WRITE GROUP_MEMBERSHIP_CHANGED SIGMA-759d0d51 SIGMA-6a50f16c T1136 T1136.001 T1098 T1078:
+- See which accounts can log in or have the number of root: `awk -F: '$3==0 || $7 !~ /nologin|false|sync|shutdown|halt/' /etc/passwd`.
+- See who is an administrator: `getent group sudo wheel docker disk adm`.
+- See whether the account was already used, and what was done with it: `lastlog | grep -v Never`, `search type: exec and uid: NUMBER`.
+- Installing a service creates accounts too, but without a shell. Lock one you do not know with `sudo usermod -L -e 1 NAME`.
+
+DOMAIN_ACCOUNT_CREATED DOMAIN_ACCOUNT_LOGIN T1078.002:
+- Ask the owner of the account, or the administrators of the directory, whether this was them.
+@who
+- See what was done after the login: `search ancestry_info.pid: {pid} or ppid: {pid}`.
+- If nobody knows of it, disable the account centrally, as it is valid on all machines.
+
+BINFMT_MISC_REGISTER:
+- See what is registered and what it starts: `grep -H interpreter /proc/sys/fs/binfmt_misc/* 2>/dev/null`.
+- QEMU, Wine, Mono, Java and Python are usual. A flag "C" with an interpreter outside /usr gives an intruder root.
+- Remove one that you do not know: `echo -1 | sudo tee /proc/sys/fs/binfmt_misc/NAME`.
+
+BOOT_SECTOR_OR_LOADER_WRITE MBR_WRITE T1542:
+- See whether a kernel or boot loader update just ran: `rpm -qa --last | head; tail /var/log/dpkg.log`.
+@pkgfile
+- Check the files used to start: `ls -lt /boot /boot/efi/EFI/* | head -30; mokutil --sb-state`.
+- Do not restart before this is clear, as the machine may not start again or may start malware. Have a USB stick for repairs ready.
+
+PYTHON_STARTUP_HOOK_WRITE:
+- Find files that run with every Python program: `find / -xdev \( -name '*.pth' -o -name 'sitecustomize.py' -o -name 'usercustomize.py' \) -newermt "-7 days" -ls 2>/dev/null`.
+- In a .pth file, only lines that begin with "import" are run. Read those: `grep -n '^import' {path}`.
+- Packages such as setuptools and coverage bring such files. If it arrived with a package you just installed, look that one up.
+
+IDE_EXTENSION_INSTALLED IDE_EXTENSION_WRITTEN:
+- List the extensions: `code --list-extensions --show-versions; ls -lt ~/.vscode/extensions | head`.
+- Check the publisher and the number of downloads in the marketplace. Copies of popular ones with a slightly different name are the usual trick.
+- If you do not know it, remove it, and change the keys and passwords this user has on the machine.
+
+SERVER_MODULE_OR_FILTER_WRITE:
+@change
+- Look for parts you do not know: `sudo nginx -T 2>/dev/null | grep -E 'load_module|proxy_pass|sub_filter'; ls -lt /etc/httpd/conf.modules.d /etc/apache2/mods-enabled 2>/dev/null; postconf -n 2>/dev/null | grep -E 'milter|filter|bcc'`.
+@pkgfile
+
+MAIL_FORWARDING_RULE_WRITE:
+- Read the rule and look for foreign addresses: `cat ~/.forward ~/.procmailrc ~/.dovecot.sieve /etc/aliases 2>/dev/null`.
+- Look for the same in the settings of your mail provider, where intruders usually add it.
+- If it is not yours, change the password of the mailbox, as someone reads your mail.
+
+SLEEP_DISABLED SLEEP_CONFIG_WRITE SIGMA-c172b7b5:
+- See which program keeps the machine awake: `systemd-inhibit --list; systemctl list-unit-files --state=masked`.
+- Look for a reason someone would want that, such as a miner or remote access: `top -b -n1 | head -15; sudo ss -tunp`.
+- Presentations, downloads and server settings are the usual harmless reasons.
+
+COMPETITORS_REMOVED:
+- Assume that malware is running. See what this command started next: `search ppid: {ppid} and type: (exec or net)`.
+@jobs
+- Look at what uses the processor: `top -b -n1 | head -15`.
+- Find how it got in: an open Docker or Redis port, a weak SSH password or an old web application are most common.
+@isolate
+
+PORT_KNOCK_TOOL:
+- Read its settings, to see which port it opens to whom: `sudo cat /etc/knockd.conf`.
+@live
+- If you did not set it up, it is a hidden entrance. Look for an account or program that belongs to it.
+
+# ---- hiding
+SYSTEM_LOG_TAMPERING KERNEL_RING_BUFFER_CLEARED SHELL_HISTORY_TAMPERING HISTORY_LOGGING_DISABLED CONNECTION_HISTORY_CLEARED MAILBOX_CLEARED SIGMA-eca5e022 SIGMA-80915f59 SIGMA-3fcc9b35 SIGMA-1182f3b3 T1070 T1070.002 T1070.003:
+- Find out what should be hidden: look at what the same user did in the hour before, `search uid: {uid} and type: (exec or net)`.
+@who
+@fixlogs
+- logrotate, and people who free disk space or value their privacy, do this too. A person who does not remember it is a bad sign.
+
+SIGMA-86157017:
+- See which file it was and what was changed: `stat {path}`, and compare it with a backup.
+- See whether an update or an administrator did it: `rpm -qa --last | head -5; tail -5 /var/log/dpkg.log`.
+@who
+
+TIMESTOMP_TOUCH TIMESTOMP_SYSCALL SIGMA-b3cec4e7 SIGMA-31545105 T1070.006:
+- Compare the times. If "Change" is much later than "Modify", the date was set by hand: `stat {path}`.
+- Installers, archives and backups set old dates too. See whether one was running: look at the parents above.
+@pkgfile
+- Look for other files that really changed at that time: `sudo find /etc /usr -xdev -newerct "-1 day" -type f -ls | head -40`.
+
+SECURITY_TOOL_STOPPED AUDIT_SYSTEM_DISABLED AUDIT_CONFIG_WRITE SYSLOG_CONFIG_TAMPER MAC_POLICY_DISABLED SECURITY_EXCLUSION_CHANGED SIGMA-977ef627 SIGMA-c830f15d SIGMA-bed26dea SIGMA-36388120 SIGMA-e3a8a052 SIGMA-de25eeb8 T1685 T1489 T1562 T1562.001:
+- See what is running now: `systemctl --failed; systemctl is-active auditd rsyslog systemd-journald firewalld apparmor; getenforce 2>/dev/null; sudo auditctl -s`.
+- Switch it on again first. Then ask who did it: `sudo journalctl _COMM=sudo --since "-1 day" | tail -20`.
+- See what was done while it was off: the search "around this time" above.
+- An update that restarts a service looks the same, but ends with the service running.
+
+FIREWALL_DISABLED SIGMA-323ff3f5 SIGMA-84c9e83c SIGMA-3be619f4 T1686 T1562.004:
+- See which rules apply now: `sudo nft list ruleset | head -60; sudo ufw status verbose 2>/dev/null; sudo firewall-cmd --list-all 2>/dev/null`.
+- See which services can now be reached: `sudo ss -tulnp | grep -vE '127\.|\[::1\]'`.
+- Docker, libvirt and VPNs change rules themselves. If it was none of these, switch the firewall on again and look for connections from outside: `search type: net and dir: accept`.
+
+SIGMA-70b4156e MALWARE_FILE_LOCATION SIGMA-808146b2:
+- BPFDoor waits for a secret packet and then opens a shell. Look for its traces: `sudo ss -0 -p; ls -la /dev/shm /var/run/*.pid /var/run/*.lock 2>/dev/null`.
+@file
+- Which malware uses this place is in the alert. Search the web for its name to learn what else it leaves.
+@isolate
+
+FAKE_KERNEL_THREAD PROCESS_CHANGED_NAME:
+- See which program it really is; a true kernel thread has none: `sudo ls -l /proc/{pid}/exe; sudo cat /proc/{pid}/maps | head`.
+- Save it before it disappears: `sudo cp /proc/{pid}/exe /root/suspicious.bin; sha256sum /root/suspicious.bin`.
+@live
+@isolate
+
+RENAMED_UTILITY PADDED_EXECUTABLE EMBEDDED_PAYLOAD PACKED_EXECUTABLE SIGMA-c52a914f T1027.001 T1027.002:
+@exe
+- Look at what is inside: `strings -n 8 {exe} | less`. Texts such as "UPX", "PyInstaller" or "AppImage" show how it was packed.
+@pkg
+- Find out where it came from: `search path: {exe} or path2: {exe}`.
+
+LIBRARY_FROM_TEMP:
+- See which library is loaded and by whom: `sudo grep -E '/(tmp|var/tmp|dev/shm)/' /proc/{pid}/maps`.
+- Java, Python (PyInstaller) and Electron programs unpack theirs there while they run. The folder then often starts with "_MEI", "jna" or ".org.chromium".
+- If a program of the system such as sshd or nginx loads one, someone has added code to it.
+@isolate
+
+IMMUTABLE_ATTRIBUTE_CHANGED SIGMA-a5b977d6 SIGMA-34979410:
+- List locked files: `sudo lsattr -R /etc /root /usr/bin /usr/local 2>/dev/null | grep -- '-i-'`.
+- Read those you did not lock yourself. Malware often protects its scheduled jobs and SSH keys like this.
+- See what was changed after the lock was removed: `search ppid: {ppid} and type: (file or exec)`.
+
+WORLD_WRITABLE_SYSTEM_PATH SIGMA-74c01ace SIGMA-6419afd1 T1222.002 T1222:
+- Find what everyone can change: `sudo find /etc /usr /opt /var -xdev -perm -002 ! -type l ! -perm -1000 -ls`.
+- Set the original rights again: `sudo rpm --setperms PACKAGE`, or compare with another machine.
+- See whether someone used it in the meantime, by looking for changed files there: `sudo find /etc /usr -xdev -newerct "-1 day" -type f -ls`.
+
+SANDBOX_VM_DETECTION DEBUGGER_CHECK DEBUGGER_BLOCKED ACTIVITY_CHECK_BEFORE_ACTION SINGLE_INSTANCE_LOCK_FROM_TEMP TIME_AND_LANGUAGE_DISCOVERY T1497:
+@pkg
+- Alone this means little. See whether the same program also downloads, hides or starts something: `search pid: {pid} or ppid: {pid}`.
+- Games, commercial software, installers and system information tools do this. For a program from /tmp or without a package, look it up by its checksum: `sha256sum {exe}`.
+
+MOUNT_OVER_PROC_PID BIND_MOUNT_HIDES_FOLDER SIGMA-ec52985a T1564:
+- See what is covered: `findmnt -R /proc; findmnt | grep -E ' /(usr|bin|sbin|var/log|etc)'`.
+- Take the cover away and look at what is below: `sudo umount PLACE`. For a process, its number in the path tells which one is hidden.
+- Containers and sandboxes do this in their own surroundings only. On the host itself it is an intruder until proven otherwise.
+@isolate
+
+STEGANOGRAPHY_TOOL SIGMA-45810b50 SIGMA-ce446a9e SIGMA-a5a827d9 SIGMA-edd595d7 T1027.003:
+- See which picture or document it was used on; it is in the command line.
+- Look for something hidden in it: `binwalk FILE; unzip -l FILE`.
+- See whether the file was sent somewhere, or something from it was run: `search ppid: {ppid} and type: (net or exec)`.
+
+PAYLOAD_DECRYPTED_AND_RUN ARCHIVE_UNPACKED_AND_RUN:
+- See what was run after it was unpacked: `search type: exec and ppid: {ppid}`.
+- Look at the result, if it still exists: `ls -lt /tmp /var/tmp /dev/shm | head -20`, and look up its checksum.
+- Installers of commercial software work like this. Did you start one, and is it from the maker's own website?
+
+FAKE_BROWSER_IDENTITY SIGMA-b86d356d T1071.001:
+- See which website was contacted and what was saved; both are in the command line.
+- See what happened with the download: `search ppid: {ppid} and type: (exec or file)`.
+- People use this for sites that refuse command line tools. In a scheduled job or a script you do not know, it is suspicious.
+
+PERSISTENCE_REMOVED:
+- See what was deleted, and get it back from a backup if you can: it may show what the intruder had installed.
+- See what the same user did before: `search uid: {uid} and type: exec`.
+- Removing software deletes such files too: `rpm -qa --last | head -3; grep remove /var/log/dpkg.log | tail`.
+
+ELECTRON_APP_ABUSED ELECTRON_CODE_MODIFIED:
+- See which options the application was started with; "--inspect", "--remote-debugging-port" and "--load-extension" open it to others.
+- Install the application again from its maker, which replaces changed code.
+- Look for changes to its files: `search path: *app.asar* or path: *resources/app*`.
+- If it was not you or a plug-in you installed, sign out all sessions of the application and change its password.
+
+HIDDEN_WINDOW_SESSION TERMINAL_SESSION_HIJACKED:
+- List hidden sessions: `sudo ls -laR /run/screen /var/run/screen /tmp/tmux-* 2>/dev/null; ps aux | grep -E 'Xvfb|tmux|SCREEN|reptyr' | grep -v grep`.
+- See what runs in it: `search ppid: {pid} and type: exec`.
+@who
+- Automatic tests and servers use this on purpose. If another user attached to a session of an administrator, they had the same rights.
+
+HIDDEN_FILE_SYSTEM HIDDEN_VIRTUAL_MACHINE VIRTUAL_MACHINE_DISCOVERY:
+- See what is mounted and which virtual machines run: `losetup -a; findmnt -t ext4,xfs,crypto_LUKS,fuse; ps aux | grep -i qemu | grep -v grep; virsh list --all 2>/dev/null`.
+- Find out to whom the image file belongs and when it was created: `ls -l --time-style=full-iso FILE`.
+- See whether the virtual machine passes connections on; look for "hostfwd" or "tap" in its command line.
+
+DATA_IN_FILE_ATTRIBUTES:
+- Read what is stored: `getfattr -d -m - FILE`. The file is named in the command line.
+- Notes such as "user.xdg.origin.url" from browsers are harmless. Long encoded text is not.
+- See whether something reads it again and runs it: `search cmdline: getfattr or cmdline: xattr`.
+
+DOWNGRADE_TO_WEAK_VERSION:
+- See which package or option it was, and look up which known holes the old version has (search for the name and "CVE").
+- Bring it up to date again: `sudo dnf upgrade || sudo apt upgrade`.
+- If nobody remembers doing this, look at what was run right after it: `search ppid: {ppid} and type: exec`.
+
+SIGMA-9e1bef8d SIGMA-d08722cd T1564.001:
+- See which hidden file or folder it was. Those named after a program you use, like ".mozilla" or ".cache", are its settings.
+@file
+- List hidden files in places where they do not belong: `sudo find /tmp /var/tmp /dev/shm /usr /etc -xdev -name '.*' ! -name '.' -ls | head -40`.
+
+# ---- looking around
+DISCOVERY_BURST PRIVESC_ENUMERATION_SCRIPT SUID_BINARY_SEARCH SENSITIVE_FILE_SEARCH SECURITY_SOFTWARE_DISCOVERY SIGMA-c9d8b7fd SIGMA-8344c0e5 SIGMA-fe10751f SIGMA-d8d97d51 SIGMA-e34cfa0c SIGMA-a015e032 discovery T1518.001:
+- See everything the same shell ran, in order: `search type: exec and ppid: {ppid}`. Many such questions in a few seconds come from a script.
+- Look at the first parent that is not a shell. Your own terminal is harmless; a web server, database or unknown SSH login is not.
+@who
+- See whether attempts to become root, downloads or connections followed: `search uid: {uid} and kind: alert`.
+
+ACCOUNT_ENUMERATION PASSWORD_POLICY_DISCOVERY SERVICE_ENUMERATION NETWORK_CONNECTIONS_DISCOVERY WINDOW_DISCOVERY HARDWARE_DISCOVERY DRIVER_DISCOVERY STORAGE_DISCOVERY LOGS_SEARCHED CONTAINER_ENVIRONMENT_DISCOVERY EXTERNAL_IP_LOOKUP INTERNET_CONNECTION_CHECK SIGMA-9a0d8ca0 SIGMA-ca94a6db SIGMA-f34047d9 SIGMA-d27ab432 SIGMA-b45e3d6f SIGMA-676381a6 SIGMA-746c86fb SIGMA-11701de9 SIGMA-43e26eb5 SIGMA-4c519226 T1082 T1083 T1033 T1057 T1007 T1016 T1049 T1069 T1087:
+- One such command means little; it is everyday work. See what else the same shell ran: `search type: exec and ppid: {ppid}`.
+- Look at who started it. A script of your own, a login or a monitoring tool is harmless.
+- It becomes serious if the parent is a web server or a program from /tmp, or if downloads and connections follow: `search ppid: {ppid} and type: (net or dns)`.
+
+BROWSER_DATA_DISCOVERY BACKUP_SOFTWARE_DISCOVERY:
+@pkg
+- See whether it only looked or also copied: `search (pid: {pid} or ppid: {ppid}) and type: (file or net)`.
+- After a search for backups, check that yours exist and can be restored, and that one copy is not connected to this machine.
+
+NETWORK_SCANNER PORT_SCAN PING_SWEEP SHARE_SWEEP NETWORK_SHARE_DISCOVERY DOMAIN_DISCOVERY SIGMA-3761e026 SIGMA-97de11cd SIGMA-3e102cd9 SIGMA-11063ec2 T1046 T1018 T1135:
+- See which machines were contacted: `search type: net and pid: {pid}`. A scan of your own network by an unknown program is a clear sign of an intruder.
+@pkg
+- Look for its results: `ls -lt ~ /tmp | head -20`.
+- See whether logins to the machines it found followed: `search type: net and dst_port: (22 or 445 or 3389 or 5985)`.
+- Monitoring, printer search, file sharing and browsers cause this too.

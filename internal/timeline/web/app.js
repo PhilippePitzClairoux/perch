@@ -580,6 +580,7 @@ function selectRecord(r, tr) {
       about.appendChild(el("p", null, i.description));
       if (i.why) about.appendChild(el("p", null, i.why));
       if (i.harmless) about.appendChild(el("p", null, "Known harmless causes: " + i.harmless.join("; ")));
+      renderInvestigation(about, r, i.investigate || []);
     });
   } else {
     const text = describeEvent(r);
@@ -641,6 +642,99 @@ function selectRecord(r, tr) {
   });
   body.appendChild(rawBtn);
   body.appendChild(pre);
+}
+
+// --- how to investigate an alert
+// alertValues are the values of an alert for the steps.
+function alertValues(r) {
+  const raw = parsedRaw(r) || {}, ev = raw.event || {}, d = raw.details || {};
+  return { pid: r.pid, ppid: r.ppid, uid: r.uid, comm: r.comm, exe: raw.exe, path: ev.path || d.path || ev.object || ev.filename || raw.exe,
+    dst: ev.dst, dst_port: ev.dst_port, query: ev.query || d.domain };
+}
+// shellWord quotes a value for a shell. It comes from whatever caused the alert,
+// so it must not become a command of its own when it is pasted.
+function shellWord(v) {
+  const s = String(v);
+  if (/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069]/.test(s)) return null;
+  if (/^[\w./:@%+=,][\w./:@%+=,-]*$/.test(s)) return s;
+  return "'" + s.replace(/'/g, "'\\''") + "'";
+}
+// fillStep puts values into a command or search. ok is false if one is missing.
+function fillStep(text, values, quote) {
+  let ok = true;
+  const out = text.replace(/\{([a-z_]+)\}/g, (all, k) => {
+    if (k === "uid" ? blank(values[k]) : !values[k]) { ok = false; return k.toUpperCase(); }
+    const q = quote(values[k]);
+    if (q === null) { ok = false; return k.toUpperCase(); }
+    return q;
+  });
+  return { text: out, ok };
+}
+const around = (r, minutes) => {
+  const t = Date.parse(r.time), at = (m) => quoted(new Date(t + m * 60000).toISOString());
+  return `time >= ${at(-minutes)} and time <= ${at(minutes)}`;
+};
+// searchButton runs a search but leaves the alert open beside it.
+function searchButton(label, query) {
+  const b = el("button", "step-search", label); b.type = "button";
+  b.title = "search the Timeline for\n" + query;
+  b.addEventListener("click", () => { resetTimeline(); addFilter({ query }); });
+  return b;
+}
+let stepsOpen = true;
+function renderInvestigation(box, r, steps) {
+  const v = alertValues(r), list = el("ol", "steps"), btn = el("button", "disclose"), body = el("div");
+  const searches = [], add = (label, q) => searches.push(searchButton(label, q));
+  const type = "type: " + quoted(r.type), day = around(r, 1440);
+  add("everything around this time", around(r, 2));
+  add("other alerts around this time", "kind: alert and " + around(r, 30));
+  if (v.pid) add("what the process did and started", `(pid: ${v.pid} or ppid: ${v.pid}) and ${day}`);
+  if (v.ppid > 1) add("what its parent did and started", `(pid: ${v.ppid} or ppid: ${v.ppid}) and ${day}`);
+  if (v.comm) {
+    add("this alert for the same program", `${type} and comm: ${quoted(v.comm)}`);
+    add("this alert for other programs", `${type} and not comm: ${quoted(v.comm)}`);
+  }
+  const file = ((parsedRaw(r) || {}).event || {}).path;
+  if (file) {
+    add("who else used the file", `path: ${quoted(file)} or path2: ${quoted(file)}`);
+    add("changes to the file", `(path: ${quoted(file)} or path2: ${quoted(file)}) and (modify: true or summary: "mode=write")`);
+  }
+  if (v.dst) {
+    add("who else contacted the address", `dst: ${quoted(v.dst)}`);
+    add("which name led to the address", `type: dns and answers.data: ${quoted(v.dst)}`);
+  }
+  if (v.query) add("who else looked up the name", `query: ${quoted(v.query)}`);
+  if (r.container && r.container.id) add("what else happened in the container", `container: ${quoted(r.container.id)} and ${day}`);
+  const first = el("li", null, "Get an overview. A click searches the Timeline and leaves this alert open: ");
+  searches.forEach((b) => { first.appendChild(b); first.appendChild(document.createTextNode(" ")); });
+  list.appendChild(first);
+  for (const s of steps) {
+    const li = el("li");
+    s.split("`").forEach((part, i) => {
+      if (i % 2 === 0) { li.appendChild(document.createTextNode(part)); return; }
+      const search = part.startsWith("search ") ? part.slice(7) : "";
+      if (search) {
+        const f = fillStep(search, v, quoted);
+        // Numbers of processes and what a user did are only of interest near the alert.
+        const near = /\btime\b/.test(search) ? "" : /\{p?pid\}/.test(search) ? day : /\{uid\}/.test(search) ? around(r, 60) : "";
+        li.appendChild(f.ok && !/\b[A-Z]{4,}\b(?!_)/.test(search.replace(/CONSOLE_\*/, "")) ? searchButton(f.text, near ? `(${f.text}) and ${near}` : f.text) : el("code", null, f.text));
+        return;
+      }
+      const c = el("code", "step-cmd", fillStep(part, v, shellWord).text);
+      li.appendChild(c);
+      if (/\s/.test(part)) {
+        const copy = el("button", "step-copy", "copy"); copy.type = "button"; copy.title = "copy this command";
+        copy.addEventListener("click", () => copyText(c.textContent, () => { copy.textContent = "copied"; setTimeout(() => { copy.textContent = "copy"; }, 1200); }));
+        li.appendChild(copy);
+      }
+    });
+    list.appendChild(li);
+  }
+  body.appendChild(list);
+  body.appendChild(el("p", "muted", "Words in capitals, like NAME or FILE, are for you to fill in. Read a command before you run it."));
+  const show = () => { body.classList.toggle("hidden", !stepsOpen); btn.textContent = (stepsOpen ? "▼" : "▶") + " How to investigate"; };
+  btn.addEventListener("click", () => { stepsOpen = !stepsOpen; show(); });
+  show(); box.appendChild(btn); box.appendChild(body);
 }
 
 // renderFields lists all that was recorded, under the names by which the search
@@ -772,18 +866,18 @@ function parsedRaw(r) {
   return raw && typeof raw === "object" ? raw : null;
 }
 
-// offerParent offers the name and path of a process as values for the parent
-// field. They are not filled in, as that would make most exclusions too narrow:
-// the same program is often started from several places.
+// offerParent offers the path and name of a process as values for the parent
+// field, and returns the better one.
 function offerParent(p) {
-  const values = p ? [p.exe ? p.exe.split("/").pop() : p.comm, p.exe].filter(Boolean) : [];
+  const values = p ? [p.exe, p.exe ? p.exe.split("/").pop() : p.comm].filter(Boolean) : [];
   $("xParentList").replaceChildren(...values.map((v) => { const o = el("option"); o.value = v; return o; }));
   $("xParent").placeholder = values.length ? "any; here: " + values[0] : "make, /opt/ci/*";
+  return values[0] || "";
 }
 
 // prefillExclusionFromRecord switches to the Exclusions tab and fills the add
-// form from an alert: the rule id and the process identity (comm / exe /
-// cmdline / uid). The ephemeral pid is left blank because a durable exclusion
+// form from an alert: the rule id, the process identity (comm / exe /
+// cmdline / uid) and the process that started it. The ephemeral pid is left blank because a durable exclusion
 // should not pin to one process instance; the user can add it if they want a
 // one-off. Matchers AND together, so the user is told to trim what is too narrow.
 function prefillExclusionFromRecord(r) {
@@ -802,13 +896,13 @@ function prefillExclusionFromRecord(r) {
   $("xCmd").value = cmdline;
   $("xUid").value = uid === "" ? "" : String(uid);
   const anc = (raw && raw.ancestry_info) || [];
-  offerParent(anc.length > 1 && anc[0].pid === r.pid ? anc[1] : null);
+  $("xParent").value = offerParent(anc.length > 1 && anc[0].pid === r.pid ? anc[1] : null);
   const ct = r.container;
   $("xContainer").value = ct && ct.verified ? (ct.image || ct.name || ct.id || "") : "";
   $("xReason").value = "from alert: " + (rule || r.summary || "");
   $("exclForm").scrollIntoView({ block: "start" });
   $("xRules").focus();
-  xMsg("prefilled an exclusion from the alert — review/trim the matchers (they AND together), then Add. To limit it to one parent process, fill in that field too.", true);
+  xMsg("prefilled an exclusion from the alert — review/trim the matchers (they AND together), then Add. Empty the parent field if it does not matter what started the program.", true);
 }
 
 async function loadStats() {

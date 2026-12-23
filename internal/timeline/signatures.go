@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/perch/perch/internal/detect"
+	"github.com/perch/perch/internal/investigate"
 	"github.com/perch/perch/internal/mitre"
 	"github.com/perch/perch/internal/scan"
 	"github.com/perch/perch/internal/sigstatus"
@@ -171,6 +172,7 @@ func (s *Server) handleRule(w http.ResponseWriter, r *http.Request) {
 		Why         string      `json:"why,omitempty"`      // for rules written elsewhere
 		Harmless    []string    `json:"harmless,omitempty"` // known false positives
 		Techniques  []technique `json:"techniques"`
+		Investigate []string    `json:"investigate"` // see package investigate
 	}{ID: id, Name: rule.Name, Description: strings.TrimSpace(rule.Description), Harmless: rule.Harmless}
 	ids := rule.MITRE
 	if !loaded { // built in, or gone: what the alert says
@@ -192,6 +194,9 @@ func (s *Server) handleRule(w http.ResponseWriter, r *http.Request) {
 	} else if resp.Description == "" {
 		resp.Description = "The rule behind this alert is not loaded any more, so there is no description of it."
 	}
+	of := rule
+	of.MITRE = ids
+	resp.Investigate = investigate.Steps(id, ids, tactics(of))
 	writeJSON(w, resp)
 }
 

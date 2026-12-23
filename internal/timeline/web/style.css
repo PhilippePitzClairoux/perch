@@ -356,3 +356,14 @@ td.find:hover, .v.find:hover, span.find:hover { text-decoration: underline dotte
 #rows .fbtns { position: absolute; right: 0; top: 3px; background: var(--panel2); border-radius: 4px; padding: 2px; z-index: 1; }
 .kv .fbtns { margin-left: 6px; opacity: .55; } .kv .v:hover .fbtns, .kv .fbtns:focus-within { opacity: 1; }
 .kv.fields { grid-template-columns: minmax(110px, max-content) 1fr; margin-top: 6px; }
+
+/* how to investigate an alert */
+.steps { margin: 8px 0; padding-left: 24px; }
+.steps li { margin-bottom: 8px; overflow-wrap: anywhere; }
+.about .hidden { display: none; }
+.step-search, .step-copy { display: inline; background: none; padding: 1px 6px; font-size: 12px; text-align: left; overflow-wrap: anywhere; }
+.step-search { border-color: var(--accent); color: var(--accent); margin: 2px 0; }
+.step-search:hover { background: var(--accent); color: #fff; }
+.step-copy { border: 0; color: var(--muted); text-decoration: underline; }
+.step-copy:hover { color: var(--fg); }
+.step-cmd { background: var(--panel2); border-radius: 4px; padding: 1px 5px; user-select: all; white-space: pre-wrap; }

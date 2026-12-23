@@ -1,0 +1,260 @@
+# ---- spreading
+LATERAL_SSH_SWEEP SSH_NONINTERACTIVE_SPRAY REMOTE_EXEC_FRAMEWORK SSH_PASSWORD_ON_CMDLINE TOOL_PUSHED_TO_REMOTE_TEMP lateral-movement T1021 T1021.004 T1570:
+- List the machines that were contacted: `search type: net and dst_port: 22 and uid: {uid}`.
+- Check on each whether the login worked and what was done: `sudo journalctl -u sshd -u ssh --since "-1 day" | grep Accepted`.
+- Ansible, a backup or your own script explains it. Is one of them running, and was it started by you?
+- If not, disconnect this machine, remove its keys from authorized_keys on the others, and change the passwords used.
+
+VNC_SESSION REMOTE_ACCESS_SOFTWARE IDE_REMOTE_TUNNEL SIGMA-1f6b8cd4 T1219 T1133:
+- Ask the person at the machine whether they started this, or whether somebody on the phone asked them to.
+- See who is connected now: `sudo ss -tunp | grep -iE 'vnc|anydesk|teamviewer|rustdesk|code|:590'`.
+- See what was done in the session: the search "around this time" above.
+- If it was not wanted, stop it, uninstall it, look for its service with `systemctl list-unit-files --state=enabled`, and change passwords that were used in between.
+
+SHARED_FOLDER_PROGRAM_WRITTEN:
+@file
+- Ask the owner of the folder. If nobody knows the file, take it away and warn the people who use the folder.
+- See whether other machines wrote there too, in the log of the file server.
+
+SSH_PORT_FORWARD_TUNNEL PORT_FORWARDING_SET_UP TUNNELING_TOOL EXTERNAL_PROXY_USED TOR_OR_PROXYCHAINS SIGMA-c4568f5d SIGMA-19bf6fdb SIGMA-72f4ab3f T1572 T1090:
+- Read the command: which port of which machine becomes reachable from where? "-R" with SSH opens something here to the other side.
+- See which tunnels are open: `sudo ss -tunp | grep -E 'ssh|ngrok|chisel|frpc|cloudflared'; ps aux | grep -E 'ssh .*-[LRD]' | grep -v grep`.
+@dest
+- Developers share a test website like this. If nobody claims it, stop it, and look for what starts it again: `systemctl list-unit-files --state=enabled`.
+
+# ---- network
+SUSPICIOUS_LISTENER INTERPRETER_LISTENING_PUBLICLY SIGMA-3f0f5957:
+- See what listens and on which address: `sudo ss -tlnp | grep pid={pid},`. 127.0.0.1 can only be reached from this machine.
+- See whether someone connected: `search type: net and dir: accept and pid: {pid}`.
+- Look at the folder it runs in, as a simple web server shows all of it: `sudo ls -l /proc/{pid}/cwd`.
+- If nobody needs it, stop it: `kill {pid}`.
+
+BEACONING OUTBOUND_FROM_TEMP_BINARY FALLBACK_CHANNELS SUSPICIOUS_PORT UNUSUAL_OUTBOUND_CONNECTION SIGMA-dbfc7c98 command-and-control T1071 T1571 T1095 T1008:
+@dest
+- See which name led to the address: `search type: dns and answers.data: {dst}`.
+@pkg
+- See since when it does this, and whether other programs do too: `search dst: {dst}`.
+- An update, chat or monitoring program that you know is harmless. For anything else, block the address, and look at the program's origin before you remove it.
+
+DOWNLOADER_ODD_PORT FILE_TRANSFER_SERVICE_DOWNLOAD FILE_TRANSFER_PROTOCOL DOWNLOAD_TO_TEMP_AND_EXECUTE SIGMA-35a05c60 SIGMA-ea34fb97 SIGMA-a2d9e2f3 SIGMA-cf610c15 SIGMA-cfec9d29 T1105:
+- Read the address in the command line. Look at what is there without running it: `curl -s ADDRESS | less`.
+- See what happened with the download: `search ppid: {ppid} and type: (exec or file)`.
+- Look at the file, if it still exists: `ls -lt /tmp /var/tmp /dev/shm | head; sha256sum FILE`.
+- Was it you or an installer you started? A download by a scheduled job or web server that nobody set up is an attack.
+
+CRYPTO_MINING_POOL_CONNECT CRYPTOMINER_EXECUTED MINER_POOL_HOSTNAME SUSTAINED_CPU_USE SIGMA-071d5e5a SIGMA-a46c93b7 SIGMA-9069ea3c T1496:
+- See what uses the processor: `top -b -n1 | head -15; ps -o pid,ppid,user,lstart,etime,cmd -p {pid}`.
+@exe
+@net
+@jobs
+- If it is a miner that you did not install, removing it is not enough. Find how it came in: a weak SSH password, an open Docker or Redis port, or an old web application.
+
+TOR_NETWORK_CONNECT:
+@pkg
+- Tor Browser, Tails tools and OnionShare are normal, if someone here uses them.
+- See what started it: an unknown program from /tmp or a scheduled job that uses Tor is almost always malware.
+
+DIRECT_DNS_TO_PUBLIC_RESOLVER ENCRYPTED_DNS_SERVER_LOOKUP ENCRYPTED_DNS_CONNECTION T1071.004:
+- See what it looked up: `search type: dns and pid: {pid}`. With encrypted DNS only the name of the server is visible.
+@pkg
+- See where it connected afterwards: `search type: net and pid: {pid}`.
+- dig, VPNs, ad blockers and some browsers do this on purpose. For a script or an unknown program, find out why it avoids the DNS of the system.
+
+DNS_EXFIL_PATTERN DNS_TUNNEL DNS_GENERATED_DOMAINS DNS_FAST_FLUX T1048 T1568:
+- See which program asks, and for what: open the DNS tab and choose "show: names", or `search type: dns and query: {query}`.
+- Find out who owns the domain: `whois DOMAIN`. Young domains and hidden owners are a bad sign.
+- Long names of random letters below one domain carry data. Virus scanners, mail filters and content networks do this too, with names that contain their own.
+- If you cannot explain it, block the domain on your router or DNS server, and examine the program.
+
+MAIL_SENT_BY_UNUSUAL_PROGRAM SPOOFED_MAIL_TOOL MAILBOX_FLOODED:
+- See what was sent: `mailq; sudo journalctl -u postfix -u exim4 -u sendmail --since "-1 day" | tail -40`.
+@pkg
+- Between many messages look for an important one, such as a warning of your bank or an order that you did not place.
+- If this machine sends spam, stop the program, and look for the script or website through which it came in.
+
+PUBLISH_SUBSCRIBE_TRAFFIC WEB_SERVICE_REMOTE_CONTROL DEAD_DROP_RESOLVER EXFIL_OVER_WEBHOOK T1102:
+- See which service and which page or channel it was; both are often in the command line. Look at the page in a browser.
+@pkg
+- See what it did with the answer: `search ppid: {pid} or ppid: {ppid}`.
+- Notifications of your own scripts and smart home devices use the same services.
+
+DOMAIN_FRONTING CUSTOM_ENCODING SYMMETRIC_ENCRYPTED_CHANNEL T1573 T1001:
+- Read the command: what is changed or encrypted, and where does it go?
+- See the connection: `search type: net and (pid: {pid} or ppid: {ppid})`.
+- Developers test servers and learn about encryption like this. If nobody claims it, someone does not want you to see what is sent.
+
+ATTACK_FRAMEWORK FLOOD_TOOL execution T1587 T1588:
+- Find out whether a security test or a course is going on, and who is responsible for it.
+@exe
+@net
+- See what else the same user runs: `search uid: {uid} and type: exec`.
+@isolate
+
+LARGE_UPLOAD:
+- See which programs were connected at that time: `search type: net and dir: connect`, in the ten minutes before the alert, and look for addresses you do not know.
+- See who sends now: `sudo ss -tunpi state established | grep -B1 bytes_sent | less`, or `sudo nethogs`.
+- Is a backup, cloud sync, file sharing or video call running? If not, look at what was packed before: `search comm: (tar or zip or 7z or rclone or rsync)`.
+
+SYN_FLOOD CONNECTION_FLOOD_IN CONNECTION_FLOOD_OUT REFLECTION_ATTACK T1498 T1499:
+- See who has the most connections: `sudo ss -tnH | awk '{print $5}' | sed 's/:[0-9]*$//' | sort | uniq -c | sort -rn | head`.
+- Coming from outside: limit it in the firewall or ask your provider for help. A proxy or load balancer of yours looks the same.
+- Going out from here: stop the program with `sudo kill {pid}`, and find out who started it. Your machine is being used against others.
+
+BANDWIDTH_SOLD:
+@pkg
+- Look for a container or service that starts it again: `sudo docker ps -a; systemctl list-units --type=service --state=running`.
+- If you did not install it, someone was able to run programs here. Find out how: look at logins with `last -F | head`, and at open ports with `sudo ss -tlnp`.
+
+INTEL_NETWORK INTEL_CMDLINE:
+- See what the list says about it: the name of the list is in the alert. Look it up on otx.alienvault.com or virustotal.com, too.
+@pkg
+- See since when it is contacted, and by which programs: `search dst: {dst}`.
+- An address shared by many websites, or an old entry, is a frequent false alarm. An unknown program that contacts it is not.
+@isolate
+
+INTEL_FILE_HASH CLAMAV_SIGNATURE_MATCH YARA_MATCH:
+- See which file it is and what the signature is called. Search the web for that name to learn what the malware does.
+@file
+- See where the file came from, and whether it was run: `search path: {path} or path2: {path} or filename: {path}`.
+- Do not delete it yet. Take its rights away with `sudo chmod 000 {path}`, so that it can still be examined.
+- If it was run, remove more than the file: look for jobs, services, accounts and SSH keys that were added since.
+
+# ---- collecting and stealing
+SENSITIVE_DATA_ARCHIVED_TO_TEMP ARCHIVE_WITH_SCRIPT_LIBRARY DATA_SPLIT_FOR_EXFIL REMOTE_DATA_STAGED_HERE SIGMA-a3b5e3e9 SIGMA-2dad0cba T1560 T1560.001 T1074 T1030:
+- See what is in the archive: `ls -lt /tmp /var/tmp /dev/shm | head -20; tar -tvf FILE | head -50`.
+- See whether it was sent somewhere: `search uid: {uid} and type: net and time >= now-1h`, or the search "around this time" above.
+- A backup or support report that you made explains it.
+- If not, note what was in the archive before you delete it. That tells you what was stolen.
+
+SCREEN_CAPTURE AUDIO_VIDEO_CAPTURE SIGMA-dbe4b9c5 SIGMA-e2f17c5d SIGMA-a7af2487 T1113 T1123 T1125:
+@pkg
+- See who uses the camera and microphone now: `sudo lsof /dev/video* /dev/snd/* 2>/dev/null`.
+- Look for recordings: `find ~ /tmp -newermt "-1 day" \( -name '*.png' -o -name '*.jpg' -o -name '*.wav' -o -name '*.mp4' -o -name '*.mkv' \) -ls 2>/dev/null | head -20`.
+- See whether it sends them: `search (pid: {pid} or ppid: {ppid}) and type: net`.
+
+CLIPBOARD_READ_FROM_SCRIPT SIGMA-214e7e6c SIGMA-f200dc3f SIGMA-ec127035 T1115:
+@script
+- See what happened with the content: `search ppid: {ppid} and type: (net or file)`.
+- Clipboard managers, terminal and editor plug-ins do this all the time. If it is none of them, change passwords that you copied recently.
+
+DATABASE_DUMPED_TO_TEMP DATABASE_QUERIED_FOR_SECRETS T1213:
+- See which data it was, from the command line, and whether the file is still there: `ls -lt /tmp /var/tmp | head`.
+- See whether it left the machine: `search ppid: {ppid} and type: net`.
+- Ask the administrators of the database. A backup normally runs at a fixed time, and does not write to /tmp.
+- If nobody knows of it, treat the data as stolen. For personal data, the law may demand a report within 72 hours.
+
+DATA_COPIED_FROM_REMOVABLE_MEDIA FILES_COPIED_TO_USB T1052:
+- Ask who was at the machine. In most cases it is an ordinary copy.
+- See what was copied: `search path: (/media/* or /run/media/* or /mnt/*)`.
+- Look for programs or "autorun.inf" on the stick before you use it elsewhere.
+
+DATA_FROM_NETWORK_SHARE MAILBOX_READ REPOSITORY_SCRAPED collection T1005 T1039 T1114:
+- See how much was copied and to where; the destination is in the command line: `du -sh FOLDER`.
+@pkg
+- See whether it was packed or sent afterwards: `search uid: {uid} and comm: (tar or zip or 7z or curl or rclone or scp or rsync)`.
+- Backups, desktop search, and people who save their own files look the same.
+
+CURL_WGET_FILE_UPLOAD DATA_PIPED_TO_NETCAT EXFIL_TO_PASTE_SITE EXFIL_TO_CODE_REPOSITORY CLOUD_STORAGE_EXFIL_TOOL ENCRYPTED_COPY_TO_INTERNET SIGMA-cb39d16b SIGMA-00b90cc1 exfiltration T1041 T1048.003 T1567 T1567.002:
+- Read the command: which file, and to which server or account? Is that account yours?
+@net
+- Look at the parents. A backup or your own upload is harmless; a script you do not know is not.
+- If it was not wanted, write down what was in the files, change passwords and keys in them, and ask the service to delete the upload.
+
+# ---- damage
+DISK_WIPE MASS_DATA_DESTRUCTION SIGMA-37222991 SIGMA-2953194b impact T1485 T1561:
+- See whether it still runs, and stop it: `ps -p {pid} && sudo kill -9 {pid}`.
+- See which disk or folder was meant; it is in the command line. Writing a USB stick on purpose looks the same: `lsblk -o NAME,SIZE,MODEL,MOUNTPOINTS`.
+- If data is lost, stop using that disk at once. Deleted files can often be brought back until they are overwritten.
+@who
+
+FILES_ENCRYPTED_IN_BULK RANSOM_NOTE_OR_EXTENSION T1486:
+- Disconnect the network and backup disks at once, but leave the machine on: the key may still be in its memory.
+- Stop the program: `sudo kill -STOP {pid}`. This halts it without losing its memory.
+- See what was changed: `sudo find /home /srv /var -xdev -newermt "-1 hour" -type f | head -50`.
+- An encrypted backup or a single encrypted file of yours is harmless.
+- Look up the name of the ransomware on nomoreransom.org, as free keys exist for some. Restore from a backup only after the way in is closed.
+
+RECOVERY_INHIBITED:
+- Check which backups and snapshots are left: `sudo btrfs subvolume list / 2>/dev/null; sudo lvs; sudo zfs list -t snapshot 2>/dev/null; ls -lt /var/backups | head`.
+- Disconnect backup disks now, until this is clear. Ransomware deletes backups shortly before it encrypts.
+- See what the same user did before and after: `search uid: {uid} and type: exec`.
+- Tools such as snapper and timeshift delete old snapshots on a schedule.
+
+SERVICES_STOPPED_IN_BULK DATABASE_OR_BACKUP_SERVICE_KILLED SYSTEM_SHUTDOWN_REBOOT T1529:
+- See what was stopped and why: `journalctl --since "-1 hour" | grep -iE 'stopp|shut' | tail -30; systemctl --failed`.
+- See who asked for it: `sudo journalctl _COMM=sudo --since "-1 day" | tail`.
+- An update, a restart or maintenance explains it. If not, look quickly for files that are being encrypted: `search summary: (*.locked* or *.encrypted* or *README*)`.
+
+ACCOUNT_ACCESS_REMOVED SIGMA-8a46f16c SIGMA-08f26069 T1531:
+- See which account it was, and its state: `sudo passwd -S NAME; sudo grep -E 'userdel|usermod|passwd|chage' /var/log/auth.log /var/log/secure 2>/dev/null | tail`.
+- Make sure that you can still log in as administrator. Keep the session open until then.
+- If no administrator did it, someone else has the rights of root here.
+@who
+
+HOSTS_OR_RESOLVER_TAMPERING:
+- Read the files: `cat /etc/hosts; cat /etc/resolv.conf; resolvectl status 2>/dev/null | head -20`.
+- Look for names of banks, updates or virus scanners that lead to a strange address, and for DNS servers you do not know.
+- NetworkManager, systemd-resolved, VPNs, Docker and ad blockers write these files.
+@pkg
+
+LOGIN_MESSAGE_CHANGED:
+- Read it: `cat /etc/motd /etc/issue /etc/issue.net 2>/dev/null; ls -lt /etc/update-motd.d /etc/motd.d 2>/dev/null`.
+- A demand for money, or a greeting of a stranger, means that they had root. System updates and administrators change it too.
+- Scripts in update-motd.d run as root at each login. Read those that were changed.
+
+DOCKER_DAEMON_CONFIG_WRITE:
+- Read the settings: `sudo cat /etc/docker/daemon.json; systemctl cat docker | grep ExecStart`. "tcp://0.0.0.0" gives everyone in the network root here.
+- Check which servers may deliver images without a check ("insecure-registries").
+@change
+
+# ---- perch itself
+SELF_FILE_TAMPERED:
+- Did you update perch or edit a rule? If so, all is well. See when it was: `ls -l --time-style=full-iso /usr/local/bin/perch /etc/perch /var/lib/perch/rules`.
+- See who changed it: `search path: {path}`.
+- If it was not you, install perch again from a source you trust, and go through /etc/perch/perch.yml and the exclusions.
+@isolate
+
+SELF_SIGNAL SELF_TRACE MONITOR_STOP_REQUESTED ENFORCEMENT_DENIED:
+- See who did it: the process above and its parents. Your own shell, systemd during a restart, or a debugger is harmless.
+- See what else this process or its shell did: `search pid: {pid} or ppid: {ppid}`.
+- Check that perch is running, and for how long: `ps -C perch -o pid,user,lstart,cmd`.
+- If it was not you, someone tried to work unwatched. Look closely at everything around that time.
+
+SENSOR_EVENTS_DROPPED:
+- See whether the machine was very busy at that time: the Trends tab shows a peak of events.
+- See which program caused the most: `search type: exec` or `search type: file` for that minute, and sort by "comm".
+- If it happens often, exclude noisy paths or give the machine less to do. If it happened once together with other alerts, someone may have done it on purpose.
+
+ATTEST_SINK_UNREACHABLE ATTEST_SINK_RECOVERED:
+- Check the connection and the other machine: is it switched on, and is "perch-beacon watch" running there?
+- See whether the network was down for everything: `journalctl -u NetworkManager --since "-1 day" | tail -20`.
+- Look at the gap in the Timeline and on the other machine. A break that starts together with other alerts is suspicious.
+
+CONSOLE_LOGIN CONSOLE_LOGIN_FAILED:
+- See the account and the address in the alert. Was it you or a colleague?
+- Look at all sign-ins: `search type: CONSOLE_*`. A success after many failures means that a password was guessed.
+- If it was not you, change the password of the account, and let the console listen on 127.0.0.1 only.
+
+CONSOLE_SETTINGS_CHANGED CONSOLE_RESTART:
+- See who was signed in: `search type: CONSOLE_*`.
+- Compare the settings with what you expect, above all switched off rules, exclusions and response: the Settings and Exclusions tabs, or `sudo ls -l /etc/perch`.
+- See whether something happened during the restart, just before and after it.
+
+UNUSUAL_CHILD_PROCESS:
+- See which program was started by which. An update or a function you used for the first time explains most cases.
+@pkg
+- See what the new program did: `search pid: {pid} or ppid: {pid}`.
+- A server, browser or document viewer that suddenly starts a shell or download tool may have been taken over.
+
+BASELINE_EVASION_SUSPECTED:
+- See how often the program runs: `search comm: {comm} and type: exec`.
+@pkg
+- For a tool you rarely use, exclude it. For one that nobody knows, look at what starts it, and how regularly.
+
+# ---- for rules without steps of their own, by tactic
+reconnaissance resource-development initial-access persistence privilege-escalation stealth defense-evasion defense-impairment credential-access:
+- Read the command line and the parents above. Ask who or what would do this here, and whether it fits the time.
+@pkg
+- See what the process did next: `search pid: {pid} or ppid: {pid}`.
+@who
+@isolate
