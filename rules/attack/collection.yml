@@ -102,3 +102,151 @@ detection:
     ancestors.name|re: '^(cron|crond|anacron|backup-manager|automysqlbackup|pgbackrest|barman|borg|restic|systemd)$'
   condition: dump and where and not backup
 message: "{cmdline}"
+---
+id: DATA_COPIED_FROM_REMOVABLE_MEDIA
+name: Files collected from a USB stick or external disk
+description: >
+  A command copied or packed files from a removable medium. Some malware
+  searches every stick that is plugged in. In most cases it is just you
+  copying your files.
+severity: low
+mitre: [T1025]
+event: exec
+detection:
+  copy:
+    name|re: '^(cp|rsync|tar|zip|7z[az]?|scp|find|dd|gzip|rclone)$|^(ba|da|z)?sh$'
+    cmdline|re: '\b(cp|rsync|tar|zip|7z[az]?|scp|find|dd|rclone)\b.*\s(/media|/run/media|/mnt/usb\S*)/\S*.*\s?'
+  mass:
+    cmdline|re: '\s-\w*[rRa]\w*\s|--recursive|--archive|-exec|-iname|\btar\s+-?\w*c|\bzip\b|\brsync\b|\bdd\b'
+  # The destination comes last.
+  onto:
+    name|re: '^(cp|rsync|scp|rclone|dd)$'
+    cmdline|re: '(\s|of=)(/media|/run/media|/mnt/usb\S*)/\S*$'
+  condition: copy and mass and not onto
+message: "{cmdline}"
+---
+id: DATA_FROM_NETWORK_SHARE
+name: Network share mounted or copied
+description: >
+  A command connected or downloaded a folder from a file server. Intruders
+  copy whole shares to find something valuable. Also a normal way to use a
+  file server.
+severity: low
+mitre: [T1039]
+event: exec
+detection:
+  share:
+    - name|re: '^mount(\.(nfs4?|cifs|smb3))?$'
+      cmdline|re: '-t\s*(cifs|smb3?|nfs4?)\b|\s//\S+/\S+|\s\S+:/\S*\s'
+    - name: smbclient
+      cmdline|re: '\s-c\s.*(mget|get|recurse|tar)|\s-T\w*c'
+    - name|re: '^(smbget|sshfs|curlftpfs|davfs2|mount\.davfs)$'
+    - name: gio
+      cmdline|re: '\b(mount|copy)\b.*\b(smb|sftp|ftp|dav|nfs)://'
+  boot:
+    ancestors.name|re: '^(automount|autofs|systemd-fstab.*|kubelet)$'
+  condition: share and not boot
+message: "{cmdline}"
+---
+id: REMOTE_DATA_STAGED_HERE
+name: Files from other machines gathered here
+description: >
+  One command after another fetched files from at least three other machines
+  into this one within ten minutes. Thieves collect their loot in one place
+  before sending it out. Backup and administration scripts do the same.
+severity: medium
+mitre: [T1074.002]
+event: exec
+detection:
+  fetch:
+    name|re: '^(scp|rsync|sftp)$'
+    cmdline|re: '\s([\w.-]+@)?[\w.-]+:\S*\s+(/|\./|\.\s*$|~)'
+  condition: fetch
+threshold: {count: 3, window: 10m, group_by: [uid], distinct: cmdline}
+message: "{count} transfers from other machines, last: {cmdline}"
+---
+id: MAILBOX_READ
+name: Mailbox read by an unusual program
+description: >
+  A program that is not a mail program read a mailbox. Mail contains
+  passwords, contacts and confidential matters, so intruders copy it. Backups
+  and desktop search read mail too.
+severity: medium
+mitre: [T1114]
+paths:
+  - {prefix: /var/mail/}
+  - {prefix: /var/spool/mail/}
+  - {prefix: '/home/*/Maildir/'}
+  - {prefix: '/home/*/mail/'}
+  - {prefix: '/home/*/.thunderbird/'}
+  - {prefix: '/home/*/.local/share/evolution/mail/'}
+  - {prefix: /var/vmail/}
+event: file
+detection:
+  read:
+    write: false
+  tool:
+    name|re: '^(cat|less|more|head|tail|grep|egrep|zgrep|rg|strings|cp|scp|rsync|tar|zip|7z[az]?|base64|curl|wget|nc|ncat|python[0-9.]*|perl|ruby|find|awk|sed|mbsync|offlineimap|getmail.*|fetchmail)$'
+  condition: read and tool
+message: "{name} read {path}"
+dedup_key: "{pid}"
+---
+id: REPOSITORY_SCRAPED
+name: Wiki, code or document server copied in bulk
+description: >
+  A command downloaded a whole website, wiki or many code projects at once.
+  Intruders search them for passwords and internal knowledge. Making an
+  offline copy looks the same.
+severity: medium
+mitre: [T1213]
+event: exec
+detection:
+  mirror:
+    - name: wget
+      cmdline|re: '\s(-m|--mirror|-\w*r\w*|--recursive)\s'
+    - name|re: '^(httrack|wpull|gitleaks|trufflehog|ghorg|gitdumper(\.sh)?|git-dumper|confluence-dumper)$'
+    - name|re: '^(curl|python[0-9.]*)$'
+      cmdline|re: '/rest/api/(content|space|search)|/wiki/api/|/_api/web/|/api/v4/projects\?|/orgs/[\w-]+/repos'
+    - name: gh
+      cmdline|re: '\brepo\s+list\b.*(--limit|-L)\s*[0-9]{2,}'
+  condition: mirror
+message: "{cmdline}"
+---
+id: DATABASE_QUERIED_FOR_SECRETS
+name: Users, passwords or payment data read from a database
+description: >
+  A command asked a database for user accounts, passwords or payment data, or
+  copied a whole database. This is what intruders are after in most break-ins.
+  Administrators and backups run similar commands.
+severity: medium
+mitre: [T1213.006]
+event: exec
+detection:
+  client:
+    name|re: '^(psql|mysql|mariadb|mongosh?|mongoexport|mongodump|redis-cli|sqlite3|sqlplus|sqlcmd|isql|clickhouse(-client)?|cqlsh|influx)$'
+  query:
+    cmdline|re: '(?i)\bselect\b.*\b(from\s+\S*(users?|accounts?|customers?|passw\w*|credential\w*|payments?|cards?|secrets?|tokens?|pg_shadow|pg_authid)|passw\w*|card_?number)\b|\bshow\s+(databases|tables)\b|\binformation_schema\b|\bhashdump\b|--rdb\b|\bkeys\s+\*|\.dump\b|\.find\('
+    # -e, -c: not typed by a person at the prompt
+  bulk:
+    name|re: '^(mongodump|mongoexport)$'
+  condition: (client and query) or bulk
+message: "{cmdline}"
+---
+id: ARCHIVE_WITH_SCRIPT_LIBRARY
+name: Files packed by a short script
+description: >
+  A script given on the command line packed files into an archive. It does the
+  same as tar or zip, but does not show up as such. Now and then used in
+  installation scripts.
+severity: medium
+mitre: [T1560.002]
+event: exec
+detection:
+  pack:
+    name|re: '^(python[0-9.]*|perl|ruby|php[0-9.]*|node)$'
+    cmdline|re: '\s-(c|e|r)\s.*(make_archive|zipfile\.ZipFile\(.*[''"]w|tarfile\.open\(.*[''"]w|ZipArchive|Archive::(Zip|Tar)|Zlib::GzipWriter|gzip\.open\(.*[''"]w|createGzip)'
+  module:
+    name|re: '^python[0-9.]*$'
+    cmdline|re: '\s-m\s+(zipfile|tarfile)\s+(-c|--create)'
+  condition: pack or module
+message: "{cmdline}"

@@ -17,10 +17,10 @@ import (
 var (
 	MetaSinkDown = detect.Meta{ID: "ATTEST_SINK_UNREACHABLE",
 		Name:     "perch heartbeat could not reach its out-of-band sink",
-		Severity: detect.SevHigh, MITRE: []string{"T1562.001", "T1562.006"}}
+		Severity: detect.SevHigh, MITRE: []string{"T1685"}}
 	MetaSinkRecovered = detect.Meta{ID: "ATTEST_SINK_RECOVERED",
 		Name:     "perch heartbeat sink reachable again",
-		Severity: detect.SevInfo, MITRE: []string{"T1562.001"}}
+		Severity: detect.SevInfo, MITRE: []string{"T1685"}}
 )
 
 // Metas lists the producer's rules (for rule listings / coverage reports).

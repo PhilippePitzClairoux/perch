@@ -78,6 +78,13 @@ type resolver struct {
 	selfDone, parDone bool
 	ancestors         []proc.Process
 	ancDone           bool
+
+	values map[string]field // results of get
+}
+
+type field struct {
+	value any
+	ok    bool
 }
 
 func (r *resolver) process() *proc.Process {
@@ -139,6 +146,18 @@ func procField(p *proc.Process, f string) (any, bool) {
 
 // get returns the value of field f and whether it is present.
 func (r *resolver) get(f string) (any, bool) {
+	v, done := r.values[f]
+	if !done {
+		v.value, v.ok = r.lookup(f)
+		if r.values == nil {
+			r.values = map[string]field{}
+		}
+		r.values[f] = v
+	}
+	return v.value, v.ok
+}
+
+func (r *resolver) lookup(f string) (any, bool) {
 	h := r.ev.Hdr()
 	switch f {
 	case "event":

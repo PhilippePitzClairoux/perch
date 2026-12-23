@@ -33,17 +33,17 @@ import (
 // Rule metadata.
 var (
 	MetaFileTamper = detect.Meta{ID: "SELF_FILE_TAMPERED", Name: "perch binary or rule file modified or removed",
-		Severity: detect.SevCritical, MITRE: []string{"T1562.001", "T1070"}}
+		Severity: detect.SevCritical, MITRE: []string{"T1685", "T1070"}}
 	MetaBlind = detect.Meta{ID: "SENSOR_BLIND", Name: "perch stopped receiving its own canary events (sensor tampered or overloaded)",
-		Severity: detect.SevCritical, MITRE: []string{"T1562.001"}}
+		Severity: detect.SevCritical, MITRE: []string{"T1685"}}
 	MetaProgGone = detect.Meta{ID: "SENSOR_PROGRAM_REMOVED", Name: "A perch BPF program disappeared",
-		Severity: detect.SevCritical, MITRE: []string{"T1562.001"}}
+		Severity: detect.SevCritical, MITRE: []string{"T1685"}}
 	MetaForeignBPF = detect.Meta{ID: "BPF_PROGRAM_LOADED", Name: "New tracing/LSM BPF program loaded by another process",
-		Severity: detect.SevMedium, MITRE: []string{"T1014", "T1562.001"}}
+		Severity: detect.SevMedium, MITRE: []string{"T1014", "T1685"}}
 	MetaKprobe = detect.Meta{ID: "KPROBE_OR_FTRACE_HOOK_ADDED", Name: "New kprobe or ftrace hook registered",
-		Severity: detect.SevMedium, MITRE: []string{"T1014", "T1562.001"}}
+		Severity: detect.SevMedium, MITRE: []string{"T1014", "T1685"}}
 	MetaHookRemoved = detect.Meta{ID: "KPROBE_OR_FTRACE_HOOK_REMOVED", Name: "Kprobe/uprobe instrumentation removed (possible tracing teardown)",
-		Severity: detect.SevHigh, MITRE: []string{"T1562.001", "T1562.006"}}
+		Severity: detect.SevHigh, MITRE: []string{"T1685"}}
 	MetaTaint = detect.Meta{ID: "KERNEL_TAINTED", Name: "Kernel taint flags changed",
 		Severity: detect.SevMedium, MITRE: []string{"T1547.006", "T1014"}}
 	MetaHiddenModule = detect.Meta{ID: "HIDDEN_KERNEL_MODULE", Name: "Kernel module present in sysfs but hidden from /proc/modules",
@@ -53,19 +53,19 @@ var (
 	MetaPreload = detect.Meta{ID: "LD_PRELOAD_ACTIVE", Name: "/etc/ld.so.preload is in use",
 		Severity: detect.SevHigh, MITRE: []string{"T1574.006"}}
 	MetaSignal = detect.Meta{ID: "SELF_SIGNAL", Name: "Signal sent to perch",
-		Severity: detect.SevHigh, MITRE: []string{"T1562.001", "T1489"}}
+		Severity: detect.SevHigh, MITRE: []string{"T1685", "T1489"}}
 	MetaTrace = detect.Meta{ID: "SELF_TRACE", Name: "perch memory traced or accessed by another process",
-		Severity: detect.SevCritical, MITRE: []string{"T1562.001", "T1055"}}
+		Severity: detect.SevCritical, MITRE: []string{"T1685", "T1055"}}
 	MetaBPFTamper = detect.Meta{ID: "BPF_OBJECT_TAMPERING", Name: "Another process detached or grabbed BPF links/programs/maps",
-		Severity: detect.SevHigh, MITRE: []string{"T1562.001"}}
+		Severity: detect.SevHigh, MITRE: []string{"T1685"}}
 	MetaStop = detect.Meta{ID: "MONITOR_STOP_REQUESTED", Name: "perch stop requested over the control socket",
-		Severity: detect.SevMedium, MITRE: []string{"T1562.001"}}
+		Severity: detect.SevMedium, MITRE: []string{"T1685"}}
 	MetaDenied = detect.Meta{ID: "ENFORCEMENT_DENIED", Name: "Action denied by the perch LSM",
-		Severity: detect.SevHigh, MITRE: []string{"T1562.001"}}
+		Severity: detect.SevHigh, MITRE: []string{"T1685"}}
 	MetaMapTamper = detect.Meta{ID: "SELF_PROTECTION_MAP_TAMPERED", Name: "perch enforcement BPF map entries were removed and restored",
-		Severity: detect.SevCritical, MITRE: []string{"T1562.001", "T1562.012"}}
+		Severity: detect.SevCritical, MITRE: []string{"T1685", "T1685.004"}}
 	MetaDropped = detect.Meta{ID: "SENSOR_EVENTS_DROPPED", Name: "perch dropped events because a ring buffer was full (possible flood/blind spot)",
-		Severity: detect.SevHigh, MITRE: []string{"T1562.001", "T1499"}}
+		Severity: detect.SevHigh, MITRE: []string{"T1685", "T1499"}}
 )
 
 // Metas lists the integrity rules.

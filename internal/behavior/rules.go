@@ -22,7 +22,7 @@ var (
 		Severity: detect.SevMedium, MITRE: []string{"T1071", "T1571"}}
 	MetaEvasion = detect.Meta{ID: "BASELINE_EVASION_SUSPECTED",
 		Name:     "A program's activity sits just below the baseline maturity threshold over a long span, so novelty detection never engages (possible slow-and-low evasion)",
-		Severity: detect.SevLow, MITRE: []string{"T1562"}}
+		Severity: detect.SevLow, MITRE: []string{"T1685"}}
 )
 
 // Metas lists the behavioural rules (for coverage/listing).

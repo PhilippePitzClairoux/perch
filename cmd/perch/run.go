@@ -31,6 +31,7 @@ import (
 	"github.com/perch/perch/internal/dnsnames"
 	"github.com/perch/perch/internal/event"
 	"github.com/perch/perch/internal/exclude"
+	"github.com/perch/perch/internal/hostwatch"
 	"github.com/perch/perch/internal/integrity"
 	"github.com/perch/perch/internal/intel"
 	"github.com/perch/perch/internal/localauth"
@@ -332,6 +333,8 @@ func runMonitor(args []string) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	var integWG sync.WaitGroup // everything that raises alerts by itself
+
 	// Declared here so the scanner/alert closures below capture it; created
 	// further down once stateDir and ctx are settled.
 	var tlStore *timeline.Store
@@ -339,15 +342,21 @@ func runMonitor(args []string) error {
 	hostReg.StartResolver(ctx)                                                                                                        // best-effort reverse DNS, off the event loop
 	hostReg.StartPersister(ctx, time.Minute)                                                                                          // periodic + shutdown snapshot
 
-	// ---- names of remote hosts, only if a rule asks for them
-	if slices.ContainsFunc(ruleSet.Rules, (*rules.Rule).UsesHostnames) {
-		if names, err := dnsnames.Open(); err != nil {
-			slog.Warn("rules on remote host names cannot fire", "err", err)
+	// ---- DNS replies: the names of remote hosts, and suspicious lookups
+	hostHeader := func() *event.Header { return &event.Header{Comm: "(host)", Time: time.Now()} }
+	if names, err := dnsnames.Open(); err != nil {
+		slog.Warn("rules on remote host names and DNS cannot fire", "err", err)
+		if slices.ContainsFunc(ruleSet.Rules, (*rules.Rule).UsesHostnames) {
 			sigs.HostnamesUnavailable()
-		} else {
-			go names.Run(ctx)
-			engine.SetHostnames(names.Names)
 		}
+	} else {
+		names.Observe(func(o dnsnames.Observation) {
+			engine.Raise(dnsMetas[o.Kind], &detect.Finding{Message: o.Message, Key: o.Domain,
+				Details: map[string]any{"domain": o.Domain}}, hostHeader())
+		})
+		integWG.Add(1)
+		go func() { defer integWG.Done(); names.Run(ctx) }()
+		engine.SetHostnames(names.Names)
 	}
 
 	// ---- intel + YARA
@@ -435,7 +444,6 @@ func runMonitor(args []string) error {
 	var attestProd *attest.Producer
 	var attestClose func()
 	var integMon *integrity.Monitor
-	var integWG sync.WaitGroup
 	if *ig.enabled {
 		integMon = integrity.New(integrity.Config{
 			Interval: *ig.interval, Files: protectedFiles, Canary: true, LivePIDs: procs.Live, IMA: *ig.ima,
@@ -723,6 +731,18 @@ func runMonitor(args []string) error {
 	}
 	go func() { prodWG.Wait(); close(events) }()
 
+	watch := hostwatch.New(procs, func(p proc.Process) bool {
+		return p.PID == uint32(os.Getpid()) || p.Container != nil && !*cf.inContainers
+	},
+		func(m detect.Meta, f *detect.Finding, pid uint32) {
+			h := hostHeader()
+			if p, ok := procs.Get(pid); ok {
+				h.PID, h.PPID, h.UID, h.EUID, h.Comm = p.PID, p.PPID, p.UID, p.EUID, p.Comm
+			}
+			engine.Raise(m, f, h)
+		})
+	integWG.Add(1)
+	go func() { defer integWG.Done(); watch.Run(ctx) }()
 	if integMon != nil {
 		integWG.Add(1)
 		go func() { defer integWG.Done(); integMon.Run(ctx) }()
@@ -805,7 +825,7 @@ loop:
 			if scanner != nil && !closing {
 				switch x := ev.(type) {
 				case *event.Exec:
-					scanner.SubmitExec(x.PID, x.Comm, x.Filename, x.Container)
+					scanner.SubmitExec(x)
 				case *event.Syscall:
 					scanner.SubmitModule(x)
 				}
@@ -991,4 +1011,14 @@ func parseEventTypes(s string) (map[event.Type]bool, error) {
 		out[t] = true
 	}
 	return out, nil
+}
+
+// dnsMetas are the alerts about DNS, by dnsnames.Kind.
+var dnsMetas = []detect.Meta{
+	dnsnames.Generated: {ID: "DNS_GENERATED_DOMAINS", Name: "Many random-looking domains looked up",
+		Severity: detect.SevHigh, MITRE: []string{"T1568.002"}},
+	dnsnames.Flux: {ID: "DNS_FAST_FLUX", Name: "Domain with constantly changing addresses",
+		Severity: detect.SevMedium, MITRE: []string{"T1568.001"}},
+	dnsnames.Tunnel: {ID: "DNS_TUNNEL", Name: "Data hidden in DNS lookups",
+		Severity: detect.SevHigh, MITRE: []string{"T1071.004", "T1572", "T1048.003"}},
 }

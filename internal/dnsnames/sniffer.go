@@ -21,7 +21,14 @@ type Sniffer struct {
 	mu    sync.Mutex // guards fd and buf
 	fd    int
 	buf   []byte
+
+	watcher *Watcher
+	observe func(Observation)
 }
+
+// Observe calls fn for each suspicious use of DNS. Call it before Run. fn must
+// not call back into s.
+func (s *Sniffer) Observe(fn func(Observation)) { s.watcher, s.observe = NewWatcher(), fn }
 
 // filter accepts unfragmented UDP packets from port 53, starting at the IP
 // header. IPv6 packets with extension headers are not recognised.
@@ -104,6 +111,11 @@ func (s *Sniffer) drain(now time.Time) {
 		}
 		if msg := payload(s.buf[:n]); msg != nil {
 			s.table.Add(msg, now)
+			if s.watcher != nil {
+				for _, o := range s.watcher.Add(msg, now) {
+					s.observe(o)
+				}
+			}
 		}
 	}
 }

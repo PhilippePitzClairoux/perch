@@ -1,6 +1,11 @@
 package scan
 
-import "github.com/perch/perch/internal/detect"
+import (
+	"strings"
+
+	"github.com/perch/perch/internal/detect"
+	"github.com/perch/perch/internal/mitre"
+)
 
 // YaraRuleInfo describes one compiled YARA rule.
 type YaraRuleInfo struct {
@@ -24,6 +29,9 @@ func yaraMeta(name string, meta map[string]string) detect.Meta {
 	m.Name = "Matches YARA rule " + name
 	if s, err := detect.ParseSeverity(meta["severity"]); err == nil {
 		m.Severity = s
+	}
+	if ids := strings.FieldsFunc(meta["mitre"], func(r rune) bool { return r == ',' || r == ' ' }); len(ids) > 0 {
+		m.MITRE = mitre.CanonicalAll(ids)
 	}
 	return m
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/perch/perch/internal/detect"
 	"github.com/perch/perch/internal/event"
+	"github.com/perch/perch/internal/mitre"
 	"github.com/perch/perch/internal/syscalls"
 )
 
@@ -172,7 +173,7 @@ func Compile(s Spec) (*Rule, error) {
 		return nil, fmt.Errorf("id %q must start with a letter and contain only letters, digits, _ . -", s.ID)
 	}
 	r := &Rule{
-		meta:     detect.Meta{ID: s.ID, Name: s.Name, MITRE: s.MITRE, Description: s.Description, Severity: detect.SevMedium},
+		meta:     detect.Meta{ID: s.ID, Name: s.Name, MITRE: mitre.CanonicalAll(s.MITRE), Description: s.Description, Severity: detect.SevMedium},
 		kind:     strings.ToLower(s.Event),
 		message:  s.Message,
 		dedupKey: s.DedupKey,
@@ -260,6 +261,7 @@ func Compile(s Spec) (*Rule, error) {
 	if err != nil {
 		return nil, err
 	}
+	quickFirst(c, r.selections)
 	r.cond = c
 
 	if t := s.Threshold; t != nil {
@@ -299,7 +301,11 @@ func (r *Rule) OnEvent(c *detect.Ctx, ev event.Event) *detect.Finding {
 	if f, ok := ev.(*event.File); ok && len(r.scope) > 0 && !r.inScope(f) {
 		return nil
 	}
-	res := &resolver{ev: ev, ctx: c}
+	res, ok := c.Fields.(*resolver)
+	if !ok || res.ev != ev {
+		res = &resolver{ev: ev, ctx: c}
+		c.Fields = res
+	}
 	var done, val uint64 // per-selection cache, bit i = selection i
 	matched := r.cond.eval(func(i int) bool {
 		bit := uint64(1) << i

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -101,7 +102,32 @@ func compileGroup(kind string, n *yaml.Node) ([]*fieldMatcher, error) {
 	if len(g) == 0 {
 		return nil, fmt.Errorf("line %d: empty selection", n.Line)
 	}
+	// The order makes no difference to the result, so start with what is
+	// quick to compare.
+	slices.SortStableFunc(g, func(a, b *fieldMatcher) int { return a.cost() - b.cost() })
 	return g, nil
+}
+
+// cost is a rough measure of how long the comparison takes.
+func (m *fieldMatcher) cost() int {
+	long := strings.Contains(m.field, "cmdline") || strings.HasPrefix(m.field, "ancestors.") || strings.HasSuffix(m.field, "args")
+	switch re := m.op == "re"; {
+	case long && re:
+		return 3
+	case long:
+		return 2
+	case re:
+		return 1
+	}
+	return 0
+}
+
+// cost is that of the comparisons that are always made.
+func (s selection) cost() (n int) {
+	for _, g := range s {
+		n = max(n, g[0].cost())
+	}
+	return n
 }
 
 func compileMatcher(kind, key string, vn *yaml.Node) (*fieldMatcher, error) {

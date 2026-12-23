@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -218,16 +219,16 @@ func (s *Scanner) skip(path string, deleted bool, c *event.Containment) bool {
 // /proc/<pid>/exe immediately, so the file is scanned even if the process
 // exits or unlinks it; filename is the fallback if the process is gone.
 // It never blocks: when the queue is full the scan is dropped.
-func (s *Scanner) SubmitExec(pid uint32, comm, filename string, c *event.Containment) {
+func (s *Scanner) SubmitExec(e *event.Exec) {
+	pid, comm, filename, c := e.PID, e.Comm, e.Filename, e.Container
 	exe := "/proc/" + strconv.FormatUint(uint64(pid), 10) + "/exe"
 	path, _ := os.Readlink(exe)
 	f, err := os.Open(exe)
 	if err != nil {
-		if filename == "" || !filepath.IsAbs(filename) {
+		if path = absolute(filename, e); path == "" {
 			return
 		}
-		path = filename
-		if f, err = s.open(c, pid, filename); err != nil {
+		if f, err = s.open(c, pid, path); err != nil {
 			return
 		}
 	}
@@ -249,28 +250,98 @@ func (s *Scanner) SubmitExec(pid uint32, comm, filename string, c *event.Contain
 	// against perch itself, not the target process — causing perch to scan its
 	// own binary and attribute the match to an unrelated process.
 	if filename != "" && filename != path && !strings.HasPrefix(filename, "/proc/") {
-		script := filename
-		if !filepath.IsAbs(script) {
-			cwd, err := os.Readlink("/proc/" + strconv.FormatUint(uint64(pid), 10) + "/cwd")
-			if err != nil {
-				return
-			}
-			script = filepath.Join(cwd, script)
+		s.submitScript(filename, path, e)
+	}
+	// Or the script is an argument of the interpreter: python3 tool.py
+	for _, script := range scriptArgs(filename, e.Args) {
+		if s.submitScript(script, path, e) {
+			break
 		}
-		if c != nil {
-			if !s.skip(script, false, c) {
-				if sf, err := s.open(c, pid, script); err == nil {
-					s.submit(sf, Result{Path: script, PID: pid, Comm: comm, Reason: "script", Container: c})
-				}
-			}
-			return
+	}
+}
+
+// submitScript queues the script that image runs, and reports whether there is
+// such a file.
+func (s *Scanner) submitScript(script, image string, e *event.Exec) bool {
+	c := e.Container
+	if script = absolute(script, e); script == "" {
+		return false
+	}
+	if c == nil {
+		real, err := filepath.EvalSymlinks(script)
+		if err != nil || real == image {
+			return false
 		}
-		if real, err := filepath.EvalSymlinks(script); err == nil && real != path && !s.skip(real, false, nil) {
-			if sf, err := os.Open(real); err == nil {
-				s.submit(sf, Result{Path: real, PID: pid, Comm: comm, Reason: "script"})
+		// Opening a named pipe would wait for its other end.
+		if st, err := os.Stat(real); err != nil || !st.Mode().IsRegular() {
+			return false
+		}
+		script = real
+	}
+	if s.skip(script, false, c) {
+		return false
+	}
+	f, err := s.open(c, e.PID, script)
+	if err != nil {
+		return false
+	}
+	s.submit(f, Result{Path: script, PID: e.PID, Comm: e.Comm, Reason: "script", Container: c})
+	return true
+}
+
+// absolute resolves a path the way the process does, or returns "". Short-lived
+// processes are gone by now; then the folder of the parent is used, which is
+// nearly always the same.
+func absolute(path string, e *event.Exec) string {
+	if path == "" || filepath.IsAbs(path) {
+		return path
+	}
+	for _, pid := range []uint32{e.PID, e.PPID} {
+		if cwd, err := os.Readlink("/proc/" + strconv.FormatUint(uint64(pid), 10) + "/cwd"); pid != 0 && err == nil {
+			return filepath.Join(cwd, path)
+		}
+	}
+	return ""
+}
+
+var interpreter = regexp.MustCompile(`^(?:((?:ba|da|z|k|mk)?sh|busybox)|(python|pypy)[0-9.]*|(perl|ruby|lua|luajit)[0-9.]*|(php|node|nodejs|bun|deno|pwsh|Rscript)[0-9.]*)$`)
+
+// scriptArgs returns the arguments that may be the script which the interpreter
+// exe runs. An option can have a value, so there may be two candidates.
+func scriptArgs(exe string, args []string) (out []string) {
+	m := interpreter.FindStringSubmatch(filepath.Base(exe))
+	if m == nil || len(args) < 2 {
+		return nil
+	}
+	code := "" // options after which the code itself follows
+	switch {
+	case m[1] != "":
+		code = "cs"
+	case m[2] != "":
+		code = "cm"
+	case m[3] != "":
+		code = "e"
+	}
+	for _, a := range args[1:] {
+		switch {
+		case a == "-":
+			return out
+		case strings.HasPrefix(a, "--"):
+			if a == "--eval" || a == "--print" {
+				return out
+			}
+		case strings.HasPrefix(a, "-I"): // a path of its own
+		case strings.HasPrefix(a, "-"):
+			if strings.ContainsAny(a, code) || code == "" && (a == "-e" || a == "-p" || a == "-r" || a == "-c") {
+				return out
+			}
+		default:
+			if out = append(out, a); len(out) == 2 {
+				return out
 			}
 		}
 	}
+	return out
 }
 
 // open opens a file by the path a process uses for it.
@@ -469,7 +540,11 @@ var (
 	MetaUnpackaged = detect.Meta{ID: "UNPACKAGED_SYSTEM_BINARY", Name: "Executable in a system directory is owned by no package",
 		Severity: detect.SevMedium, MITRE: []string{"T1036.005", "T1543"}}
 	MetaPacked = detect.Meta{ID: "PACKED_EXECUTABLE", Name: "Packed or section-stripped executable started",
-		Severity: detect.SevMedium, MITRE: []string{"T1027.002"}}
+		Severity: detect.SevMedium, MITRE: []string{"T1027.002", "T1027.008"}}
+	MetaPadded = detect.Meta{ID: "PADDED_EXECUTABLE", Name: "Executable blown up with meaningless data",
+		Severity: detect.SevHigh, MITRE: []string{"T1027.001"}}
+	MetaEmbedded = detect.Meta{ID: "EMBEDDED_PAYLOAD", Name: "Executable with other data attached to it",
+		Severity: detect.SevLow, MITRE: []string{"T1027.009"}}
 	MetaDeleted = detect.Meta{ID: "PROCESS_IMAGE_DELETED", Name: "Running process image deleted or memory-backed",
 		Severity: detect.SevHigh, MITRE: []string{"T1620", "T1070.004"}}
 	MetaUnsignedModule = detect.Meta{ID: "UNSIGNED_KERNEL_MODULE", Name: "Unsigned kernel module loaded",
@@ -478,7 +553,7 @@ var (
 
 // Metas lists every scanner rule (for listings and coverage).
 func Metas() []detect.Meta {
-	return []detect.Meta{intel.MetaHash, MetaYara, MetaClamAV, MetaModified, MetaUnpackaged, MetaPacked, MetaDeleted, MetaUnsignedModule}
+	return []detect.Meta{intel.MetaHash, MetaYara, MetaClamAV, MetaModified, MetaUnpackaged, MetaPacked, MetaPadded, MetaEmbedded, MetaDeleted, MetaUnsignedModule}
 }
 
 // Alert is a finding with its rule.
@@ -545,12 +620,23 @@ func Findings(r Result) []Alert {
 			Message: fmt.Sprintf("%s is not owned by any package", r.Path)}})
 	}
 	if r.Traits.Packer != "" || r.Traits.NoSection && r.Reason != "module" {
-		what := r.Traits.Packer + " packed"
+		what, technique := r.Traits.Packer+" packed", "T1027.002"
 		if r.Traits.Packer == "" {
-			what = "section-stripped"
+			what, technique = "section-stripped", "T1027.008"
 		}
-		out = append(out, Alert{MetaPacked, &detect.Finding{Key: key, Details: details(),
+		out = append(out, Alert{MetaPacked, &detect.Finding{Key: key, Details: details(), MITRE: []string{technique},
 			Message: fmt.Sprintf("%s executable %s", what, r.Path)}})
+	}
+	// Signed modules end with their signature, and packages know their files.
+	if n := r.Traits.Overlay; n >= 4096 && r.Reason != "module" && r.Traits.Packer == "" && r.Pkg.State != PkgVerified {
+		switch {
+		case !r.Traits.Padding:
+			out = append(out, Alert{MetaEmbedded, &detect.Finding{Key: key, Details: details(),
+				Message: fmt.Sprintf("%s carries %d KiB of data behind the program", r.Path, n>>10)}})
+		case n >= 1<<20:
+			out = append(out, Alert{MetaPadded, &detect.Finding{Key: key, Details: details(),
+				Message: fmt.Sprintf("%s is padded with %d MiB of meaningless data", r.Path, n>>20)}})
+		}
 	}
 	if r.Deleted && r.Reason == "sweep" {
 		out = append(out, Alert{MetaDeleted, &detect.Finding{Key: key, Details: details(),

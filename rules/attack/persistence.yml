@@ -503,3 +503,450 @@ detection:
   condition: w and not browser
 message: "{name} {op} {path}"
 dedup_key: "{path}"
+---
+id: PYTHON_STARTUP_HOOK_WRITE
+name: File written that runs whenever Python starts
+description: >
+  A file was created or changed that Python runs each time it starts. Malware
+  uses this to come back with every Python program. Some libraries install
+  such files, for example for tests or editable installs.
+severity: high
+mitre: [T1546.018]
+paths:
+  - {prefix: '/usr/lib/python*/', write_only: true}
+  - {prefix: '/usr/lib64/python*/', write_only: true}
+  - {prefix: '/usr/local/lib/python*/', write_only: true}
+  - {prefix: '/root/.local/lib/python*/', write_only: true}
+  - {prefix: '/home/*/.local/lib/python*/', write_only: true}
+  - {prefix: '/etc/python*/', write_only: true}
+event: file
+detection:
+  hook:
+    - path|re: '(\.pth|/(site|user)customize\.py)$'
+    - path2|re: '(\.pth|/(site|user)customize\.py)$'
+  write:
+    write: true
+  remove:
+    op: unlink
+  pkg:
+    ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|zypper|pacman|apk|packagekitd|unattended-upgr)$'
+  condition: hook and write and not remove and not pkg
+message: "{name} {op} {path} {path2}"
+dedup_key: "{path}"
+---
+id: IDE_EXTENSION_INSTALLED
+name: Editor extension installed from the command line or a file
+description: >
+  An extension for VS Code or a similar editor was installed by a command.
+  Extensions can read and change everything you work on, and fake ones have
+  stolen passwords and crypto wallets. Setup scripts for developers install
+  them the same way.
+severity: medium
+mitre: [T1176.002]
+event: exec
+detection:
+  install:
+    - cmdline|re: '\b(code|code-insiders|codium|vscodium|cursor|windsurf|code-server|positron)\b.*--install-extension'
+    - cmdline|re: '\b(idea|pycharm|webstorm|goland|clion|phpstorm|rider|rubymine)(\.sh|64)?\s+installPlugins\b'
+  condition: install
+message: "{cmdline}"
+---
+id: IDE_EXTENSION_WRITTEN
+name: Editor extension changed by another program
+description: >
+  A program other than the editor wrote into the folder of its extensions. The
+  added code runs as soon as the editor starts. Tools that synchronise
+  settings do this too.
+severity: medium
+mitre: [T1176.002]
+paths:
+  - {prefix: '/home/*/.vscode/extensions/', write_only: true}
+  - {prefix: '/home/*/.vscode-server/extensions/', write_only: true}
+  - {prefix: '/home/*/.vscode-oss/extensions/', write_only: true}
+  - {prefix: '/home/*/.cursor/extensions/', write_only: true}
+  - {prefix: '/root/.vscode-server/extensions/', write_only: true}
+event: file
+detection:
+  write:
+    write: true
+  editor:
+    - name|re: '^(code.*|codium|vscodium|cursor.*|node|electron|windsurf)$'
+    - ancestors.name|re: '^(code.*|codium|cursor.*|windsurf)$'
+  condition: write and not editor
+message: "{name} {op} {path}"
+dedup_key: "{pid}"
+---
+id: BROWSER_EXTENSION_LOADED_BY_COMMAND
+name: Browser started with an extension or remote control from outside
+description: >
+  A browser was started with an extension from a folder, or so that other
+  programs can control it. Both allow someone to read your logins and what you
+  do on websites. Web developers and automated tests do this on purpose.
+severity: medium
+mitre: [T1176.001, T1539]
+event: exec
+detection:
+  browser:
+    name|re: '^(chrome|chromium(-browser)?|google-chrome.*|brave(-browser)?|msedge|microsoft-edge.*|opera|vivaldi(-bin)?|firefox(-bin|-esr)?)$'
+    cmdline|re: '--load-extension=|--remote-debugging-(port|pipe)|--start-debugger-server|--disable-extensions-except='
+  child:
+    cmdline|contains: '--type='
+  condition: browser and not child
+message: "{cmdline}"
+---
+id: DATABASE_CODE_EXECUTION
+name: Database set up to run programs
+description: >
+  A database was told to run a program or to load a library with new functions.
+  An intruder can use this to run commands as the database, even after the
+  original hole is closed. Rarely needed for normal use.
+severity: high
+mitre: [T1505.001]
+event: exec
+detection:
+  client:
+    name|re: '^(psql|mysql|mariadb|sqlcmd|mongosh?|redis-cli|sqlplus|isql|clickhouse(-client)?)$|^(ba|da|z)?sh$'
+  sql:
+    cmdline|re: '(?i)\bcopy\b.*\b(to|from)\s+program\b|xp_cmdshell|create\s+(or\s+replace\s+)?(aggregate\s+)?function\b.*\b(soname|language\s+''?(c|plpython3?u|plperlu)\b)|\bsys_(exec|eval)\s*\(|create\s+extension\b.*\bplpython3?u|config\s+set\s+(dir|dbfilename)|module\s+load\s|into\s+(outfile|dumpfile)|dbms_scheduler|lo_export\s*\('
+  condition: client and sql
+message: "{cmdline}"
+---
+id: DATABASE_PLUGIN_WRITE
+name: Library added to a database server
+description: >
+  A file was put into the folder from which the database server loads its
+  plugins. A manipulated plugin runs commands for an intruder. Expected when
+  you install a database extension.
+severity: high
+mitre: [T1505.001]
+paths:
+  - {prefix: /usr/lib/mysql/plugin/, write_only: true}
+  - {prefix: /usr/lib64/mysql/plugin/, write_only: true}
+  - {prefix: '/usr/lib/postgresql/*/lib/', write_only: true}
+  - {prefix: '/usr/pgsql-*/lib/', write_only: true}
+event: file
+detection:
+  write:
+    write: true
+  pkg:
+    ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|zypper|pacman|apk|packagekitd|unattended-upgr)$'
+  condition: write and not pkg
+message: "{name} {op} {path}"
+dedup_key: "{path}"
+---
+id: SERVER_MODULE_OR_FILTER_WRITE
+name: Configuration or module of a web or mail server changed
+description: >
+  The settings or modules of a web or mail server were changed. An intruder
+  can add a hidden page, or get a copy of every message. Expected when you set
+  up the server; compare the file with what you intended.
+severity: medium
+mitre: [T1505, T1505.002]
+paths:
+  - {prefix: /etc/postfix/, write_only: true}
+  - {prefix: /etc/exim4/, write_only: true}
+  - {prefix: /etc/exim/, write_only: true}
+  - {prefix: /etc/mail/, write_only: true}
+  - {prefix: /etc/opendkim, write_only: true}
+  - {prefix: /etc/dovecot/, write_only: true}
+  - {prefix: /etc/nginx/, write_only: true}
+  - {prefix: /etc/apache2/, write_only: true}
+  - {prefix: /etc/httpd/, write_only: true}
+  - {prefix: /usr/lib/apache2/modules/, write_only: true}
+  - {prefix: /usr/lib64/httpd/modules/, write_only: true}
+  - {prefix: /usr/lib/nginx/modules/, write_only: true}
+  - {prefix: /etc/php/, write_only: true}
+  - {prefix: /etc/php.d/, write_only: true}
+event: file
+detection:
+  write:
+    write: true
+  temp:
+    path|re: '(\.sw[a-z]|~|\.dpkg-(new|tmp|old)|/4913)$'
+  pkg:
+    ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|zypper|pacman|apk|packagekitd|unattended-upgr|certbot)$'
+  condition: write and not temp and not pkg
+message: "{name} {op} {path}"
+dedup_key: "{path}"
+---
+id: MAIL_FORWARDING_RULE_WRITE
+name: Rule changed that forwards or hides mail
+description: >
+  A file that forwards, sorts or deletes incoming mail automatically was
+  changed. Intruders use it to read along, or to hide warnings from you.
+  Harmless if you just changed your mail filters.
+severity: medium
+mitre: [T1114.003, T1564.008]
+paths:
+  - {prefix: '/home/*/.forward', write_only: true}
+  - {prefix: '/home/*/.procmailrc', write_only: true}
+  - {prefix: '/home/*/.mailfilter', write_only: true}
+  - {prefix: '/home/*/.dovecot.sieve', write_only: true}
+  - {prefix: '/home/*/sieve/', write_only: true}
+  - {prefix: '/home/*/.thunderbird/', write_only: true}
+  - {prefix: '/home/*/.config/evolution/mail/', write_only: true}
+  - {prefix: /root/.forward, write_only: true}
+  - {prefix: /root/.procmailrc, write_only: true}
+  - {prefix: /etc/procmailrc, write_only: true}
+  - {prefix: /etc/aliases, write_only: true}
+event: file
+detection:
+  write:
+    write: true
+  rule:
+    path|re: '/(\.forward|\.procmailrc|procmailrc|\.mailfilter|\.dovecot\.sieve|aliases|msgFilterRules\.dat|filters\.xml)$|\.sieve$|/sieve/'
+  condition: write and rule
+message: "{name} {op} {path}"
+dedup_key: "{path}"
+---
+id: GROUP_MEMBERSHIP_CHANGED
+name: Account added to a group
+description: >
+  A user was added to a group. Membership in groups such as sudo, docker or
+  disk is as good as being root. Expected when an administrator gives someone
+  new rights.
+severity: medium
+mitre: [T1098.007]
+event: exec
+detection:
+  add:
+    - name: usermod
+      cmdline|re: '\s(-\w*G\w*|--groups|-g|--gid)[= ]'
+    - name: gpasswd
+      cmdline|re: '\s(-a|--add|-M|--members|-A|--administrators)[= ]'
+    - name: adduser
+      cmdline|re: '^\S+\s+[a-z_][\w-]*\$?\s+[a-z_][\w-]*$'
+    - name|re: '^(samba-tool|net|ipa)$'
+      cmdline|re: '\bgroup\b.*\b(addmembers?|addmem|add-member)\b'
+  pkg:
+    ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|zypper|pacman|apk)$'
+  condition: add and not pkg
+message: "{cmdline}"
+---
+id: DOMAIN_ACCOUNT_CREATED
+name: Account created in a domain
+description: >
+  An account was created in a central directory such as Active Directory,
+  FreeIPA or LDAP. It is valid on many machines, so intruders like to leave
+  one behind. Expected when an administrator adds a user.
+severity: high
+mitre: [T1136.002]
+event: exec
+detection:
+  create:
+    - name: samba-tool
+      cmdline|re: '\b(user\s+(create|add)|computer\s+(create|add))\b'
+    - name: net
+      cmdline|re: '\b(ads|rpc)\s+user\s+add\b'
+    - name: ipa
+      args|re: '^(user-add|service-add|host-add)$'
+    - name|re: '^ldap(add|modify)$'
+    - cmdline|re: '(?i)\b(impacket-)?addcomputer(\.py)?\b|\bbloodyAD\b.*\badd\s+(user|computer)\b|\b(nxc|netexec|crackmapexec)\b.*(add-computer|--add)'
+  condition: create
+message: "{cmdline}"
+---
+id: ACCOUNT_NAME_IMITATES_SYSTEM
+name: New account with a name that looks like a system account
+description: >
+  An account was created whose name resembles root or a system service, for
+  example "r00t", "systemd-update" or "sshd1". Such names are easily
+  overlooked in a list. Real services normally get their accounts from the
+  package manager.
+severity: high
+mitre: [T1036.010, T1136.001]
+event: exec
+detection:
+  create:
+    name|re: '^(useradd|adduser|newusers)$'
+  rename:
+    name: usermod
+    cmdline|re: '\s(-l|--login)[= ]'
+  imitates:
+    args|re: '^(r[o0]{2}t[0-9_.-]*|toor|root[a-z0-9_-]+|admin[0-9]*|administrator|sysadm(in)?|system|systemd?-?[a-z]+|daemon[0-9]+|sshd?[0-9]+|sshd|kworker|mysqld?[0-9]+|www-?data[0-9]+|nginx[0-9]+|ftp[0-9]+|nobody[0-9]+|backups?[0-9]+|dbus[0-9]+|polkitd?[0-9]+|update[sr]?|support|service[s0-9]*)$'
+  pkg:
+    ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|zypper|pacman|apk|systemd-sysusers|cloud-init)$'
+  condition: (create or rename) and imitates and not pkg
+message: "{cmdline}"
+---
+id: HIDDEN_ACCOUNT
+name: Account hidden from the login screen or given a system number
+description: >
+  A user was set up so that it does not appear on the login screen, or got one
+  of the low numbers meant for services. This hides an additional account.
+  Accounts for services are created like this too.
+severity: high
+mitre: [T1564.002]
+event: exec
+detection:
+  useradd:
+    name|re: '^(useradd|usermod)$'
+    cmdline|re: '\s(-u|--uid)[= ]?\s*[1-9][0-9]{0,2}(\s|$)|\s(-r|--system)\b.*\s(-s|--shell)[= ]?\s*\S*/(ba|da|z)?sh\b|\s(-s|--shell)[= ]?\s*\S*/(ba|da|z)?sh\b.*\s(-r|--system)\s'
+  greeter:
+    cmdline|re: 'org\.gnome\.login-screen\s+(disable-user-list|user-list)|disable-user-list|/var/lib/AccountsService/users/|HiddenUsers=|\bdscl\b.*IsHidden'
+  pkg:
+    ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|zypper|pacman|apk|systemd-sysusers|cloud-init)$'
+  condition: (useradd or greeter) and not pkg
+message: "{cmdline}"
+---
+id: GREETER_CONFIG_WRITE
+name: List of accounts on the login screen changed
+description: >
+  A file was changed that decides which accounts the login screen shows. An
+  intruder can hide an additional account this way. It also happens when you
+  change your picture or language in the settings.
+severity: medium
+mitre: [T1564.002]
+paths:
+  - {prefix: /var/lib/AccountsService/users/, write_only: true}
+  - {prefix: /etc/lightdm/, write_only: true}
+  - {prefix: /etc/sddm.conf, write_only: true}
+  - {prefix: /etc/gdm, write_only: true}
+event: file
+detection:
+  write:
+    write: true
+  owner:
+    - name|re: '^(accounts-daemon|gdm.*|lightdm.*|sddm.*)$'
+    - ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|zypper|pacman|apk)$'
+  condition: write and not owner
+message: "{name} {op} {path}"
+dedup_key: "{path}"
+---
+id: CONTAINER_RESTARTS_ALWAYS
+name: Container set up to start again by itself
+description: >
+  A container was started so that it comes back after a crash or restart, or a
+  copy was placed on every machine of a cluster. Attackers keep miners and
+  back doors running like this. Also the normal way to run a service in a
+  container.
+severity: low
+mitre: [T1543.005]
+event: exec
+detection:
+  restart:
+    - name|re: '^(docker|podman|nerdctl)$'
+      cmdline|re: '\s--restart[= ]\s*(always|unless-stopped|on-failure)'
+    - name: podman
+      cmdline|re: '\bgenerate\s+systemd\b|\bquadlet\b'
+    - name|re: '^(kubectl|oc)$'
+      cmdline|re: '\b(create|patch|edit)\b.*\b(daemonsets?|ds)\b'
+    - name: docker
+      cmdline|re: '\bservice\s+create\b.*--mode[= ]global'
+  condition: restart
+message: "{cmdline}"
+---
+id: CONTAINER_IMAGE_IMPLANTED
+name: Changed container turned into an image or uploaded
+description: >
+  A running container was saved as an image, or an image was uploaded to a
+  registry. An intruder can hide a back door in an image that others then use.
+  Developers and build servers upload images all the time.
+severity: medium
+mitre: [T1525]
+event: exec
+detection:
+  implant:
+    - name|re: '^(docker|podman|nerdctl)$'
+      cmdline|re: '^\S+\s+(-\S+\s+)*((container|image)\s+)?(commit|push|import|load)\s'
+    - name|re: '^(skopeo|crane|oras|regctl)$'
+      args: [copy, push, append, mutate]
+  condition: implant
+message: "{cmdline}"
+---
+id: KUBERNETES_ROLE_GRANTED
+name: Rights in a Kubernetes cluster extended
+description: >
+  A user or service account was given a role in a Kubernetes cluster. With
+  cluster-admin, for example, it controls everything there. Expected when an
+  administrator sets up access.
+severity: high
+mitre: [T1098.006]
+event: exec
+detection:
+  role:
+    name|re: '^(kubectl|oc)$'
+    cmdline|re: '\b(create|edit|patch|replace|set)\b.*\b(cluster)?role(binding)?s?\b|\badm\s+policy\s+add-|--clusterrole[= ]'
+  read:
+    cmdline|re: '--dry-run'
+  condition: role and not read
+message: "{cmdline}"
+---
+id: SLEEP_DISABLED
+name: Machine kept from going to sleep
+description: >
+  The power settings were changed so that this machine does not sleep or lock
+  itself. Miners and remote access need a machine that stays awake.
+  Presentations, downloads and server setups are common harmless reasons.
+severity: low
+mitre: [T1653]
+event: exec
+detection:
+  awake:
+    - name: systemctl
+      cmdline|re: '\bmask\b.*\b(sleep|suspend|hibernate|hybrid-sleep)\.target'
+    - name|re: '^(caffeinate|caffeine|keep-presence)$'
+    - name: systemd-inhibit
+      cmdline|re: '--what[= ]\S*(sleep|idle|shutdown|handle-lid-switch)'
+    - name: xset
+      cmdline|re: '\s(-dpms|s\s+(off|noblank|0))'
+    - name: gsettings
+      cmdline|re: 'set\s+org\.gnome\.(settings-daemon\.plugins\.power|desktop\.session)\s.*(nothing|\b0\b)'
+  condition: awake
+message: "{cmdline}"
+---
+id: SLEEP_CONFIG_WRITE
+name: Settings for sleep and power changed
+description: >
+  A file that controls when this machine sleeps or switches off was changed.
+  An intruder may want it to stay on. Expected when you or a power management
+  tool adjust the settings.
+severity: low
+mitre: [T1653]
+paths:
+  - {prefix: /etc/systemd/sleep.conf, write_only: true}
+  - {prefix: /etc/systemd/logind.conf, write_only: true}
+  - {prefix: /usr/lib/systemd/system-sleep/, write_only: true}
+  - {prefix: /etc/pm/, write_only: true}
+event: file
+detection:
+  write:
+    write: true
+  pkg:
+    ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|zypper|pacman|apk)$'
+  condition: write and not pkg
+message: "{name} {op} {path}"
+dedup_key: "{path}"
+---
+id: COMPETITORS_REMOVED
+name: Other malware or miners stopped by name
+description: >
+  A command stops programs whose names are known from miners and other malware.
+  Usually this is the next malware getting rid of its rivals, so assume that
+  one is already running here. It can also be you cleaning up.
+severity: high
+mitre: [T1668]
+event: exec
+detection:
+  kill:
+    cmdline|re: '\b(pkill|killall|kill|skill)\b|\bcrontab\b.*\bgrep\s+-v|\bchattr\b.*-i.*\brm\b'
+  rival:
+    cmdline|re: '(?i)\b(xmrig|xmr-?stak|kdevtmpfsi|kinsing|minerd|cpuminer|cryptonight|kthreaddi|sysupdate|networkservice|watchbog|ddgs|sustes|masscan|pnscan|zzh|tsunami|mirai|solrd|dbused|xmrigdaemon|moneroocean|c3pool|nanominer|t-rex|lolminer)\b'
+  condition: kill and rival
+message: "{cmdline}"
+---
+id: PORT_KNOCK_TOOL
+name: Hidden entrance that opens on a secret signal
+description: >
+  A program was started that opens a port only after a secret sequence of
+  packets. It can hide a back door from port scans. Some administrators
+  protect SSH in this way.
+severity: medium
+mitre: [T1205.001]
+event: exec
+detection:
+  knock:
+    - name|re: '^(knockd?|fwknopd?)$'
+    - name|re: '^(iptables|ip6tables|nft)(-nft|-legacy)?$'
+      cmdline|re: '-m\s+recent\b.*--(rcheck|set|remove|update)\b.*(--name|--seconds)|-m\s+(string|u32)\b.*-j\s+(ACCEPT|REDIRECT|QUEUE)'
+  condition: knock
+message: "{cmdline}"

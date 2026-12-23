@@ -1,4 +1,5 @@
-# MITRE ATT&CK - Defense Evasion (TA0005)
+# MITRE ATT&CK - Stealth (TA0005) and Defense Impairment (TA0112), which
+# together were called Defense Evasion before ATT&CK v19.
 
 id: SYSTEM_LOG_TAMPERING
 name: System log deleted, truncated or renamed
@@ -7,7 +8,7 @@ description: >
   does not normally manage logs. Intruders do this to hide what they did.
   Cleaning up disk space by hand causes it too.
 severity: high
-mitre: [T1070.002]
+mitre: [T1685.006]
 paths:
   - {prefix: /var/log/, write_only: true}
 event: file
@@ -54,7 +55,7 @@ description: >
   A command turned off the recording of shell commands. Intruders do this so
   that nobody sees what they run. Some people set this for privacy.
 severity: medium
-mitre: [T1562.003, T1070.003]
+mitre: [T1690, T1070.003]
 event: exec
 detection:
   off:
@@ -110,7 +111,7 @@ description: >
   this first, to avoid being noticed. Expected if an administrator restarts or
   replaces such a service.
 severity: high
-mitre: [T1562.001, T1489]
+mitre: [T1685, T1489]
 event: exec
 detection:
   svc:
@@ -130,7 +131,7 @@ description: >
   the system no longer records security events there. Expected only when an
   administrator reconfigures it.
 severity: high
-mitre: [T1562.012]
+mitre: [T1685.004]
 event: exec
 detection:
   auditctl:
@@ -146,7 +147,7 @@ description: >
   stop recording certain actions. Expected only when an administrator
   reconfigures it.
 severity: high
-mitre: [T1562.012]
+mitre: [T1685.004]
 paths:
   - {prefix: /etc/audit/, write_only: true}
   - {prefix: /etc/audisp/, write_only: true}
@@ -170,7 +171,7 @@ description: >
   Firewall scripts often empty the rules for a moment before they load new
   ones.
 severity: high
-mitre: [T1562.004]
+mitre: [T1686]
 event: exec
 detection:
   fw:
@@ -187,7 +188,7 @@ description: >
   relaxed. A broken-into program can then do much more damage. Administrators
   sometimes do this while looking for a problem.
 severity: high
-mitre: [T1562.001]
+mitre: [T1685]
 event: exec
 detection:
   mac:
@@ -205,7 +206,7 @@ description: >
   loaded kernel module or a crashed exploit. Kernel developers also clear it
   between tests.
 severity: medium
-mitre: [T1070.002]
+mitre: [T1685.006]
 event: exec
 detection:
   dmesg:
@@ -340,7 +341,7 @@ description: >
   perch, depend on tracing, and an intruder could switch it off or misuse it
   to spy. Developers who trace the kernel cause it too.
 severity: high
-mitre: [T1562.006, T1562.001]
+mitre: [T1685]
 paths:
   - {prefix: /sys/kernel/debug/kprobes/, write_only: true}
   - {prefix: /sys/kernel/tracing/, write_only: true}
@@ -363,7 +364,7 @@ description: >
   process from tools such as ps and top. There is hardly any legitimate reason
   for it.
 severity: critical
-mitre: [T1564, T1014]
+mitre: [T1564.013, T1014]
 syscalls: [mount]
 event: syscall
 detection:
@@ -372,4 +373,569 @@ detection:
   hide:
     cmdline|re: '\bmount\b.*(--bind|-o\s*bind).*\s/proc/[0-9]+'
   condition: mount and hide
+message: "{cmdline}"
+---
+id: STEGANOGRAPHY_TOOL
+name: Tool that hides data in pictures or sound
+description: >
+  A program was started that hides data in pictures, sound or documents, or
+  gets it out again. It can smuggle data out or malware in without being
+  noticed. Hardly anyone needs it in everyday work; puzzles and security
+  courses use it.
+severity: medium
+mitre: [T1027.003, T1001.002]
+event: exec
+detection:
+  tool:
+    - name|re: '^(steghide|stegsnow|outguess|stegseek|zsteg|openstego|stegano-lsb.*|stegoveritas|snow|jsteg|stegcracker|wavsteg|cloakify.*)$'
+    - cmdline|re: '(?i)\b(steghide|outguess|openstego|cloakify(factory)?\.py|invoke-psimage)\b'
+    # A script cut out of a picture and run
+    - cmdline|re: '\b(tail|dd|strings|exiftool|binwalk)\b[^|;]*\.(png|jpe?g|gif|bmp|ico|wav|mp3)\b[^|]*\|.*\b((ba|da|z)?sh|python[0-9.]*|perl|base64)\b'
+  condition: tool
+message: "{cmdline}"
+---
+id: PAYLOAD_DECRYPTED_AND_RUN
+name: Encrypted file unpacked in a temporary folder or run directly
+description: >
+  A command decrypted something and ran it, or put the result into a temporary
+  folder. Malware is encrypted so that virus scanners cannot recognise it.
+  Backup and installation scripts sometimes decrypt files too.
+severity: high
+mitre: [T1027.013, T1140]
+event: exec
+detection:
+  decrypt:
+    - cmdline|re: '\bopenssl\s+(enc|aes-|des|chacha|rc4)\S*\s.*-d\b.*(\|\s*((ba|da|z)?sh|python[0-9.]*|perl|tar|gunzip)\b|-out\s+(/tmp|/dev/shm|/var/tmp)/)'
+    - cmdline|re: '\bgpg2?\b.*(-d|--decrypt)\b.*(\|\s*((ba|da|z)?sh|python[0-9.]*|perl)\b|(-o|--output|>)\s*(/tmp|/dev/shm|/var/tmp)/)'
+    - cmdline|re: '\b(unzip|7z[az]?|unrar)\b.*\s-(P\s*|p)\S+.*(/tmp|/dev/shm|/var/tmp)/'
+  condition: decrypt
+message: "{cmdline}"
+---
+id: ARCHIVE_UNPACKED_AND_RUN
+name: Archive unpacked in a temporary folder and started
+description: >
+  One command unpacked an archive in a temporary folder and ran what was in
+  it, or a compressed script was run directly. Malware often arrives this way.
+  Self-extracting installers do the same.
+severity: medium
+mitre: [T1027.015]
+event: exec
+detection:
+  run:
+    - cmdline|re: '\b(tar|unzip|gunzip|gzip\s+-d|xz\s+-d|unxz|7z[az]?|zcat|bunzip2|unzstd)\b.*(/tmp|/dev/shm|/var/tmp)\b.*(&&|;)\s*(chmod|(ba|da|z)?sh\s|\./|(/tmp|/dev/shm|/var/tmp)/)'
+    - cmdline|re: '\b(zcat|gunzip\s+-c|gzip\s+-dc|xzcat|xz\s+-dc|bzcat|zstdcat)\b[^|]*\|\s*(sudo\s+)?((ba|da|z)?sh|python[0-9.]*|perl)\b'
+  condition: run
+message: "{cmdline}"
+---
+id: DISGUISED_FILE_TYPE_EXECUTED
+name: Program that looks like a picture or document
+description: >
+  A file was run as a program although its name says it is a picture, a
+  document or similar. This deceives people about what they open. There is
+  hardly any legitimate reason for it.
+severity: high
+mitre: [T1036.008]
+event: exec
+detection:
+  image:
+    exe|re: '(?i)\.(jpe?g|png|gif|bmp|ico|svg|webp|pdf|docx?|xlsx?|pptx?|odt|rtf|txt|csv|mp[34]|avi|mkv|wav|zip|html?|css|log|json|xml)$'
+  script:
+    name|re: '^(ba|da|z|k)?sh$|^(python[0-9.]*|perl|ruby|php[0-9.]*)$'
+    argv1|re: '(?i)\.(jpe?g|png|gif|bmp|ico|svg|webp|pdf|docx?|xlsx?|pptx?|odt|mp[34]|avi|wav|css)$'
+  condition: image or script
+message: "{cmdline}"
+dedup_key: "{exe}|{cmdline}"
+---
+id: PROCESS_DETACHED_FROM_PARENT
+name: Program from a temporary or hidden folder cut its ties
+description: >
+  A program from a temporary or hidden folder runs without the program that
+  started it. Malware does this so that nobody can see where it came from.
+  Desktop applications that update themselves may do it as well.
+severity: high
+mitre: [T1036.009]
+event: exec
+detection:
+  orphan:
+    ppid: 1
+  place:
+    exe|re: '^/(tmp|var/tmp|dev/shm|run/shm)/|^/(home/[^/]+|root)/\.[^/]+$'
+  detach:
+    cmdline|re: '\b(setsid|daemonize|start-stop-daemon|daemon)\b.*\s(/tmp|/var/tmp|/dev/shm)/'
+  condition: (orphan and place) or detach
+message: "{cmdline} (parent {ppid})"
+dedup_key: "{exe}"
+---
+id: IGNORES_HANGUP
+name: Program told to keep running after logout
+description: >
+  A program from a temporary folder, or a download or network tool, was
+  started so that it keeps running after the user logs out. Malware does this
+  to survive the end of a stolen session. Long downloads are a harmless
+  reason.
+severity: medium
+mitre: [T1564.011]
+event: exec
+detection:
+  keep:
+    cmdline|re: '\bnohup\b|\bdisown\b|\btrap\s+(''''|"")\s+(SIG)?(HUP|INT|TERM|1|2|15)\b|\bsetsid\b'
+  what:
+    cmdline|re: '(/tmp|/var/tmp|/dev/shm)/|\b(curl|wget|nc|ncat|socat|base64|python[0-9.]*\s+-c|perl\s+-e)\b|/dev/tcp'
+  condition: keep and what
+message: "{cmdline}"
+---
+id: FAKE_BROWSER_IDENTITY
+name: Script pretends to be a web browser
+description: >
+  A command line tool contacted a website and claimed to be a normal browser.
+  Malware does this so that its traffic does not stand out. People also do it
+  to get around websites that block such tools.
+severity: low
+mitre: [T1036.012, T1071.001]
+event: exec
+detection:
+  tool:
+    name|re: '^(curl|wget|python[0-9.]*|perl|ruby|php[0-9.]*|aria2c)$'
+  agent:
+    cmdline|re: '(?i)(-A|--user-agent|-U|user-agent:?)[=\s"'']*.{0,20}(mozilla/|chrome/|safari/|applewebkit)'
+  condition: tool and agent
+message: "{cmdline}"
+---
+id: CONNECTION_HISTORY_CLEARED
+name: Traces of network connections removed
+description: >
+  A command deleted information about past connections, such as known SSH
+  servers, saved networks or the kernel's list of connections. Intruders
+  remove it to hide where they came from or went. Also done to repair a
+  network problem.
+severity: medium
+mitre: [T1070.007]
+event: exec
+detection:
+  clear:
+    - cmdline|re: '\b(rm|shred|truncate|unlink)\b.*(\.ssh/known_hosts|/system-connections/|/var/lib/dhcp|/var/lib/NetworkManager|wtmp|lastlog)'
+    - name: conntrack
+      cmdline|re: '\s(-F|--flush|-D|--delete)\b'
+    - name: ip
+      cmdline|re: '\bneigh(bou?r)?\s+flush\b|\bxfrm\s+\w+\s+flush\b'
+    - cmdline|re: '>\s*(\S*/\.ssh/known_hosts|/var/log/(wtmp|lastlog|btmp))'
+  condition: clear
+message: "{cmdline}"
+---
+id: MAILBOX_CLEARED
+name: Mailbox deleted or emptied
+description: >
+  A mailbox was deleted or emptied by a command. Intruders remove warnings and
+  sent messages like this. Harmless if you cleaned up yourself.
+severity: medium
+mitre: [T1070.008]
+event: exec
+detection:
+  clear:
+    - cmdline|re: '\b(rm|shred|truncate|unlink)\b.*(/var/(spool/)?mail/|/Maildir/|/\.thunderbird/|/mbox\b)'
+    - cmdline|re: '>\s*/var/(spool/)?mail/|\bdoveadm\s+(expunge|mailbox\s+delete)\b|\bpostsuper\s+-d\b|\bexim4?\b.*-Mrm\b'
+  condition: clear
+message: "{cmdline}"
+---
+id: PERSISTENCE_REMOVED
+name: Autostart entry, service or scheduled job deleted
+description: >
+  Something that starts programs automatically was deleted. Intruders clean up
+  their traces like this when they are done. It also happens when you remove
+  software by hand.
+severity: medium
+mitre: [T1070.009]
+paths:
+  - {prefix: /etc/systemd/system/, write_only: true}
+  - {prefix: /etc/cron.d/, write_only: true}
+  - {prefix: /etc/cron.daily/, write_only: true}
+  - {prefix: /etc/cron.hourly/, write_only: true}
+  - {prefix: /var/spool/cron/, write_only: true}
+  - {prefix: /etc/init.d/, write_only: true}
+  - {prefix: /etc/profile.d/, write_only: true}
+  - {prefix: /etc/xdg/autostart/, write_only: true}
+  - {prefix: '/home/*/.config/autostart/', write_only: true}
+  - {prefix: '/home/*/.config/systemd/user/', write_only: true}
+  - {prefix: /root/.config/systemd/user/, write_only: true}
+event: file
+detection:
+  del:
+    op: unlink
+  temp:
+    path|re: '(\.sw[a-z]|~|\.tmp|/\.#[^/]*|/tmp\.[^/]+|/#[^/]*#|\.dpkg-\w+)$'
+  owner:
+    - name|re: '^(systemctl|systemd|crontab|cron|crond|update-rc\.d|snapd)$'
+    - ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|zypper|pacman|apk|packagekitd|snapd|unattended-upgr)$'
+  condition: del and not temp and not owner
+message: "{name} deleted {path}"
+dedup_key: "{path}"
+---
+id: PROGRAM_MOVED_TO_SYSTEM_DIR
+name: File moved from a temporary folder to a system folder
+description: >
+  A file was copied or moved from a temporary folder to a place for installed
+  programs. Malware does this to stay and to look like part of the system.
+  Installation by hand works the same way.
+severity: high
+mitre: [T1070.010]
+event: exec
+detection:
+  move:
+    name|re: '^(mv|cp|install|ln|rsync|dd)$'
+    cmdline|re: '(\s|=)(/tmp|/var/tmp|/dev/shm)/\S+.*(\s|=)(/usr/(local/)?(s?bin|lib(64|exec)?)|/s?bin|/lib(64)?|/etc/(init|cron|profile)[\w.]*|/var/lib)/'
+  pkg:
+    ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|zypper|pacman|apk|packagekitd|snapd|unattended-upgr|make|ninja)$'
+  condition: move and not pkg
+message: "{cmdline}"
+---
+id: TRUSTED_PROGRAM_RUNS_OTHER
+name: Harmless tool used to start another program
+description: >
+  A command used an ordinary tool in an unusual way to start something else,
+  so that the tool appears in the logs instead. This gets around rules that
+  allow only certain programs. Build and test scripts sometimes do it.
+severity: medium
+mitre: [T1218]
+event: exec
+detection:
+  proxy:
+    - name: split
+      cmdline|re: '--filter[= ]'
+    - name: tar
+      cmdline|re: '--checkpoint-action[= ]\S*exec|--to-command[= ]|--use-compress-program[= ]\S*(/tmp|sh\b)'
+    - name: run-parts
+      cmdline|re: '\s(/tmp|/var/tmp|/dev/shm|/home)/'
+    - name: rsync
+      cmdline|re: '-e\s*[''"]?(ba|da|z)?sh\s+-c'
+    - name: zip
+      cmdline|re: '-TT\s'
+    - name|re: '^(tcpdump|logrotate)$'
+      cmdline|re: '\s-z\s*(/tmp|/var/tmp|/dev/shm|\./)|\s(/tmp|/var/tmp|/dev/shm)/\S+\.conf'
+    - name: git
+      cmdline|re: '-c\s*(core\.(sshCommand|pager|fsmonitor)|alias\.\w+)=!?\S*(sh\b|/tmp/)|ext::'
+    - name|re: '^(flock|watch|timeout|stdbuf|setarch|nice|ionice|taskset|capsh|script|expect|unbuffer)$'
+      cmdline|re: '\s(/tmp|/var/tmp|/dev/shm)/|\s-c\s.*(curl|wget|base64|/dev/tcp)'
+  condition: proxy
+message: "{cmdline}"
+---
+id: ELECTRON_APP_ABUSED
+name: Desktop application made to run other code
+description: >
+  An application built with Electron, such as a chat program or editor, was
+  started so that it runs other code or can be controlled from outside.
+  Attackers use this because the application is trusted. Developers do it to
+  find errors.
+severity: high
+mitre: [T1218.015]
+event: exec
+detection:
+  flag:
+    cmdline|re: 'ELECTRON_RUN_AS_NODE=1|--(gpu-launcher|renderer-cmd-prefix|utility-cmd-prefix|ppapi-plugin-launcher)[= ]'
+  inspect:
+    cmdline|re: '--(inspect(-brk)?|remote-debugging-port)\b'
+    name|re: '(?i)^(electron[0-9]*|slack|discord|teams.*|signal-desktop|element-desktop|code|codium|obsidian|notion.*|bitwarden|1password|postman|spotify|whatsapp.*|skypeforlinux)$'
+  asar:
+    cmdline|re: '\basar\s+(pack|p|extract|e)\s.*(/opt|/usr)/'
+  child:
+    cmdline|contains: '--type='
+  condition: (flag or inspect or asar) and not child
+message: "{cmdline}"
+---
+id: ELECTRON_CODE_MODIFIED
+name: Program code of a desktop application changed
+description: >
+  The code of an application built with Electron, such as a chat program, was
+  changed by another program. It then runs the added code each time it starts.
+  Expected during an update of the application, or with mods for it.
+severity: high
+mitre: [T1218.015, T1554]
+paths:
+  - {prefix: '/opt/*/resources/', write_only: true}
+  - {prefix: '/usr/lib/*/resources/', write_only: true}
+  - {prefix: '/usr/share/*/resources/', write_only: true}
+  - {prefix: '/home/*/.config/discord/', write_only: true}
+event: file
+detection:
+  write:
+    write: true
+  code:
+    path|re: '\.asar$|/resources/app/|/discord_desktop_core/'
+  pkg:
+    - ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|zypper|pacman|apk|packagekitd|unattended-upgr)$'
+    - name: Discord
+  condition: write and code and not pkg
+message: "{name} {op} {path}"
+dedup_key: "{path}"
+---
+id: HIDDEN_WINDOW_SESSION
+name: Program started on an invisible screen or in a detached terminal
+description: >
+  A program was started where nobody can see it: on a virtual screen or in a
+  terminal session that is detached right away. Malware and hidden remote
+  control work like this. Test servers and people who use tmux do it too.
+severity: low
+mitre: [T1564.003]
+event: exec
+detection:
+  hidden:
+    - name|re: '^(Xvfb|xvfb-run|Xephyr|Xvnc|Xdummy)$'
+    - name: screen
+      cmdline|re: '\s-\w*(dm|Dm)\w*\s'
+    - name: tmux
+      cmdline|re: '\bnew(-session)?\b.*\s-\w*d'
+  condition: hidden
+message: "{cmdline}"
+---
+id: HIDDEN_FILE_SYSTEM
+name: File system inside a file set up or mounted
+description: >
+  A file was used like a disk, or an encrypted area was opened. An intruder
+  can store tools and stolen data there without them being found. Disk images,
+  encrypted folders and snap packages are the usual harmless reasons.
+severity: low
+mitre: [T1564.005]
+event: exec
+detection:
+  fs:
+    - name: losetup
+      cmdline|re: '\s(-f|--find|-P|/dev/loop[0-9]+)\b.*\s/|\s-\w*[oP]'
+    - name: mount
+      cmdline|re: '-o\s*\S*(loop|offset=)|\s\S+\.(img|iso|raw|ext[234])\s'
+    - name: cryptsetup
+      args: [open, luksOpen, create, luksFormat, plainOpen, tcryptOpen]
+    - name|re: '^(veracrypt|gocryptfs|encfs|cryfs|ecryptfs-.*|tomb|dmsetup)$'
+  boot:
+    ancestors.name|re: '^(systemd-cryptse.*|snapd|dracut.*|update-initramf.*|mkinitcpio|udisksd|os-prober)$'
+  condition: fs and not boot
+message: "{cmdline}"
+---
+id: HIDDEN_VIRTUAL_MACHINE
+name: Virtual machine started without a window
+description: >
+  A virtual machine was started so that nothing of it can be seen. Attackers
+  run their tools inside one, where security software cannot look. Servers and
+  tools such as Docker Desktop or minikube run virtual machines like this too.
+severity: medium
+mitre: [T1564.006]
+event: exec
+detection:
+  vm:
+    - name|re: '^qemu-(system-\w+|kvm)$|^kvm$'
+      cmdline|re: '-nographic|-display\s+none|-daemonize|-vnc\s+none'
+    - name|re: '^(VBoxManage|VBoxHeadless|vboxmanage)$'
+      cmdline|re: 'VBoxHeadless|--type[= ](headless|separate)'
+    - name|re: '^(firecracker|cloud-hypervisor|crosvm)$'
+    - name: vmrun
+      args: [nogui]
+  manager:
+    ancestors.name|re: '^(libvirtd|virtqemud|virt-manager|gnome-boxes)$'
+  condition: vm and not manager
+message: "{cmdline}"
+dedup_key: "{pid}"
+---
+id: SECURITY_EXCLUSION_CHANGED
+name: Exceptions of a security tool changed
+description: >
+  The list of things that perch or a virus scanner ignores was changed. An
+  intruder adds their own files there to stay unnoticed. Expected when you
+  added an exclusion; check that the list contains only what you know.
+severity: medium
+mitre: [T1564.012, T1685]
+paths:
+  - {prefix: /var/lib/perch/exclusions.yml, write_only: true}
+  - {prefix: /etc/perch/, write_only: true}
+  - {prefix: /etc/clamav/, write_only: true}
+  - {prefix: /etc/clamd.d/, write_only: true}
+  - {prefix: /etc/aide/, write_only: true}
+  - {prefix: /etc/aide.conf, write_only: true}
+  - {prefix: /etc/tripwire/, write_only: true}
+  - {prefix: /etc/rkhunter.conf, write_only: true}
+  - {prefix: /etc/chkrootkit, write_only: true}
+  - {prefix: /etc/falco/, write_only: true}
+  - {prefix: /etc/fail2ban/, write_only: true}
+  - {prefix: /var/ossec/etc/, write_only: true}
+event: file
+detection:
+  write:
+    write: true
+  temp:
+    path|re: '(\.sw[a-z]|~|/4913)$'
+  pkg:
+    ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|zypper|pacman|apk|packagekitd|unattended-upgr)$'
+  condition: write and not temp and not pkg
+message: "{name} {op} {path}"
+dedup_key: "{path}"
+---
+id: BIND_MOUNT_HIDES_FOLDER
+name: Folder covered by another one
+description: >
+  A folder with programs, logs or process information was covered by mounting
+  another one over it. What was there before is then invisible. Containers and
+  package builds do this inside their own environment.
+severity: high
+mitre: [T1564.013]
+event: exec
+detection:
+  bind:
+    name: mount
+    cmdline|re: '(--r?bind|-o\s*\S*r?bind|\s-B)\b.*\s/(proc(/[0-9]+)?|var/log(/\S*)?|usr/s?bin|s?bin|etc(/\S*)?|root|var/lib/perch)/?$'
+  build:
+    ancestors.name|re: '^(debootstrap|pbuilder|mock|systemd-nspawn|arch-chroot|dockerd|containerd.*|runc|buildah|podman|snap-confine|bwrap|dracut.*|chroot)$'
+  condition: bind and not build
+message: "{cmdline}"
+---
+id: DATA_IN_FILE_ATTRIBUTES
+name: Data hidden in the attributes of a file
+description: >
+  A command stored or read data in the extra attributes of a file, which
+  normal tools do not show. Malware hides code there. Some programs keep
+  harmless notes in these attributes, such as where a download came from.
+severity: medium
+mitre: [T1564.014]
+event: exec
+detection:
+  set:
+    name|re: '^(setfattr|attr|xattr)$'
+    cmdline|re: '\s-(n|s|w|v)\b.*(\s-v|\s-V|\s\S{40,}|user\.)'
+  run:
+    cmdline|re: '\b(getfattr|attr\s+-\w*g|xattr\s+-p)\b.*\|\s*(base64|xxd|(ba|da|z)?sh|python[0-9.]*|perl)\b'
+  condition: set or run
+message: "{cmdline}"
+---
+id: ACTIVITY_CHECK_BEFORE_ACTION
+name: Script checks whether a person is using the machine
+description: >
+  A command asked how long the keyboard and mouse have been idle, or where the
+  mouse is. Malware uses this to notice test environments, or to wait until
+  nobody is watching. Screen savers and time trackers ask too.
+severity: low
+mitre: [T1497.002]
+event: exec
+detection:
+  idle:
+    - name|re: '^(xprintidle|xssstate|xidle)$'
+    - name: xdotool
+      args: [getmouselocation]
+    - cmdline|re: 'org\.gnome\.Mutter\.IdleMonitor.*GetIdletime|org\.freedesktop\.ScreenSaver.*GetSessionIdleTime|\bXScreenSaverQueryInfo\b'
+  condition: idle
+message: "{cmdline}"
+---
+id: DELAYED_EXECUTION
+name: Command waits before it downloads or runs something
+description: >
+  A command waits for a while and only then downloads or starts something.
+  Malware does this to outlast automatic tests, which only watch for a few
+  minutes. Simple scripts that wait for a network do it too.
+severity: medium
+mitre: [T1678, T1497.003]
+event: exec
+detection:
+  wait:
+    - cmdline|re: '\bsleep\s+([6-9][0-9]|[1-9][0-9]{2,}|[0-9.]+[mhd]|\$\(?\(?\s*RANDOM)\S*\s*(;|&&|\n).*(curl|wget|/dev/tcp|base64|\bnc\b|(/tmp|/dev/shm|/var/tmp)/)'
+    - cmdline|re: '\bping\s+(-\w+\s+)*-c\s*([6-9][0-9]|[1-9][0-9]{2,})\s+(127\.0\.0\.1|localhost).*(;|&&).*(curl|wget|(ba|da)?sh|(/tmp|/dev/shm|/var/tmp)/)'
+    - cmdline|re: 'time\.sleep\(\s*([6-9][0-9]|[1-9][0-9]{2,}).*(exec|system|urlopen|subprocess|socket)'
+  condition: wait
+message: "{cmdline}"
+---
+id: SINGLE_INSTANCE_LOCK_FROM_TEMP
+name: Program from a temporary folder makes sure it runs only once
+description: >
+  A program from a temporary folder locked a file. Malware does this to avoid
+  running twice on the same machine. Installers and tests that unpack
+  themselves to a temporary folder lock files as well.
+severity: medium
+mitre: [T1480.002]
+syscalls: [flock]
+event: syscall
+detection:
+  lock:
+    syscall: flock
+    arg1|anybits: 2
+  temp:
+    exe|re: '^/(tmp|var/tmp|dev/shm|run/shm)/'
+  condition: lock and temp
+message: "{exe} locked a file"
+dedup_key: "{exe}"
+---
+id: DEBUGGER_CHECK
+name: Script checks whether it is being examined
+description: >
+  A program tested whether a debugger is watching it. Malware stops or behaves
+  harmlessly in that case. Copy protection in games and commercial software
+  does the same.
+severity: medium
+mitre: [T1622]
+event: exec
+detection:
+  grep:
+    cmdline|re: '(grep|awk|sed)\b.*TracerPid'
+  condition: grep
+message: "{cmdline}"
+---
+id: DEBUGGER_BLOCKED
+name: Program keeps debuggers away
+description: >
+  A program tested whether a debugger is watching it. Malware stops or behaves
+  harmlessly in that case. Copy protection in games and commercial software
+  does the same.
+severity: medium
+mitre: [T1622]
+syscalls: [ptrace]
+event: syscall
+detection:
+  # PTRACE_TRACEME. A debugger starts its target like this, but the target runs
+  # the debugger's own image at that moment.
+  traceme:
+    syscall: ptrace
+    arg0: 0
+  place:
+    exe|re: '^/(tmp|var/tmp|dev/shm|run/shm)/|^/(home/[^/]+|root)/(\.[^/]+/)*[^/]+$'
+  condition: traceme and place
+message: "{exe} asked to be traced by its parent {parent.name}, which keeps other debuggers out"
+dedup_key: "{exe}"
+---
+id: SECURITY_SERVICE_CRASHED
+name: Security program crashed
+description: >
+  A program that protects or monitors this machine crashed. An attacker may
+  have caused it, because afterwards nobody is watching. It can also be an
+  ordinary error; make sure that the program is running again.
+severity: high
+mitre: [T1211, T1687]
+event: exit
+detection:
+  crash:
+    signal: [4, 6, 7, 8, 11]
+    name|re: '^(auditd|audisp.*|rsyslogd|syslog-ng|systemd-journal.*|clamd|freshclam|falco|tetragon|osqueryd|wazuh.*|ossec.*|fail2ban.*|snort|suricata|zeek|aide|tripwire|falcon-sensor|mdatp|wdavdaemon|sentinel.*|cbagentd|elastic-agent|auditbeat|apparmor.*|setroubleshootd)$'
+  condition: crash
+message: "{name}({pid}) was killed by signal {signal}"
+dedup_key: "{name}"
+---
+id: DOWNGRADE_TO_WEAK_VERSION
+name: Older or weaker version forced
+description: >
+  A command installs an older version of a package or insists on outdated
+  encryption. Old versions contain known holes that an attacker can then use.
+  People also do this to work around an error or to reach an old device.
+severity: medium
+mitre: [T1689]
+event: exec
+detection:
+  old:
+    - name|re: '^(apt|apt-get|aptitude)$'
+      cmdline|re: '--allow-downgrades|--force-yes'
+    - name|re: '^(dnf|yum|zypper)$'
+      cmdline|re: '\bdowngrade\b|--oldpackage'
+    - name: rpm
+      cmdline|re: '--oldpackage'
+    - name: dpkg
+      cmdline|re: '--force-downgrade'
+    - name: curl
+      cmdline|re: '\s(-2|-3|--sslv[23]|--tls-max\s+1\.[01]|--ciphers\s+\S*(NULL|EXPORT|RC4|SECLEVEL=0))(\s|$)'
+    - name: openssl
+      cmdline|re: 's_(client|server)\b.*-(ssl[23]|tls1|tls1_1)(\s|$)'
+    - name|re: '^(ssh|scp|sftp|sshd)$'
+      cmdline|re: '(KexAlgorithms|Ciphers|HostKeyAlgorithms|MACs|PubkeyAcceptedKeyTypes|PubkeyAcceptedAlgorithms)[= ]\+?\S*(diffie-hellman-group1-|3des|arcfour|ssh-dss|hmac-md5)'
+    - cmdline|re: '\bupdate-crypto-policies\s+--set\s+LEGACY'
+  condition: old
 message: "{cmdline}"

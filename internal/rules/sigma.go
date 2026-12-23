@@ -31,6 +31,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/perch/perch/internal/detect"
+	"github.com/perch/perch/internal/mitre"
 	"github.com/perch/perch/internal/syscalls"
 )
 
@@ -274,7 +275,7 @@ func compileSigma(s sigmaSpec, opts SigmaOptions) (*Rule, error) {
 	}
 	for _, t := range s.Tags {
 		if m := attackTag.FindStringSubmatch(strings.ToLower(t)); m != nil {
-			r.meta.MITRE = append(r.meta.MITRE, strings.ToUpper(m[1]))
+			r.meta.MITRE = mitre.CanonicalAll(append(r.meta.MITRE, m[1]))
 		}
 	}
 
@@ -336,6 +337,7 @@ func compileSigma(s sigmaSpec, opts SigmaOptions) (*Rule, error) {
 		r.selections = append(r.selections, selection{{implicit}})
 		cond = condAnd{condRef(len(r.selections) - 1), cond}
 	}
+	quickFirst(cond, r.selections)
 	r.cond = cond
 	kinds := []string{kind}
 	if audit != nil {

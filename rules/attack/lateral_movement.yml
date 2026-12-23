@@ -66,3 +66,96 @@ detection:
   condition: rce
 message: "{cmdline}"
 dedup_key: "{ppid}"
+---
+id: VNC_SESSION
+name: Remote control over VNC
+description: >
+  This machine offered its screen over VNC, or a program connected to the
+  screen of another one. VNC is often badly protected, which makes it popular
+  with intruders. Expected if you use remote desktops here.
+severity: medium
+mitre: [T1021.005]
+event: net
+detection:
+  port:
+    - dir: listen
+      src_port|gte: 5900
+      src_port|lte: 5910
+      src_loopback: false
+    - dir: connect
+      dst_port|gte: 5900
+      dst_port|lte: 5910
+      dst_loopback: false
+  condition: port
+message: "{name} {dir} VNC ({src}:{src_port}, {dst}:{dst_port})"
+dedup_key: "{name}|{dir}|{dst}"
+---
+id: TERMINAL_SESSION_HIJACKED
+name: Terminal session of someone else taken over
+description: >
+  A command attached to a running terminal session or pulled a program into
+  another terminal. An intruder can continue the session of an administrator
+  this way, without a password. Harmless if it was your own session.
+severity: high
+mitre: [T1563, T1563.001]
+event: exec
+detection:
+  steal:
+    - name|re: '^(reptyr|ttysnoop|conspy|injcode|neercs|ttyecho)$'
+    - name: screen
+      cmdline|re: '\s-(x|S)?r?\s*[a-z_][\w-]*/'
+    - name: tmux
+      cmdline|re: '-S\s*/tmp/tmux-[0-9]+/\S+\s+(a|at|attach|attach-session|send-keys|capture-pane)'
+    - cmdline|re: 'ControlPath[= ]\S*(/home/|/root/|/tmp/).*\s-O\s*(check|forward|proxy)|ssh\s+-S\s*(/home/|/root/|/tmp/)\S+'
+  condition: steal
+message: "{user} ran {cmdline}"
+---
+id: SHARED_FOLDER_PROGRAM_WRITTEN
+name: Program or script placed in a shared folder
+description: >
+  A program or script was written into a folder that other computers use. If it
+  is harmful, it spreads to everyone who opens it. Expected if you share
+  software like this.
+severity: medium
+mitre: [T1080]
+paths:
+  - {prefix: /srv/samba/, write_only: true}
+  - {prefix: /srv/nfs, write_only: true}
+  - {prefix: /srv/share, write_only: true}
+  - {prefix: /srv/smb/, write_only: true}
+  - {prefix: /srv/ftp/, write_only: true}
+  - {prefix: /var/lib/samba/sysvol/, write_only: true}
+  - {prefix: /var/lib/samba/usershares/, write_only: true}
+  - {prefix: /exports/, write_only: true}
+  - {prefix: /export/, write_only: true}
+  - {prefix: /var/nfs/, write_only: true}
+  - {prefix: '/run/user/*/gvfs/', write_only: true}
+event: file
+detection:
+  write:
+    write: true
+  program:
+    - path|re: '(?i)\.(sh|py|pl|rb|js|elf|bin|run|so|exe|dll|bat|cmd|ps1|vbs|scr|lnk|hta|jar|desktop|deb|rpm|AppImage)$'
+    - path2|re: '(?i)\.(sh|py|pl|rb|js|elf|bin|run|so|exe|dll|bat|cmd|ps1|vbs|scr|lnk|hta|jar|desktop|deb|rpm|AppImage)$'
+  remove:
+    op: unlink
+  condition: write and program and not remove
+message: "{name} {op} {path} {path2}"
+dedup_key: "{path}"
+---
+id: SERVICE_CRASHED
+name: Network service crashed
+description: >
+  A program that is reachable over the network crashed. A failed or successful
+  attack on a security hole often looks like this. Ordinary programming errors
+  cause it as well; if it repeats, look at the logs of the service.
+severity: medium
+mitre: [T1210, T1499.004, T1190]
+event: exit
+detection:
+  crash:
+    signal: [4, 6, 7, 8, 11]
+    name|re: '^(nginx|apache2?|httpd|lighttpd|caddy|haproxy|php-fpm.*|smbd|nmbd|rpcbind|rpc\..*|nfsd|named|dnsmasq|unbound|vsftpd|proftpd|exim4?|postfix|master|smtpd|dovecot.*|postgres|mysqld|mariadbd|redis-server|mongod|memcached|cupsd|cups-browsed|avahi-daemon|snmpd|squid|openvpn|charon|slapd|ntpd|chronyd|rsyncd?|dockerd|containerd|kubelet|java|node)$'
+  condition: crash
+message: "{name}({pid}) was killed by signal {signal}"
+dedup_key: "{name}"

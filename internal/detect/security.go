@@ -85,7 +85,7 @@ type rawSocketRule struct{}
 
 func (rawSocketRule) Meta() Meta {
 	return Meta{ID: "RAW_SOCKET", Name: "Raw network socket (sniffing or forged packets)", Severity: SevMedium,
-		MITRE: []string{"T1040"}}
+		MITRE: []string{"T1040", "T1205.002"}}
 }
 
 func (rawSocketRule) OnSecurity(c *Ctx, e *event.Security) *Finding {

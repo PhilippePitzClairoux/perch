@@ -75,7 +75,7 @@ description: >
   the host forwarding or retaining logs. (auditd config is covered by
   AUDIT_CONFIG_WRITE.)
 severity: medium
-mitre: [T1562.006]
+mitre: [T1685]
 paths:
   - {prefix: /etc/rsyslog.conf, write_only: true}
   - {prefix: /etc/rsyslog.d/, write_only: true}

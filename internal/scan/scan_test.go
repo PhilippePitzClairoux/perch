@@ -2,6 +2,7 @@ package scan
 
 import (
 	"context"
+	"github.com/perch/perch/internal/event"
 	"os"
 	"path/filepath"
 	"strings"
@@ -92,7 +93,7 @@ func TestSweepAndWorkers(t *testing.T) {
 	var mu sync.Mutex
 	var got []Result
 	s.Start(ctx, func(r Result) { mu.Lock(); got = append(got, r); mu.Unlock() })
-	s.SubmitExec(uint32(os.Getpid()), "test", "", nil)
+	s.SubmitExec(&event.Exec{Header: event.Header{PID: uint32(os.Getpid()), Comm: "test"}})
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		mu.Lock()

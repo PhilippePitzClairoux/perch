@@ -83,3 +83,148 @@ detection:
     cmdline|re: '\s(-b|--bytes|-C|--line-bytes)\s*\S+.*(/tmp|/dev/shm|/var/tmp)/|(/tmp|/dev/shm|/var/tmp)/\S+\.(tar|tgz|gz|zip|7z|rar|xz|zst)'
   condition: split
 message: "{cmdline}"
+---
+id: EXFIL_OVER_OTHER_RADIO
+name: Data sent over Bluetooth or a mobile connection
+description: >
+  A command sent something over Bluetooth, or switched on a wireless or modem
+  connection. This bypasses the monitored network. Harmless if you connected
+  headphones or a phone.
+severity: medium
+mitre: [T1011.001, T1011]
+event: exec
+detection:
+  bt:
+    - name|re: '^(obexftp|obexctl|obexpushd|obex_push|bluetooth-sendto|rfcomm|ussp-push|l2ping)$'
+    - name: hcitool
+      args: [scan, cc, lescan, lecc]
+    - name|re: '^(pppd|wvdial|mmcli|qmicli)$'
+      cmdline|re: 'connect|/dev/(tty|rfcomm|cdc)'
+    - name: rfkill
+      args: [unblock]
+    - name: nmcli
+      cmdline|re: '\br(adio)?\s+(wwan|all|wifi)\s+on\b|\btype\s+(bluetooth|gsm|cdma)\b'
+  condition: bt
+message: "{cmdline}"
+---
+id: SCHEDULED_UPLOAD
+name: Scheduled job sends data out
+description: >
+  A job that runs automatically uploaded something or copied it to another
+  machine. Malware sends stolen data regularly like this. Backups are the most
+  common harmless reason; check the destination.
+severity: medium
+mitre: [T1020, T1029]
+event: exec
+detection:
+  job:
+    ancestors.name|re: '^(cron|crond|CRON|atd|anacron|fcron)$'
+  up:
+    - name: curl
+      cmdline|re: '\s(-T|--upload-file|-F|--form|-d|--data\S*)[= ]?\s*\S*@|\s(-T|--upload-file)\s'
+    - name: wget
+      cmdline|re: '--(post|body)-(file|data)'
+    - name|re: '^(scp|rsync|sftp)$'
+      cmdline|re: '\s([\w.-]+@)?[\w.-]+:\S*\s*$|rsync://'
+    - name|re: '^(rclone|nc|ncat|ftp|lftp|ncftpput|s3cmd|azcopy|gsutil)$'
+  condition: job and up
+message: "{cmdline}"
+---
+id: ENCRYPTED_COPY_TO_INTERNET
+name: Files copied to another machine over an encrypted connection
+description: >
+  A command copied files to another machine with scp, rsync or a similar tool.
+  Because the connection is encrypted, nobody can see what is leaving. This is
+  also the usual way to copy files to a server.
+severity: low
+mitre: [T1048.002]
+event: exec
+detection:
+  copy:
+    name|re: '^(scp|rsync|pscp|sshpass|croc|magic-wormhole|wormhole|ffsend)$'
+    cmdline|re: '\s([\w.-]+@)?[\w-]+(\.[\w-]+)+:\S*\s*$|\bcroc\s+(--\S+\s+)*send\b|\bwormhole\s+(send|tx)\b|\bffsend\s+upload\b'
+  local:
+    cmdline|re: '[@\s](127\.0\.0\.1|10\.[0-9.]+|192\.168\.[0-9.]+|172\.(1[6-9]|2[0-9]|3[01])\.[0-9.]+|\S+\.(local|lan|internal|home)):\S*\s*$'
+  condition: copy and not local
+message: "{cmdline}"
+---
+id: FILES_COPIED_TO_USB
+name: Files copied to a USB stick or external disk
+description: >
+  Files were written to a removable medium. Someone may be carrying data out,
+  or preparing a stick that infects other machines. In most cases it is an
+  ordinary copy or backup.
+severity: low
+mitre: [T1052.001, T1092]
+paths:
+  - {prefix: /media/, write_only: true}
+  - {prefix: /run/media/, write_only: true}
+event: file
+detection:
+  write:
+    write: true
+  system:
+    name|re: '^(udisksd|systemd.*|gvfsd-trash|gvfs-udisks2.*|tracker-.*|baloo.*|localsearch.*)$'
+  condition: write and not system
+threshold: {count: 5, window: 60s, group_by: [pid]}
+message: "{name} wrote files to {path} and others ({cmdline})"
+---
+id: EXFIL_TO_CODE_REPOSITORY
+name: Data uploaded to a code hosting service
+description: >
+  A command uploaded something to GitHub, GitLab or a similar service, or
+  created a new project there. Recent malware publishes stolen keys in new
+  projects of its victims. For developers this is daily work.
+severity: low
+mitre: [T1567.001]
+event: exec
+detection:
+  up:
+    - name: git
+      cmdline|re: '\spush\b.*https?://\S+:\S+@|\spush\s+(-\S+\s+)*https?://'
+    - name: gh
+      cmdline|re: '\b(repo\s+create|gist\s+create|release\s+upload)\b'
+    - name: glab
+      cmdline|re: '\b(repo|snippet)\s+create\b'
+    - name|re: '^(curl|wget|python[0-9.]*)$'
+      cmdline|re: '(?i)(api\.github\.com/(user/repos|gists|repos/\S+/(contents|releases))|uploads\.github\.com|/api/v4/(projects|snippets))\S*.*(-d|--data|-X\s*(POST|PUT)|--post)|(-d|--data|-X\s*(POST|PUT)|--post).*(api\.github\.com/(user/repos|gists|repos/\S+/(contents|releases))|uploads\.github\.com|/api/v4/(projects|snippets))'
+  condition: up
+message: "{cmdline}"
+---
+id: EXFIL_TO_PASTE_SITE
+name: Data uploaded to a paste or file sharing site
+description: >
+  A command uploaded something to a public site for sharing texts or files.
+  Stolen data leaves unnoticed like this, and may be visible to everyone. Some
+  people share logs with helpers this way.
+severity: high
+mitre: [T1567.003]
+event: exec
+detection:
+  up:
+    cmdline|re: '(?i)\b(curl|wget|nc|ncat|python[0-9.]*)\b.*(\s-(T|F|d)\s*|--(upload-file|form|data\S*|post-(file|data))[= ]|\|).*'
+  # What is given to these services, not what is fetched from them.
+  site:
+    cmdline|re: '(?i)(pastebin\.com/api|paste\.ee|hastebin|rentry\.co|transfer\.sh|file\.io|0x0\.st|temp\.sh|bashupload|catbox\.moe|gofile\.io|termbin\.com|ix\.io|sprunge\.us|paste\.rs|dpaste|oshi\.at|x0\.at|envs\.sh|tmpfiles\.org)'
+  nc:
+    name|re: '^(nc|ncat|netcat)$'
+    cmdline|re: '(?i)termbin\.com'
+  tool:
+    name|re: '^(pastebinit|wgetpaste|fpaste|pbincli)$'
+  condition: (up and site) or nc or tool
+message: "{cmdline}"
+---
+id: EXFIL_OVER_WEBHOOK
+name: Data sent to a webhook
+description: >
+  A command sent something to a webhook, an address that passes messages on to
+  a chat or a stranger's collection page. Malware reports stolen data like
+  this. Scripts that report their result to a chat do the same.
+severity: medium
+mitre: [T1567.004, T1102.003]
+event: exec
+detection:
+  hook:
+    cmdline|re: '(?i)discord(app)?\.com/api/(v[0-9]+/)?webhooks/|hooks\.slack\.com/|\.webhook\.office\.com|webhook\.site|requestbin|pipedream\.net|hookbin\.com|api\.telegram\.org/bot\S+/send|\.oast\.(fun|pro|live|site|online|me)|interact\.sh|burpcollaborator\.net|canarytokens\.com|beeceptor\.com|requestcatcher\.com'
+  condition: hook
+message: "{cmdline}"

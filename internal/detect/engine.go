@@ -59,6 +59,9 @@ type Finding struct {
 	Message string
 	// Severity overrides the rule default when non-zero.
 	Severity Severity
+	// MITRE names the techniques seen if the rule covers several (default:
+	// all of the rule).
+	MITRE []string
 	// Key distinguishes findings for deduplication (default: pid).
 	Key     string
 	Details map[string]any
@@ -104,6 +107,9 @@ type Ctx struct {
 	PrevKnown bool
 	// Hostnames returns the names an address was resolved from (may be nil).
 	Hostnames func(netip.Addr) []string
+	// Fields is where the YAML rules keep what they looked up for this event,
+	// so that it is done once and not by every rule.
+	Fields any
 }
 
 // Alert is a fired detection.
@@ -148,6 +154,8 @@ type Engine struct {
 	rules  []Rule
 	minSev Severity
 	dedup  time.Duration
+	// disabled holds the upper-case ids of rules that must not fire.
+	disabled map[string]bool
 	// byType lists, per event type, the rules that handle it.
 	byType [event.TypeSecurity + 1][]handler
 
@@ -200,6 +208,8 @@ func NewEngine(procs *proc.Table, opts Options) *Engine {
 		dedup:  opts.Dedup,
 		seen:   make(map[string]time.Time),
 		alerts: make(chan Alert, 1024),
+
+		disabled: disabled,
 	}
 	var all []Rule
 	if !opts.NoBuiltin {
@@ -315,6 +325,9 @@ func (e *Engine) Handle(ev event.Event) {
 
 // Raise emits an alert produced outside the event path (e.g. periodic checks).
 func (e *Engine) Raise(m Meta, f *Finding, h *event.Header) {
+	if e.disabled[strings.ToUpper(m.ID)] {
+		return
+	}
 	e.fire(m, f, h, nil)
 }
 
@@ -325,6 +338,9 @@ func (e *Engine) fire(m Meta, f *Finding, h *event.Header, ev event.Event) {
 	}
 	if sev < e.minSev {
 		return
+	}
+	if len(f.MITRE) > 0 {
+		m.MITRE = f.MITRE
 	}
 
 	key := f.Key

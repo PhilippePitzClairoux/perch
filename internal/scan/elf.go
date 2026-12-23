@@ -17,6 +17,10 @@ type Traits struct {
 	NoSection bool   `json:"no_sections,omitempty"` // ELF without section headers
 	Static    bool   `json:"static,omitempty"`
 	IMASigned bool   `json:"ima_signed,omitempty"` // security.ima carries a signature
+	// Overlay is the size of the data after the end of the program, which the
+	// kernel ignores. Padding is set if it is nothing but filling.
+	Overlay int64 `json:"overlay,omitempty"`
+	Padding bool  `json:"padding,omitempty"`
 }
 
 // imageTraits reads the ELF header and the first pages of f.
@@ -43,6 +47,10 @@ func imageTraits(f *os.File, size int64) Traits {
 				t.Static = false
 			}
 		}
+		if end := imageEnd(ef, head); end > 0 && end < size {
+			t.Overlay = size - end
+			t.Padding = isFilling(f, end, size)
+		}
 		ef.Close()
 	}
 	buf := make([]byte, 1)
@@ -51,6 +59,45 @@ func imageTraits(f *os.File, size int64) Traits {
 		t.IMASigned = n > 0 && (buf[0] == 0x03 || buf[0] == 0x05)
 	}
 	return t
+}
+
+// imageEnd returns where the last part of the ELF file f ends. head is its
+// beginning.
+func imageEnd(f *elf.File, head []byte) int64 {
+	var end uint64
+	for _, p := range f.Progs {
+		end = max(end, p.Off+p.Filesz)
+	}
+	for _, s := range f.Sections {
+		if s.Type != elf.SHT_NOBITS {
+			end = max(end, s.Offset+s.FileSize)
+		}
+	}
+	// The table of section headers usually comes last.
+	if f.Class == elf.ELFCLASS64 && len(head) >= 64 {
+		end = max(end, f.ByteOrder.Uint64(head[0x28:])+uint64(f.ByteOrder.Uint16(head[0x3a:]))*uint64(f.ByteOrder.Uint16(head[0x3c:])))
+	} else if f.Class == elf.ELFCLASS32 && len(head) >= 52 {
+		end = max(end, uint64(f.ByteOrder.Uint32(head[0x20:]))+uint64(f.ByteOrder.Uint16(head[0x2e:]))*uint64(f.ByteOrder.Uint16(head[0x30:])))
+	}
+	if end > 1<<62 {
+		return 0
+	}
+	return int64(end)
+}
+
+// isFilling samples f between from and to and reports whether each sample
+// repeats a single byte.
+func isFilling(f *os.File, from, to int64) bool {
+	const samples = 16
+	buf := make([]byte, 4096)
+	step := max((to-from)/samples, int64(len(buf)))
+	for off := from; off < to; off += step {
+		n, _ := f.ReadAt(buf[:min(int64(len(buf)), to-off)], off)
+		if n == 0 || bytes.Count(buf[:n], buf[:1]) != n {
+			return false
+		}
+	}
+	return true
 }
 
 func tailContains(f *os.File, size int64, needle []byte) bool {

@@ -247,3 +247,277 @@ detection:
   condition: tool and not interactive and not monitoring
 message: "{cmdline} (parent {parent.name})"
 dedup_key: "{ppid}"
+---
+id: WINDOW_DISCOVERY
+name: Open windows listed
+description: >
+  A command listed the windows that are open on the screen. It tells an
+  intruder what someone is working on and which security programs are running.
+  Desktop scripts and window managers use the same commands.
+severity: low
+mitre: [T1010]
+event: exec
+detection:
+  list:
+    - name: wmctrl
+      cmdline|re: '\s-\w*[lmp]'
+    - name: xdotool
+      args: [search, getactivewindow, getwindowname, getwindowfocus]
+    - name|re: '^(xwininfo|xlsclients|lswt)$'
+    - name: xprop
+      cmdline|re: '_NET_(CLIENT_LIST|ACTIVE_WINDOW)|WM_NAME'
+    - name|re: '^(swaymsg|hyprctl)$'
+      args: [get_tree, clients, activewindow]
+  condition: list
+message: "{cmdline}"
+dedup_key: "{ppid}|{name}"
+---
+id: INTERNET_CONNECTION_CHECK
+name: Script checks whether the internet is reachable
+description: >
+  A script contacted a well-known address only to see whether the internet can
+  be reached. Malware does this before it calls its server. So do many honest
+  scripts, and people who look for a network problem.
+severity: info
+mitre: [T1016.001]
+event: exec
+detection:
+  probe:
+    - name|re: '^(ping|ping6|fping|traceroute|tracepath|mtr)$'
+      cmdline|re: '\s(8\.8\.8\.8|8\.8\.4\.4|1\.1\.1\.1|1\.0\.0\.1|9\.9\.9\.9|(www\.)?(google|bing|cloudflare|baidu|yahoo|microsoft)\.com)(\s|$)'
+    - name|re: '^(curl|wget)$'
+      cmdline|re: 'generate_204|connectivitycheck|msftconnecttest|detectportal|captive\.apple\.com|(https?://)?(www\.)?(google|bing|baidu)\.com/?(\s|$)'
+  condition: probe
+message: "{cmdline}"
+dedup_key: "{ppid}"
+---
+id: DOMAIN_DISCOVERY
+name: Users or groups of a domain listed
+description: >
+  A command listed the users, groups or computers of a central directory such
+  as Active Directory. An intruder looks for accounts with many rights there.
+  Administrators use the same commands.
+severity: medium
+mitre: [T1087.002, T1069.002]
+event: exec
+detection:
+  list:
+    - name|re: '^(ldapsearch|ldapdomaindump|windapsearch.*|enum4linux(-ng)?(\.py|\.pl)?|bloodhound-python|adidnsdump|rusthound.*)$'
+    - name: wbinfo
+      cmdline|re: '\s(-u|-g|--domain-users|--domain-groups|--user-groups|-r)\b'
+    - name: samba-tool
+      cmdline|re: '\b(user|group|computer)\s+(list|listmembers|show)\b'
+    - name: net
+      cmdline|re: '\b(ads|rpc)\s+(user|group|search|info)\b'
+    - name: ipa
+      args|re: '^(user|group|host|sudorule|hbacrule)-(find|show)$'
+    - name: rpcclient
+      cmdline|re: 'enumdom(users|groups)|querydispinfo|queryuser'
+    - cmdline|re: '(?i)\b(impacket-)?(getadusers|lookupsid|samrdump|findDelegation|GetADComputers)(\.py)?\b|\bbloodhound(\.py)?\b|\b(nxc|netexec|crackmapexec)\b.*--(users|groups|rid-brute|computers)'
+  condition: list
+message: "{cmdline}"
+---
+id: NETWORK_SHARE_DISCOVERY
+name: Shared folders in the network searched
+description: >
+  A command looked for shared folders on other computers. Intruders search
+  them for passwords and documents. Also used to connect to a file server.
+severity: medium
+mitre: [T1135]
+event: exec
+detection:
+  list:
+    - name: smbclient
+      cmdline|re: '\s(-L|--list)\b'
+    - name|re: '^(smbmap|nbtscan|nmblookup|smbtree|showmount|smbget|enum4linux(-ng)?|manspider)$'
+    - cmdline|re: '(?i)\b(nxc|netexec|crackmapexec)\b.*--shares|\bsmb-enum-shares\b|\bnfs-showmount\b|\bsnaffler\b'
+    - name: rpcclient
+      cmdline|re: 'netshareenum'
+  condition: list
+message: "{cmdline}"
+---
+id: SHARE_SWEEP
+name: File sharing contacted on many machines
+description: >
+  One process contacted the file sharing service of at least ten machines
+  within a minute. Worms and ransomware spread like this. Inventory and
+  monitoring tools do it too.
+severity: high
+mitre: [T1135, T1210]
+event: net
+detection:
+  smb:
+    dir: connect
+    dst_port: [445, 139, 2049, 111]
+  condition: smb
+threshold: {count: 10, window: 60s, group_by: [pid], distinct: dst}
+message: "{name} contacted file sharing on {count} machines within a minute"
+---
+id: HARDWARE_DISCOVERY
+name: Connected devices listed
+description: >
+  A command listed the devices in or attached to this machine. It helps an
+  intruder to find cameras, USB sticks and signs of a virtual machine.
+  Everyone who looks for a driver runs the same commands.
+severity: info
+mitre: [T1120]
+event: exec
+detection:
+  list:
+    - name|re: '^(lsusb|lspci|lshw|hwinfo|usb-devices|lsinput|lsscsi|inxi|hw-probe|lsgpio|bluetoothctl)$'
+    - name: udevadm
+      args: [monitor]
+  system:
+    ancestors.name|re: '^(systemd-udevd|dpkg|apt|apt-get|rpm|dnf|yum|os-prober|update-grub.*|update-initramf.*|dracut.*|ubuntu-drivers|fwupd|sosreport|landscape-.*)$'
+  condition: list and not system
+message: "{cmdline}"
+dedup_key: "{ppid}|{name}"
+---
+id: DRIVER_DISCOVERY
+name: Kernel modules listed
+description: >
+  A command listed the loaded drivers and kernel modules. An intruder looks
+  for vulnerable ones, or for security software. Also normal when someone
+  solves a hardware problem.
+severity: info
+mitre: [T1652]
+event: exec
+detection:
+  list:
+    - name|re: '^(lsmod|modinfo|kmod)$'
+    - cmdline|re: '\b(cat|less|grep|awk|head)\b.*/proc/modules\b|/sys/module/?(\s|$)'
+  system:
+    ancestors.name|re: '^(systemd-udevd|dkms|dpkg|apt|apt-get|rpm|dnf|yum|update-grub.*|update-initramf.*|dracut.*|mkinitcpio|docker.*|kubelet|sosreport)$'
+  condition: list and not system
+message: "{cmdline}"
+dedup_key: "{ppid}|{name}"
+---
+id: STORAGE_DISCOVERY
+name: Disks and partitions listed
+description: >
+  A command listed disks and partitions. Ransomware does this to find
+  everything it can encrypt, and thieves to find data. It is an everyday
+  command for administrators.
+severity: info
+mitre: [T1680]
+event: exec
+detection:
+  list:
+    - name|re: '^(lsblk|blkid|findmnt|pvs|vgs|lvs|pvdisplay|vgdisplay|lvdisplay|duf)$'
+    - name|re: '^(fdisk|sfdisk|parted|gdisk|sgdisk)$'
+      cmdline|re: '\s(-l|--list|print|-p)(\s|$)'
+    - cmdline|re: '\b(cat|less|grep)\b.*/proc/(partitions|mounts|diskstats)\b'
+  system:
+    ancestors.name|re: '^(systemd-udevd|udisksd|dpkg|apt|apt-get|rpm|dnf|yum|os-prober|update-grub.*|grub-.*|update-initramf.*|dracut.*|mkinitcpio|kubelet|sosreport|snapd)$'
+  condition: list and not system
+message: "{cmdline}"
+dedup_key: "{ppid}|{name}"
+---
+id: TIME_AND_LANGUAGE_DISCOVERY
+name: Time zone or language of the system looked up
+description: >
+  A command asked for the time zone or language. Malware checks them to find
+  out in which country it is, and leaves some countries alone. Login scripts
+  and settings programs ask as well.
+severity: info
+mitre: [T1614.001, T1124]
+event: exec
+detection:
+  ask:
+    - name|re: '^(timedatectl|localectl|hwclock)$'
+    - name: locale
+      argc: 1
+    - cmdline|re: '\b(cat|head|grep|readlink)\b.*/etc/(timezone|localtime|default/locale|locale\.conf|default/keyboard|vconsole\.conf)\b'
+    - name|re: '^(setxkbmap|xkb-switch)$'
+      args: [-query, --query, -print, -p]
+  system:
+    ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|cloud-init|ansible.*|puppet|systemd-udevd)$'
+  condition: ask and not system
+message: "{cmdline}"
+dedup_key: "{ppid}|{name}"
+---
+id: LOGS_SEARCHED
+name: Login records or system logs searched
+description: >
+  A command searched the logs for logins, passwords or addresses. An intruder
+  learns from them who logs in and from where, and whether they were noticed.
+  Administrators read logs all the time.
+severity: low
+mitre: [T1654]
+event: exec
+detection:
+  files:
+    name|re: '^(cat|grep|egrep|zgrep|zcat|rg|awk|sed|tail|head|less|more|strings|cp|tar|scp)$'
+    cmdline|re: '/var/log/(\*|auth\.log|secure|audit|syslog|messages|wtmp|btmp|lastlog|faillog|apache2|nginx|httpd|mysql|postgresql)'
+  tools:
+    - name|re: '^(lastb|lastlog|faillog|utmpdump|ausearch|aureport)$'
+    - name: journalctl
+      cmdline|re: '(?i)ssh|sudo|_UID=|passw|auth|perch|--grep|-g\s'
+  condition: files or tools
+message: "{cmdline}"
+dedup_key: "{ppid}|{name}"
+---
+id: VIRTUAL_MACHINE_DISCOVERY
+name: Virtual machines on this host listed
+description: >
+  A command listed the virtual machines that run here. Ransomware does this
+  before it stops and encrypts them. Also an everyday command for people who
+  manage virtual machines.
+severity: low
+mitre: [T1673]
+event: exec
+detection:
+  list:
+    - name: virsh
+      cmdline|re: '\b(list|dominfo|domblklist|domifaddr|net-list|vol-list|pool-list|dumpxml)\b'
+    - name|re: '^(VBoxManage|vboxmanage)$'
+      cmdline|re: '\b(list|showvminfo)\b'
+    - name|re: '^(qm|pct|vim-cmd|esxcli|vmrun|lxc|incus|multipass|xl)$'
+      cmdline|re: '\b(list|getallvms|vm\s+process)\b'
+    - name|re: '^(govc|virt-top|virt-ls)$'
+  condition: list
+message: "{cmdline}"
+---
+id: BROWSER_DATA_DISCOVERY
+name: Bookmarks or history of a browser read
+description: >
+  A program other than the browser read its bookmarks, history or settings.
+  They tell an intruder which banks, clouds and internal websites someone
+  uses. Backups and desktop search read these files too.
+severity: medium
+mitre: [T1217]
+paths:
+  - {prefix: '/home/*/.config/google-chrome/'}
+  - {prefix: '/home/*/.config/chromium/'}
+  - {prefix: '/home/*/.config/BraveSoftware/'}
+  - {prefix: '/home/*/.config/microsoft-edge/'}
+  - {prefix: '/home/*/.mozilla/firefox/'}
+event: file
+detection:
+  data:
+    path|re: '/(Bookmarks|History|Preferences|Top Sites|Web Data|places\.sqlite|prefs\.js|formhistory\.sqlite|bookmarkbackups)$'
+  read:
+    write: false
+  owner:
+    name|re: '(?i)^(firefox.*|chrome.*|chromium.*|google-chrome.*|brave.*|msedge.*|microsoft-edge.*|Web Content|Isolated.*|perch|bleachbit|rsync|borg|restic|duplicity|deja-dup|tracker-.*|baloo.*|localsearch.*|gnome-shell.*|xdg-.*)$'
+  condition: data and read and not owner
+message: "{name} read {path}"
+dedup_key: "{pid}"
+---
+id: BACKUP_SOFTWARE_DISCOVERY
+name: Search for backup programs
+description: >
+  A command looked for backup programs or their settings. Ransomware removes
+  backups before it encrypts, so that you have to pay. Administrators look for
+  them too.
+severity: medium
+mitre: [T1518.002]
+event: exec
+detection:
+  search:
+    name|re: '^(grep|egrep|pgrep|find|locate|plocate|ps|systemctl|dpkg|rpm|which|ls)$|^(ba|da|z)?sh$'
+    cmdline|re: '(?i)\b(ps\s|pgrep|systemctl\s|dpkg\s+-l|rpm\s+-q|find\s+/|locate|which|ls\s|grep).*\b(veeam\w*|bacula\S*|bareos\S*|rsnapshot|duplicity|borg(backup|matic)?|restic|amanda|urbackup\S*|commvault|netbackup|acronis\S*|rubrik\S*|cohesity|backuppc|timeshift|kopia|proxmox-backup\S*)\b'
+  run:
+    cmdline|re: '(?i)systemctl\s+(start|restart|enable)|ls\s.*\.(log|gz)\b'
+  condition: search and not run
+message: "{cmdline}"

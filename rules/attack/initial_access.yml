@@ -75,3 +75,140 @@ detection:
     user: [git, gitlab, gitea, forgejo, ansible, backup, nagios, zabbix]
   condition: login and sys and not allowed
 message: "SSH shell for system account {user} (uid {uid})"
+---
+id: BROWSER_OR_MAIL_SPAWNED_SHELL
+name: Browser, mail or office program started a shell or script
+description: >
+  A web browser, mail client, messenger or office program started a shell,
+  script or download tool. This happens when someone opens a harmful link or
+  attachment, or when a website exploits a hole in the program. Opening
+  downloads and links with other programs can also cause it.
+severity: high
+mitre: [T1189, T1203, T1204.001, T1566.001, T1566.002, T1566.003]
+event: exec
+detection:
+  tool:
+    name|re: '^(ba|da|z|k|fi|c|tc)?sh$|^(curl|wget|nc|ncat|netcat|socat|python[0-9.]*|perl|ruby|php[0-9.]*|node|base64|chmod|gcc|xterm|wine[0-9]*|mono|pwsh|osascript)$'
+  app:
+    parent.name|re: '^(firefox(-bin|-esr)?|chrome|chromium(-browser)?|google-chrome.*|brave(-browser)?|msedge|microsoft-edge.*|opera|vivaldi(-bin)?|epiphany(-browser)?|thunderbird(-bin)?|evolution|geary|kmail|claws-mail|sylpheed|soffice(\.bin)?|libreoffice|oosplash|evince|okular|atril|xreader|acroread|zathura|slack|discord|Discord|telegram-desktop|Telegram|signal-desktop|teams.*|zoom|skypeforlinux)$'
+  # Scripts that belong to the system or the program.
+  helper:
+    - argv1|re: '^/(usr|opt|snap|app|nix)/|^/bin/(xdg-|lsb_release|which)'
+    - argv1: -c
+      argv2|re: '^(exec\s+)?"?(/usr/|/opt/|/snap/|xdg-(open|settings|mime|desktop-menu|icon-resource)|lsb_release|command -v|which)\s?[^;&|`$]*$'
+  condition: app and tool and not helper
+message: "{parent.name} started {cmdline}"
+dedup_key: "{ppid}|{name}"
+---
+id: PROGRAM_RUN_FROM_DOWNLOADS
+name: Program run from the downloads or mail folder
+description: >
+  A program or script was started directly from the folder for downloads or
+  mail attachments. Tricking people into this is one of the most common ways
+  to spread malware. Harmless if you know where the file came from.
+severity: medium
+mitre: [T1204.002, T1566.001]
+event: exec
+detection:
+  image:
+    exe|re: '^/(home/[^/]+|root)/(Downloads|Téléchargements|Descargas|Transferências|Scaricati|Pobrane|\.thunderbird|\.cache/(evolution|geary|thunderbird))/|^/tmp/(mozilla_|evolution-|\.?thunderbird)'
+  script:
+    name|re: '^(ba|da|z|k)?sh$|^(python[0-9.]*|perl|ruby|php[0-9.]*|node|java|wine[0-9]*|mono|pwsh)$'
+    argv1|re: '^((/home/[^/]+|/root)/|\./|~/)?(Downloads|Téléchargements|Descargas|Scaricati)/|^/tmp/mozilla_'
+  condition: image or script
+message: "{cmdline}"
+dedup_key: "{exe}|{cmdline}"
+---
+id: PACKAGE_INSTALL_RUNS_SCRIPT
+name: Package installer ran a script of the package
+description: >
+  While a library was installed with npm, pip or a similar tool, it ran a
+  shell or script of its own. Manipulated libraries steal passwords and keys
+  this way. Very many honest packages run such scripts too, for example to
+  compile something.
+severity: low
+mitre: [T1195.001, T1204.005]
+event: exec
+detection:
+  installer:
+    parent.name|re: '^(npm|npx|yarn|pnpm|bun|pip[0-9.]*|pipx|uv|gem|bundle|composer|cargo)$'
+  nodeinstaller:
+    parent.cmdline|re: '\b(npm|yarn|pnpm|npm-cli\.js|npx)\b.*\b(install|ci|i|add|exec|update|rebuild)\b|\bpip[0-9.]*\b.*\binstall\b'
+  script:
+    name|re: '^(ba|da|z)?sh$|^(node|python[0-9.]*|perl|ruby|php|bun|deno)$'
+  condition: (installer or nodeinstaller) and script
+message: "{parent.cmdline} ran {cmdline}"
+dedup_key: "{ppid}|{cmdline}"
+---
+id: WIFI_JOINED_BY_COMMAND
+name: Wi-Fi network joined from the command line
+description: >
+  A command connected this machine to a wireless network. An intruder can use
+  it to reach a network nearby, or to get around monitored connections. People
+  who prefer the command line do this as well.
+severity: low
+mitre: [T1669]
+event: exec
+detection:
+  join:
+    - name: nmcli
+      cmdline|re: '\bd(ev(ice)?)?\s+w(ifi)?\s+(connect|hotspot)|\bconnection\s+add\b.*\bwifi\b'
+    - name: iwctl
+      cmdline|re: '\bconnect\b'
+    - name: iw
+      cmdline|re: '\s(connect|ibss\s+join)\s'
+    - name: iwconfig
+      cmdline|re: '\bessid\b'
+    - name: wpa_supplicant
+      cmdline|re: '(/tmp|/dev/shm|/var/tmp|/home|/root)/'
+  condition: join
+message: "{cmdline}"
+---
+id: DOMAIN_ACCOUNT_LOGIN
+name: Login over SSH with a domain account
+description: >
+  Someone logged in over SSH with an account that is managed centrally, for
+  example in Active Directory. If such an account is stolen, it opens many
+  machines at once. Normal where people log in with domain accounts; look at
+  who and when.
+severity: info
+mitre: [T1078.002]
+event: exec
+detection:
+  login:
+    parent.name|re: '^(sshd|sshd-session)$'
+    name|re: '^(ba|da|z|k|fi|tc|c)?sh$'
+  # sssd and winbind give domain users numbers from 200000 or higher.
+  domain:
+    uid|gte: 200000
+  condition: login and domain
+message: "{user} (uid {uid}) logged in over SSH"
+dedup_key: "{uid}|{ppid}"
+---
+id: SYSTEM_PACKAGE_FETCHES_CODE
+name: System package downloaded something by itself, or was not checked
+description: >
+  While a system package was installed, its script contacted the network, or
+  the check of its signature was switched off. A manipulated package can bring
+  in malware this way. Packages for fonts, drivers and browsers sometimes
+  download their content like this.
+severity: high
+mitre: [T1195.002]
+event: exec
+detection:
+  fetch:
+    name|re: '^(curl|wget|nc|ncat|netcat|socat|aria2c)$'
+    parent.name|re: '^(ba|da|z)?sh$|^(python[0-9.]*|perl)$'
+  installer:
+    ancestors.name|re: '^(dpkg|rpm|dnf|yum|zypper|pacman|apk)$'
+  unchecked:
+    - name|re: '^(apt|apt-get)$'
+      cmdline|re: '--allow-unauthenticated|--allow-insecure-repositories|AllowUnauthenticated=(true|1)'
+    - name|re: '^(dnf|yum|zypper|rpm)$'
+      cmdline|re: '--nogpgcheck|--no-gpg-checks|--nosignature'
+    - name: pacman
+      cmdline|re: 'SigLevel\s*=?\s*Never'
+    - name: apk
+      args: [--allow-untrusted]
+  condition: (fetch and installer) or unchecked
+message: "{cmdline}"

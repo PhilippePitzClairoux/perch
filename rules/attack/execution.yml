@@ -198,7 +198,7 @@ description: >
   This can run files that are not marked as executable or lie on a disk where
   running programs is forbidden. Some portable applications start this way.
 severity: medium
-mitre: [T1202, T1574]
+mitre: [T1218, T1574]
 event: exec
 detection:
   loader:
@@ -249,7 +249,7 @@ description: >
   downloaded or decoded something. Malicious packages attack this way. Many
   honest packages also download a part of themselves.
 severity: high
-mitre: [T1195.002, T1105]
+mitre: [T1195.001, T1204.005, T1105]
 event: exec
 detection:
   installer:
@@ -285,7 +285,7 @@ description: >
   download command. Malware uses this to run in the background as a service.
   Some administration scripts do it too.
 severity: medium
-mitre: [T1569, T1543.002]
+mitre: [T1569.003, T1543.002]
 event: exec
 detection:
   run:
@@ -294,4 +294,266 @@ detection:
     - name: systemctl
       cmdline|re: '\b(start|enable|restart)\b.*(/tmp|/dev/shm|/var/tmp)/'
   condition: run
+message: "{cmdline}"
+---
+id: POWERSHELL_STARTED
+name: PowerShell started
+description: >
+  PowerShell was started. It comes from Windows and is rare on Linux, but
+  attack tools written for it also work here. Expected if an administrator
+  uses it.
+severity: low
+mitre: [T1059.001]
+event: exec
+detection:
+  ps:
+    name|re: '^(pwsh|powershell)(-preview)?$'
+  condition: ps
+message: "{cmdline}"
+---
+id: POWERSHELL_ENCODED_OR_DOWNLOAD
+name: PowerShell runs hidden or downloaded code
+description: >
+  PowerShell was given encoded code, or told to download and run something.
+  Attackers do this to hide what they run. There is rarely a good reason for
+  it on Linux.
+severity: high
+mitre: [T1059.001, T1027.010]
+event: exec
+detection:
+  ps:
+    name|re: '^(pwsh|powershell)(-preview)?$'
+    cmdline|re: '(?i)\s-e(nc|ncodedcommand|c)?\s+[a-z0-9+/=]{16,}|\biex\b|invoke-expression|downloadstring|downloadfile|frombase64string|-w(indowstyle)?\s+hidden'
+  condition: ps
+message: "{cmdline}"
+---
+id: VISUAL_BASIC_EXECUTED
+name: Visual Basic script or macro run
+description: >
+  A Visual Basic script or an office macro was run through Wine, Mono or
+  LibreOffice. Such scripts are a classic way to spread malware by mail.
+  Expected only if you use old Windows scripts or macros.
+severity: medium
+mitre: [T1059.005]
+event: exec
+detection:
+  vb:
+    - cmdline|re: '(?i)\b(wscript|cscript|mshta)(\.exe)?\b|\.(vbs|vbe|vbscript)(\s|"|$)|\bvbnc\b'
+    - name|re: '^(soffice(\.bin)?|libreoffice)$'
+      cmdline|re: '(?i)macro://|vnd\.sun\.star\.script:'
+  condition: vb
+message: "{cmdline}"
+---
+id: LUA_INLINE_OR_TEMP
+name: Lua code run from the command line or a temporary folder
+description: >
+  Lua code was given directly on the command line or run from a temporary
+  folder. Some malware carries Lua scripts because few tools examine them.
+  Editors, games and network tools use Lua too.
+severity: medium
+mitre: [T1059.011]
+event: exec
+detection:
+  lua:
+    name|re: '^(lua(jit)?|texlua)[0-9.-]*$'
+    cmdline|re: '\s-e\s|\s(/tmp|/var/tmp|/dev/shm)/'
+  nmap:
+    cmdline|re: '\bnmap\b.*--script[= ](/tmp|/var/tmp|/dev/shm|\./)'
+  condition: lua or nmap
+message: "{cmdline}"
+---
+id: CONTAINER_API_COMMAND
+name: Command run in a container from a script or over the network
+description: >
+  A command was run inside a container through a remote Docker or Kubernetes
+  service, or by calling its programming interface directly. Whoever controls
+  this service controls the containers. Deployment tools work this way.
+severity: medium
+mitre: [T1059.013, T1609]
+event: exec
+detection:
+  remote:
+    name|re: '^(docker|podman|nerdctl)$'
+    cmdline|re: '\s(-H|--host)[= ]\s*(tcp|ssh|http)://.*\s(exec|run|create)\s'
+  api:
+    name|re: '^(curl|wget|python[0-9.]*)$'
+    cmdline|re: '/containers/(create|[0-9a-zA-Z_.-]+/(exec|start|attach))|/exec/[0-9a-f]+/start|/pods/[^/\s]+/(exec|attach)|:10250/(run|exec)'
+  condition: remote or api
+message: "{cmdline}"
+---
+id: CONTAINER_IMAGE_UNTRUSTED
+name: Container image from an unusual source
+description: >
+  A container image was fetched from a server that is not one of the
+  well-known registries, or without checking the server's identity. The image
+  may contain malware. Expected if your company runs its own registry.
+severity: medium
+mitre: [T1204.003, T1610]
+event: exec
+detection:
+  get:
+    name|re: '^(docker|podman|nerdctl|crictl|ctr|skopeo|buildah)$'
+    cmdline|re: '\s(pull|run|create|copy)\s'
+  registry:
+    args|re: '^(docker://)?(([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}|[0-9]{1,3}(\.[0-9]{1,3}){3}|[a-zA-Z0-9-]+:[0-9]+)(:[0-9]+)?/[a-z0-9._/-]+(:[\w.-]+)?(@sha256:[0-9a-f]+)?$'
+  known:
+    args|re: '^(docker://)?((registry-1\.|index\.)?docker\.io|ghcr\.io|quay\.io|gcr\.io|[a-z0-9.-]+\.gcr\.io|registry\.k8s\.io|k8s\.gcr\.io|mcr\.microsoft\.com|public\.ecr\.aws|[a-z0-9.-]+\.amazonaws\.com|[a-z0-9.-]+\.azurecr\.io|[a-z0-9.-]+\.pkg\.dev|registry\.gitlab\.com|registry\.(access\.)?redhat\.(io|com)|registry\.fedoraproject\.org|registry\.opensuse\.org|registry\.suse\.com|docker\.elastic\.co|dhi\.io|cgr\.dev|nvcr\.io|localhost(:[0-9]+)?)/'
+  insecure:
+    cmdline|re: '--tls-verify=false|--(src|dest)-tls-verify=false|--disable-content-trust(\s|=true)|--insecure-registry'
+  condition: get and (insecure or (registry and not known))
+message: "{cmdline}"
+---
+id: CONTAINER_BUILT_ON_HOST
+name: Container image built on this machine
+description: >
+  A container image was built here. Attackers build their image directly on the
+  machine, because nothing suspicious has to be downloaded. This is everyday
+  work on developer machines and build servers.
+severity: low
+mitre: [T1612]
+event: exec
+detection:
+  build:
+    - name|re: '^(docker|podman|nerdctl)$'
+      cmdline|re: '^\S+\s+(-\S+\s+)*((image|buildx|builder)\s+)?(build|bake)(\s|$)'
+    - name: buildah
+      args: [bud, build, commit]
+    - name|re: '^(kaniko|executor|img)$'
+      cmdline|re: '--dockerfile|--destination'
+  condition: build
+message: "{cmdline}"
+dedup_key: "{cmdline}"
+---
+id: KUBERNETES_JOB_CREATED
+name: Scheduled or one-time job created in Kubernetes
+description: >
+  A job was created in a Kubernetes cluster. An intruder can use one to run
+  their code on all machines, again and again. Also a normal part of running
+  applications there.
+severity: medium
+mitre: [T1053.007]
+event: exec
+detection:
+  job:
+    name|re: '^(kubectl|oc)$'
+    cmdline|re: '\b(create|run|edit|patch|replace)\b.*\b(cronjobs?|cj|jobs?)\b|\brun\b.*--schedule'
+  condition: job
+message: "{cmdline}"
+---
+id: OBFUSCATED_COMMAND
+name: Command written so that it cannot be read
+description: >
+  A command is disguised, for example written backwards, as numbers or with
+  many needless characters. Nobody types this by accident: it is meant to get
+  past people and security tools. A few installers hide their code too.
+severity: high
+mitre: [T1027.010, T1059.004]
+event: exec
+detection:
+  shell:
+    name|re: '^(ba|da|z|k)?sh$|^(python[0-9.]*|perl|busybox)$'
+  trick:
+    - cmdline|re: '\$\{?IFS\}?.*\$\{?IFS\}?|\$\{IFS%\?\?\}'
+    - cmdline|re: '(\\x[0-9a-fA-F]{2}){8,}|(\\[0-7]{3}){8,}|(\\u00[0-9a-fA-F]{2}){8,}'
+    - cmdline|re: '\|\s*rev\s*\|\s*(ba|da|z)?sh\b|\brev\s*<<<.*\|\s*(ba|da|z)?sh\b'
+    - cmdline|re: '\|\s*(xxd\s+(-\w+\s+)*-r|tr\s+\S+\s+\S+|gunzip|zcat|gzip\s+-d\w*|openssl\s+enc\s.*-d\b.*)[^|]*\|\s*(ba|da|z)?sh\b'
+    - cmdline|re: '\beval\s+("?\$\(|`)\s*(echo|printf)\b|\beval\b.*base64'
+    # c''a"t and w\ho\am\i
+    - cmdline|re: '\b[a-z]+(''''|"")[a-z]+(''''|"")[a-z]*\b|\b[a-z]\\[a-z]+\\[a-z]\\?[a-z]'
+    - cmdline|re: '\$\{[A-Za-z_]+:[0-9]+:1\}.*\$\{[A-Za-z_]+:[0-9]+:1\}.*\$\{[A-Za-z_]+:[0-9]+:1\}'
+  condition: shell and trick
+message: "{cmdline}"
+---
+id: INVISIBLE_CHARACTERS_IN_COMMAND
+name: Invisible or reversing characters in a command or file name
+description: >
+  A command or file name contains characters that cannot be seen or that turn
+  the text around, so that "gpj.exe" is shown as "exe.jpg". This is a trick to
+  deceive people about what they run. Texts in Arabic or Hebrew and some emoji
+  may contain such characters legitimately.
+severity: high
+mitre: [T1027.018, T1036.002]
+event: exec
+detection:
+  # Direction overrides, tag characters, zero-width characters next to Latin
+  # letters, variation selector runs and Hangul fillers.
+  hidden:
+    cmdline|re: '[\x{202A}-\x{202E}\x{2066}-\x{2069}\x{E0000}-\x{E007F}\x{3164}\x{FFA0}]|[A-Za-z0-9][\x{200B}\x{200C}\x{2060}\x{FEFF}][A-Za-z0-9]|[\x{FE00}-\x{FE0F}\x{E0100}-\x{E01EF}]{3,}'
+  condition: hidden
+message: "{exe} was started with hidden characters: {cmdline}"
+---
+id: CLIPBOARD_COMMAND_PASTED
+name: Command of the "copy this to fix it" kind
+description: >
+  A command looks like those that fake error messages, fake captchas and
+  support scams ask people to copy into a terminal. It downloads and runs
+  something, and shows a reassuring text. If you just pasted a command from a
+  website, treat this machine as infected.
+severity: high
+mitre: [T1204.004, T1684]
+event: exec
+detection:
+  lure:
+    cmdline|re: '(?i)(captcha|not a robot|cloudflare|human verification|verification id|verify you are)'
+  run:
+    cmdline|re: '(curl|wget|base64|/dev/tcp|\bnc\b|python[0-9.]*\s+-c)'
+  clip:
+    cmdline|re: '\b(xclip|xsel|wl-paste|pbpaste)\b[^|]*\|\s*(sudo\s+)?(ba|da|z)?sh\b'
+  condition: (lure and run) or clip
+message: "{cmdline}"
+---
+id: UNIX_SOCKET_COMMAND
+name: Commands passed through a local socket or pipe
+description: >
+  A shell was connected to a local socket or named pipe, or a program was told
+  to do something over one. This lets one program control another without the
+  network. Some service managers and test scripts do it as well.
+severity: medium
+mitre: [T1559]
+event: exec
+detection:
+  sock:
+    - cmdline|re: '(?i)\bsocat\b.*(unix-(listen|connect|l|c)|unix|abstract-\w+):.*(exec|system):|\bsocat\b.*(exec|system):.*(unix|abstract)'
+    - cmdline|re: '\b(nc|ncat|netcat)\b.*\s-\w*U\w*\s.*(-e|-c)\s'
+    - cmdline|re: 'mkfifo\s+\S+.*(<|cat)\s*\S+\s*\|\s*(/bin/)?(ba|da|z)?sh\b'
+    - name|re: '^(gdbus|dbus-send|busctl)$'
+      cmdline|re: 'org\.freedesktop\.systemd1\.Manager.*(StartTransientUnit|EnableUnitFiles|LinkUnitFiles)|org\.freedesktop\.Accounts.*CreateUser|org\.freedesktop\.PackageKit.*InstallFiles'
+  condition: sock
+message: "{cmdline}"
+---
+id: KEYSTROKES_INJECTED
+name: Keyboard or mouse input faked by a program
+description: >
+  A tool that types or clicks on its own was used. It can operate programs in
+  place of the user, for example to confirm a warning. Expected with macros,
+  test automation and accessibility tools.
+severity: medium
+mitre: [T1674]
+event: exec
+detection:
+  tool:
+    - name|re: '^(ydotoold?|wtype|dotoolc?|dotoold|xte|evemu-(play|event)|xvkbd)$'
+    - name: xdotool
+      cmdline|re: '\s(key(down|up)?|type|click|mousedown)\s'
+  condition: tool
+message: "{cmdline}"
+dedup_key: "{ppid}|{name}"
+---
+id: SYSTEMCTL_FROM_SCRIPT_CONTEXT
+name: Service started or enabled by a server, scheduled job or temporary program
+description: >
+  A web server, scheduled job or program in a temporary folder started,
+  enabled or restarted a system service. Malware makes itself permanent this
+  way. Automatic updates and maintenance scripts may cause it too.
+severity: medium
+mitre: [T1569.003, T1543.002]
+event: exec
+detection:
+  ctl:
+    name: systemctl
+    cmdline|re: '\s(start|enable|reenable|link|daemon-reload)(\s|$)'
+  odd:
+    - ancestors.exe|re: '^/(tmp|var/tmp|dev/shm)/'
+    - ancestors.name|re: '^(cron|crond|atd|anacron|nginx|apache2?|httpd|php-fpm.*|java|node|gunicorn|uwsgi|postgres|mysqld|redis-server)$'
+  condition: ctl and odd
 message: "{cmdline}"

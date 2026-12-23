@@ -57,7 +57,7 @@ description: >
   started. Intruders and support scammers install these to keep access,
   because they are not malware as such. Harmless if you use the tool yourself.
 severity: medium
-mitre: [T1219]
+mitre: [T1219.002]
 event: exec
 detection:
   rat:
@@ -133,3 +133,332 @@ detection:
     - cmdline|re: 'socat\b.*(openssl|ssl):[^\s]+.*exec:.*(sh|bash)'
   condition: tls
 message: "{cmdline}"
+---
+id: ATTACK_FRAMEWORK
+name: Known attack software
+description: >
+  The name of a well-known attack tool appeared as a program or in a command.
+  Such software controls hacked machines or attacks others. It has no business
+  here unless you are doing an agreed security test. A search for the name can
+  also cause it.
+severity: critical
+mitre: [T1219.002]
+event: exec
+detection:
+  name:
+    name|re: '(?i)^(sliver(-server|-client)?|havoc|mythic-cli|poseidon|merlin(agent|server).*|msfconsole|msfvenom|msfdb|meterpreter|empire|ps-empire|starkiller|pupysh?|pupygen(\.py)?|posh-server|covenant|cobaltstrike|teamserver|beacon\.elf|koadic|villain|hoaxshell|brc4|nimplant|deimosc2|manjusaka|shad0w|trevorc2|evil-winrm)$'
+  script:
+    cmdline|re: '(?i)\b(impacket-\w+|(psexec|wmiexec|smbexec|atexec|dcomexec|ntlmrelayx|mssqlclient)\.py|pupygen(\.py)?|msfvenom|meterpreter|teamserver\s+[0-9]|neoreg\.py|regeorg\w*\.py|weevely|mimipenguin|linux-exploit-suggester\S*|traitor-amd64)\b'
+  condition: name or script
+message: "{cmdline}"
+---
+id: MALWARE_FILE_LOCATION
+name: File at a place known from malware
+description: >
+  A file was opened or created at a place that is known from a particular
+  malware for Linux, such as BPFDoor, Kinsing, PUMAKIT or RotaJakiro. Unless you
+  are analysing malware, treat this machine as compromised. Another program
+  may rarely use the same name by chance.
+severity: critical
+mitre: [T1036.005, T1564.001]
+paths:
+  - {prefix: /var/run/haldrund.pid}
+  - {prefix: /run/haldrund.pid}
+  - {prefix: /var/run/initd.lock}
+  - {prefix: /run/initd.lock}
+  - {prefix: /tmp/kdevtmpfsi}
+  - {prefix: /tmp/kinsing}
+  - {prefix: /var/tmp/kinsing}
+  - {prefix: /etc/data/kinsing}
+  - {prefix: /tmp/.X25-unix/}
+  - {prefix: /usr/share/zov_f/}
+  - {prefix: '/home/*/.gvfsd/.profile/'}
+  - {prefix: '/home/*/.dbus/sessions/session-dbus'}
+  - {prefix: /usr/libexec/setconf/ksmd}
+  - {prefix: /usr/bin/ksmd}
+  - {prefix: '/home/*/.config/systemd/user/gh-token-monitor.service'}
+  - {prefix: /root/.config/systemd/user/gh-token-monitor.service}
+event: file
+detection:
+  hit:
+    path|startswith: /
+  condition: hit
+message: "{name} {op} {path}"
+dedup_key: "{path}"
+---
+id: FILE_TRANSFER_PROTOCOL
+name: File transfer over an outdated protocol
+description: >
+  A program used FTP or TFTP to talk to another machine. Both are unencrypted
+  and rare today, but malware for small devices still uses them. Old printers,
+  routers and network boot need them too.
+severity: low
+mitre: [T1071.002, T1048.003]
+event: net
+detection:
+  ftp:
+    initiated: true
+    dst_port: [20, 21, 69]
+    dst_loopback: false
+  condition: ftp
+message: "{name} -> {dst}:{dst_port} ({cmdline})"
+dedup_key: "{name}|{dst}"
+---
+id: MAIL_SENT_BY_UNUSUAL_PROGRAM
+name: Mail sent by a program that is not a mail program
+description: >
+  A program that normally has nothing to do with mail contacted a mail server.
+  Malware sends spam, stolen data or commands like this. Websites and
+  monitoring that send notifications look the same.
+severity: medium
+mitre: [T1071.003, T1048]
+event: net
+detection:
+  smtp:
+    initiated: true
+    dst_port: [25, 465, 587, 2525]
+    dst_loopback: false
+  mailer:
+    name|re: '^(sendmail.*|postfix|smtp|smtpd|master|exim4?|msmtp.*|ssmtp|nullmailer.*|qmail.*|opensmtpd|smtpctl|thunderbird.*|evolution.*|geary|kmail|claws-mail|mutt|neomutt|mailx?|s-nail|git-send-email|dovecot.*|haraka|maddy|stalwart.*|rspamd)$'
+  condition: smtp and not mailer
+message: "{name} -> {dst}:{dst_port} ({cmdline})"
+dedup_key: "{name}|{dst}"
+---
+id: SPOOFED_MAIL_TOOL
+name: Mail sent with a tool that can fake the sender
+description: >
+  A command sent mail with a tool that lets you choose any sender. It is used
+  to deceive colleagues or customers with fake messages. Administrators use
+  the same tools to test a mail server.
+severity: medium
+mitre: [T1684.002, T1534, T1071.003]
+event: exec
+detection:
+  tool:
+    - name|re: '^(swaks|sendemail|sendEmail|smtp-user-enum|gophish|king-phisher|espoofer(\.py)?)$'
+    - name: curl
+      cmdline|re: 'smtps?://.*--mail-(from|rcpt)|--mail-(from|rcpt).*smtps?://'
+    - name|re: '^(sendmail|mail|mailx|s-nail)$'
+      cmdline|re: '\s-(r|f)\s*\S+@\S+'
+      ancestors.name|re: '^(ba|da|z)?sh$'
+  condition: tool
+message: "{cmdline}"
+---
+id: PUBLISH_SUBSCRIBE_TRAFFIC
+name: Message broker contacted
+description: >
+  A program contacted a message broker (MQTT, AMQP or similar) on the
+  internet. Some malware gets its commands from there, because the traffic
+  looks like that of smart devices. Normal for home automation.
+severity: low
+mitre: [T1071.005]
+event: net
+detection:
+  broker:
+    dir: connect
+    dst_port: [1883, 8883, 5672, 5671, 61613, 4222]
+    dst_private: false
+  condition: broker
+message: "{name} -> {dst}:{dst_port} ({cmdline})"
+dedup_key: "{name}|{dst}"
+---
+id: WEB_SERVICE_REMOTE_CONTROL
+name: Chat or cloud service contacted by a script
+description: >
+  A script or shell tool contacted a chat, paste or document service. Malware
+  fetches its commands there, because these services are trusted and hardly
+  ever blocked. Scripts that send notifications to a chat do it too.
+severity: medium
+mitre: [T1102.002, T1102]
+event: net
+detection:
+  tool:
+    dir: connect
+    name|re: '^(curl|wget|python[0-9.]*|perl|ruby|php[0-9.]*|node|bash|sh|nc|ncat|socat|pwsh|lua.*)$'
+  temp:
+    dir: connect
+    exe|re: '^/(tmp|var/tmp|dev/shm)/|/\.[^/]+/[^/]+$'
+  service:
+    dst_host|re: '(?i)(^|\.)(api\.telegram\.org|t\.me|discord(app)?\.com|discord\.gg|slack\.com|api\.dropboxapi\.com|graph\.microsoft\.com|sheets\.googleapis\.com|docs\.google\.com|api\.notion\.com|api\.trello\.com|matrix\.org|firebaseio\.com|workers\.dev|pastebin\.com|pastes?\.(ee|io|rs)|rentry\.co|dpaste\.(org|com)|ntfy\.sh|steamcommunity\.com|graph\.facebook\.com|api\.(twitter|x)\.com)$'
+  condition: (tool or temp) and service
+message: "{name} -> {dst_host} ({cmdline})"
+dedup_key: "{pid}|{dst_host}"
+---
+id: DEAD_DROP_RESOLVER
+name: Address or command read from a public web page
+description: >
+  A command fetched a public page, such as a paste or a profile, and cut
+  something out of it. Malware finds the address of its real server like this.
+  Scripts that look up the newest version of a program work similarly.
+severity: medium
+mitre: [T1102.001]
+event: exec
+detection:
+  drop:
+    cmdline|re: '(?i)\b(curl|wget)\b[^|]*(pastebin\.com|gist\.github(usercontent)?\.com|rentry\.co|paste\.(ee|rs)|t\.me/|steamcommunity\.com|raw\.githubusercontent\.com|docs\.google\.com|dns-query\?|dns\.google|blogspot\.com|medium\.com|reddit\.com)[^|]*\|\s*(grep|sed|awk|cut|base64|tr|jq|xxd|openssl|rev)\b'
+  condition: drop
+message: "{cmdline}"
+---
+id: PORT_FORWARDING_SET_UP
+name: Traffic forwarded through this machine
+description: >
+  This machine was set up to pass on network traffic to another one. An
+  intruder reaches systems behind it like that. Routers, containers, virtual
+  machines and VPNs need the same settings.
+severity: medium
+mitre: [T1090.001]
+event: exec
+detection:
+  fwd:
+    - name|re: '^(iptables|ip6tables)(-nft|-legacy)?$|^xtables.*multi$'
+      cmdline|re: '-j\s+(DNAT|REDIRECT|MASQUERADE|SNAT|TPROXY)'
+    - name: nft
+      cmdline|re: '\b(dnat|redirect|masquerade|tproxy)\b'
+    - name|re: '^(rinetd|redir|haproxy|3proxy|microsocks|sockd|danted|dante-server|srelay|ssocks(d)?|htran|lcx|portfwd|gost|tinyproxy|privoxy|squid)$'
+    - name: socat
+      cmdline|re: '(?i)(tcp[46]?|udp[46]?)-l(isten)?:.*\s(tcp[46]?|udp[46]?|socks4a?|proxy)(-connect)?:'
+    - name|re: '^firewall-cmd$'
+      cmdline|re: '--add-(forward-port|masquerade)'
+    - cmdline|re: 'net\.ipv4\.ip_forward\s*=\s*1|>\s*/proc/sys/net/ipv4/ip_forward'
+  manager:
+    ancestors.name|re: '^(dockerd|containerd.*|podman|netavark|libvirtd|virtnetworkd|kube-proxy|kubelet|calico.*|flannel.*|cilium.*|wg-quick|openvpn|NetworkManager|firewalld|ufw|tailscaled|lxd|incusd|cni|runc|crun|systemd-network.*)$'
+  condition: fwd and not manager
+message: "{cmdline}"
+dedup_key: "{ppid}|{name}"
+---
+id: EXTERNAL_PROXY_USED
+name: Connection made through a proxy on the internet
+description: >
+  A command line tool was told to go through a proxy server. This hides who is
+  really connecting. In companies, a proxy is often required; check whether
+  the address is yours.
+severity: low
+mitre: [T1090.002]
+event: exec
+detection:
+  proxy:
+    - name: curl
+      cmdline|re: '\s(-x|--proxy|--socks[45](a|-hostname)?|--preproxy)[= ]'
+    - name: wget
+      cmdline|re: 'https?_proxy='
+    - name|re: '^(ssh|scp|sftp)$'
+      cmdline|re: 'ProxyCommand=.*(nc|ncat|connect|corkscrew)\b.*(-x|--proxy)'
+    - name: ncat
+      cmdline|re: '--proxy\b'
+    - cmdline|re: '(?i)\b(all|https?)_proxy=[''"]?(socks[45]h?|https?)://\S+\s+\S+'
+  local:
+    cmdline|re: '(127\.0\.0\.1|localhost|\[::1\]|//10\.|//192\.168\.|//172\.(1[6-9]|2[0-9]|3[01])\.)\S*'
+  condition: proxy and not local
+message: "{cmdline}"
+---
+id: DOMAIN_FRONTING
+name: Website address disguised in a request
+description: >
+  A command contacted one website while asking the server for another one. This
+  hides the real destination behind a trusted name. Developers do it to test a
+  server before it goes public.
+severity: medium
+mitre: [T1090.004]
+event: exec
+detection:
+  curl:
+    name|re: '^(curl|wget)$'
+    cmdline|re: '(?i)https://[^\s]+.*(-H|--header)[= ]*[''"]?host:\s*\S+|(-H|--header)[= ]*[''"]?host:\s*\S+.*https://|--connect-to\s'
+  sni:
+    name: openssl
+    cmdline|re: 's_client\b.*-servername\s+(\S*\.)?(cloudfront\.net|azureedge\.net|akamai\S*|fastly\S*|googleapis\.com)'
+  local:
+    cmdline|re: 'https://(127\.0\.0\.1|localhost|\[::1\]|10\.|192\.168\.)'
+  condition: (curl or sni) and not local
+message: "{cmdline}"
+---
+id: FALLBACK_CHANNELS
+name: Script tries several ports of the same machine
+description: >
+  A script or a program from a temporary folder tried at least four ports of
+  the same public address within ten minutes. Malware does this to find a way
+  out through a firewall. Troubleshooting looks similar.
+severity: medium
+mitre: [T1008]
+event: net
+detection:
+  out:
+    dir: connect
+    dst_private: false
+  who:
+    - name|re: '^(python[0-9.]*|perl|ruby|php[0-9.]*|bash|sh|nc|ncat|socat|curl|wget|openssl)$'
+    - exe|re: '^/(tmp|var/tmp|dev/shm)/|/\.[^/]+/[^/]+$'
+  condition: out and who
+threshold: {count: 4, window: 10m, group_by: [exe, uid, dst], distinct: dst_port}
+message: "{name} tried {count} ports of {dst}"
+---
+id: CUSTOM_ENCODING
+name: Data disguised with a homemade code
+description: >
+  A command changed data with a simple homemade code before sending it or after
+  receiving it. Malware does this so that monitoring does not recognise the
+  content. Puzzles and some build scripts use such commands too.
+severity: medium
+mitre: [T1132.002, T1132]
+event: exec
+detection:
+  code:
+    cmdline|re: '\btr\s+[''"]?(A-Za-z|a-zA-Z|A-Z|!-~|0-9a-f)\S*[''"]?\s+[''"]?(N-ZA-M|n-za-m|P-~|\S*[a-z]-za-\S*)|\bxxd\s+(-\w+\s+)*-p\b.*\||\bod\s+-A\s*n\b.*\|'
+  net:
+    cmdline|re: '\b(curl|wget|nc|ncat|netcat|socat|dig|nslookup|telnet|openssl\s+s_client)\b|/dev/(tcp|udp)/'
+  condition: code and net
+message: "{cmdline}"
+---
+id: SYMMETRIC_ENCRYPTED_CHANNEL
+name: Data encrypted with a password and sent directly
+description: >
+  A command encrypted data with a password and sent it over a plain network
+  connection, or used a netcat with built-in encryption. This hides the
+  content from monitoring. Normal programs use standard encryption (TLS)
+  instead.
+severity: high
+mitre: [T1573.001, T1048.001]
+event: exec
+detection:
+  tool:
+    name|re: '^(cryptcat|sbd|gs-netcat|gsocket)$'
+  pipe:
+    cmdline|re: '\b(openssl\s+(enc|aes-|chacha|des|rc4)\S*|gpg2?\s.*(-c|--symmetric)|ccrypt|age\s+-p)\b[^;]*\|\s*(nc|ncat|netcat|socat|curl|telnet)\b|\b(nc|ncat|netcat|socat|curl)\b[^;|]*\|\s*openssl\s+(enc|aes-)\S*\s.*-d'
+  condition: tool or pipe
+message: "{cmdline}"
+---
+id: IDE_REMOTE_TUNNEL
+name: Editor opened a tunnel to this machine
+description: >
+  VS Code or a similar editor opened a tunnel through which this machine can
+  be used from anywhere. It passes firewalls because it goes over Microsoft's
+  servers, which intruders exploit. Developers use the feature to work
+  remotely.
+severity: medium
+mitre: [T1219.001]
+event: exec
+detection:
+  tunnel:
+    - cmdline|re: '\b(code|code-insiders|codium|cursor|code-tunnel)\b.*\s(tunnel|serve-web)(\s|$)'
+    - name|re: '^(code-tunnel(-insiders)?|devtunnel|tunnel-forwarding|remote-dev-server(\.sh)?|jetbrains-gateway|code-server|openvscode-server|tmate|upterm|sshx|ttyd|gotty|wetty)$'
+    - cmdline|re: '\bgh\s+(codespace|cs)\s+(ssh|ports)\b'
+  condition: tunnel
+message: "{cmdline}"
+---
+id: REFLECTION_ATTACK
+name: Requests sent to many servers that amplify attacks
+description: >
+  A program sent requests to at least 30 servers of a kind that answers with
+  much more data than it was sent. With a faked sender, this floods a victim.
+  Time servers and media devices in your network are harmless reasons.
+severity: high
+mitre: [T1498.002]
+event: net
+detection:
+  amp:
+    dir: udp_send
+    dst_port: [17, 19, 69, 111, 123, 137, 161, 389, 520, 1900, 3283, 3702, 11211, 27015]
+    dst_private: false
+  condition: amp
+threshold: {count: 30, window: 60s, group_by: [pid], distinct: dst}
+message: "{name} sent requests to port {dst_port} of {count} servers within a minute"

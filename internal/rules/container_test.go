@@ -20,6 +20,7 @@ func TestContainerFields(t *testing.T) {
 		}
 	}
 	ev.Container = nil
+	r = &resolver{ev: ev, ctx: r.ctx}
 	if v, ok := r.get("container_id"); ok {
 		t.Errorf("on the host: %v", v)
 	}

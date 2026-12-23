@@ -167,7 +167,11 @@ Flags: `-sigma-min-severity` (default low), `-sigma-all-statuses` (also deprecat
 
 ## ATT&CK coverage
 
-`perch mitre -rules rules [-sigma …]` prints the techniques covered by the loaded rules, one block per tactic, against a catalog of Linux techniques that are observable from this telemetry. `-gaps` also lists uncovered techniques. `-layer coverage.json` writes an [ATT&CK Navigator](https://mitre-attack.github.io/attack-navigator/) layer. Unknown or non-Linux technique ids are reported, which catches typos.
+`perch mitre -rules rules [-sigma …]` prints the techniques covered by the loaded rules, one block per tactic, against all techniques that ATT&CK lists for Linux and containers: `[x]` has a rule, `[-]` cannot be seen from the host (with the reason), `[ ]` is a gap. `-gaps` lists only those without a rule. `-layer coverage.json` writes an [ATT&CK Navigator](https://mitre-attack.github.io/attack-navigator/) layer. Unknown or non-Linux technique ids are reported, which catches typos. Ids that ATT&CK has replaced are translated.
+
+The catalog, `internal/mitre/catalog_gen.go`, is generated from the ATT&CK data: `cd internal/mitre && go run gen.go enterprise-attack.json`. After an update, `TestCatalogIsDecided` fails for each new technique until it has a rule or a reason in `internal/mitre/unseen.go`.
+
+YARA rules can name techniques too (`mitre = "T1110.001,T1110.003"`); their alerts carry them, but the report does not count them.
 
 ## Examples
 

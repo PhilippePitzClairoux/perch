@@ -216,7 +216,7 @@ description: >
   send you to fake websites or block security updates. VPN programs and ad
   blockers change them too.
 severity: medium
-mitre: [T1565.001, T1562.001]
+mitre: [T1565.001, T1685]
 paths:
   - {prefix: /etc/hosts, write_only: true}
   - {prefix: /etc/resolv.conf, write_only: true}
@@ -231,3 +231,219 @@ detection:
   condition: w and not net
 message: "{name} {op} {path}"
 dedup_key: "{path}"
+---
+id: WEBSITE_DEFACED
+name: Start page of a website changed
+description: >
+  The start page of a website on this machine was changed. Attackers replace
+  it to show their own message. Expected when you or your tools publish a new
+  version.
+severity: medium
+mitre: [T1491.002]
+paths:
+  - {prefix: /var/www/, write_only: true}
+  - {prefix: /srv/www/, write_only: true}
+  - {prefix: /srv/http/, write_only: true}
+  - {prefix: /usr/share/nginx/html/, write_only: true}
+event: file
+detection:
+  write:
+    write: true
+  index:
+    - path|re: '/(index|default|home)\.(html?|php|jsp|aspx?)$'
+    - path2|re: '/(index|default|home)\.(html?|php|jsp|aspx?)$'
+  deploy:
+    ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|zypper|pacman|apk|git|composer|npm|yarn|pnpm|ansible.*|puppet)$'
+  condition: write and index and not deploy
+message: "{name} {op} {path} {path2}"
+dedup_key: "{path}"
+---
+id: LOGIN_MESSAGE_CHANGED
+name: Message shown at login changed
+description: >
+  The text that appears when someone logs in was changed. Ransomware and
+  pranksters leave their message there. Administrators use it for notices, and
+  some systems update it by themselves.
+severity: medium
+mitre: [T1491.001]
+paths:
+  - {prefix: /etc/issue, write_only: true}
+  - {prefix: /etc/motd, write_only: true}
+  - {prefix: /etc/ssh/banner, write_only: true}
+  - {prefix: /etc/dconf/db/gdm.d/, write_only: true}
+event: file
+detection:
+  write:
+    write: true
+  system:
+    - name|re: '^(update-motd|landscape-.*|systemd.*|agetty|cockpit.*|run-parts)$'
+    - ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|zypper|pacman|apk|packagekitd|unattended-upgr|update-motd|cloud-init)$'
+  condition: write and not system
+message: "{name} {op} {path}"
+dedup_key: "{path}"
+---
+id: FIRMWARE_FLASHED
+name: Firmware of the machine or a disk written
+description: >
+  A command wrote new firmware to this machine or one of its parts. Bad
+  firmware can make the hardware unusable or hide malware that survives a new
+  installation. Expected when you install a firmware update on purpose.
+severity: high
+mitre: [T1495, T1542.002]
+event: exec
+detection:
+  flash:
+    - name: flashrom
+      cmdline|re: '\s(-w|--write|-E|--erase)\b'
+    - name|re: '^fwupd(mgr|tool)$'
+      args: [install, install-blob, local-install, downgrade, reinstall]
+    - name: nvme
+      args: [fw-download, fw-commit, fw-activate]
+    - name: hdparm
+      cmdline|re: '--(fwdownload\S*|security-(erase|set-pass|disable)\S*)'
+    - name|re: '^(sg_write_buffer|flashcp|flash_erase|mtd|mtd_debug|nandwrite|afulnx.*|mstflint)$'
+    - name: ethtool
+      cmdline|re: '\s(-f|--flash|-E|--change-eeprom)\s'
+  condition: flash
+message: "{cmdline}"
+---
+id: FIRMWARE_DEVICE_WRITE
+name: Firmware memory or boot settings written directly
+description: >
+  A program wrote directly to the memory that holds the firmware, or to its
+  boot settings. This can leave the machine unable to start, or hide malware
+  below the operating system. Boot tools change boot entries during updates.
+severity: high
+mitre: [T1495, T1542]
+paths:
+  - {prefix: /dev/mtd, write_only: true}
+  - {prefix: /sys/firmware/efi/efivars/, write_only: true}
+  - {prefix: /sys/firmware/efi/vars/, write_only: true}
+  - {prefix: /dev/nvram, write_only: true}
+event: file
+detection:
+  write:
+    write: true
+  boot:
+    - name|re: '^(efibootmgr|bootctl|grub-install|shim-install|mokutil|fwupd.*|systemd.*|kernel-install|sbctl)$'
+    - ancestors.name|re: '^(dpkg|apt|apt-get|rpm|dnf|yum|zypper|pacman|apk|packagekitd|unattended-upgr)$'
+  condition: write and not boot
+message: "{name} {op} {path}"
+dedup_key: "{path}"
+---
+id: MINER_POOL_HOSTNAME
+name: Contact with a mining pool
+description: >
+  A program looked up and contacted a server that is known to coordinate
+  cryptocurrency mining. Someone may be using this machine to earn money. Only
+  harmless if you mine on purpose.
+severity: high
+mitre: [T1496.001]
+event: net
+detection:
+  pool:
+    initiated: true
+    dst_host|re: '(?i)(^|\.)(\w*pool\.\w+|(\w+\.)?(minexmr|supportxmr|moneroocean|hashvault|nanopool|nicehash|2miners|f2pool|ethermine|unmineable|herominers|c3pool|monerohash|xmrpool|dwarfpool|minergate|kryptex|zergpool|prohashing|p2pool|miningocean|skypool|rplant)\.\w+(\.\w+)?)$'
+  notntp:
+    dst_host|re: '(?i)(ntp|debian|ubuntu|fedora|centos|rhel|arch|gentoo|opensuse)\S*\.pool\.|pool\.(ntp|sks)'
+  condition: pool and not notntp
+message: "{name} -> {dst_host}:{dst_port} ({cmdline})"
+dedup_key: "{pid}"
+---
+id: BANDWIDTH_SOLD
+name: Program that sells the internet connection
+description: >
+  A program was started that lets strangers use this internet connection for
+  money. Malware installs it so that the attacker is paid, and what the
+  strangers do is traced back to you. Some people install it knowingly.
+severity: high
+mitre: [T1496.002]
+event: exec
+detection:
+  app:
+    - name|re: '(?i)^(pawns-cli|iproyal.*|honeygain|peer2profit|p2pclient|traffmonetizer|earnapp|packetstream|psclient|repocket|proxyrack.*|bitping.*|proxylite|earnfm.*|packetshare|gaganode|mysterium-node|myst|grass-node|spide)$'
+    - cmdline|re: '(?i)\b(docker|podman)\b.*\brun\b.*(honeygain|peer2profit|traffmonetizer|iproyal/pawns|packetstream/psclient|earnfm|repocket|proxyrack|bitping|mysteriumnetwork|earnapp)'
+  condition: app
+message: "{cmdline}"
+---
+id: FLOOD_TOOL
+name: Tool for overloading other machines
+description: >
+  A program was started that floods a machine or website with requests until it
+  no longer answers. Whoever runs it is attacking someone from here. Load
+  tests of your own server use similar tools.
+severity: high
+mitre: [T1498.001, T1499.002]
+event: exec
+detection:
+  tool:
+    - name|re: '(?i)^(slowloris.*|slowhttptest|goldeneye.*|hulk(\.py)?|t50|mhddos.*|xerxes|torshammer.*|pyloris|hping|loic|hoic|thc-ssl-dos|dhcpig(\.py)?|saphyra.*|ufonet)$'
+    - name|re: '^(hping3|nping)$'
+      cmdline|re: '--flood|--faster|--rate\s+[0-9]{4,}|--rand-source'
+    - name: ping
+      cmdline|re: '\s-\w*f(\s|$)'
+    - name: mausezahn
+    - name: iperf3
+      cmdline|re: '-u\b.*-b\s*0'
+  condition: tool
+message: "{cmdline}"
+---
+id: CONNECTION_FLOOD_OUT
+name: Program opens a flood of connections
+description: >
+  One process opened at least 500 connections to the same address within ten
+  seconds. This can overload the other side. Load tests, and programs that
+  retry without a pause, behave like this too.
+severity: high
+mitre: [T1498.001, T1499]
+event: net
+detection:
+  out:
+    dir: connect
+    dst_loopback: false
+  condition: out
+threshold: {count: 500, window: 10s, group_by: [pid, dst]}
+message: "{name} opened {count} connections to {dst} within ten seconds"
+---
+id: CONNECTION_FLOOD_IN
+name: Service flooded with connections
+description: >
+  One address opened at least 500 connections to a service on this machine
+  within ten seconds. That can overload it. A proxy or load balancer in front
+  of the service looks the same.
+severity: medium
+mitre: [T1499.002]
+event: net
+detection:
+  in:
+    dir: accept
+    dst_loopback: false
+  condition: in
+threshold: {count: 500, window: 10s, group_by: [name, dst]}
+message: "{count} connections from {dst} to {name} within ten seconds"
+dedup_key: "{name}|{dst}"
+---
+id: MAILBOX_FLOODED
+name: Mailbox receives a flood of messages
+description: >
+  At least 100 messages arrived in the mailboxes of this machine within five
+  minutes. Attackers bury an important warning under a pile of mail, for
+  example the notice about a new login. Mailing lists and error reports can
+  cause it as well.
+severity: medium
+mitre: [T1667]
+paths:
+  - {prefix: /var/mail/, write_only: true}
+  - {prefix: /var/spool/mail/, write_only: true}
+  - {prefix: '/home/*/Maildir/new/', write_only: true}
+  - {prefix: /var/vmail/, write_only: true}
+event: file
+detection:
+  deliver:
+    write: true
+    name|re: '^(local|virtual|exim4?|procmail|maildrop|dovecot-lda|lmtp|sendmail.*|deliver|master|smtpd)$'
+  remove:
+    op: unlink
+  condition: deliver and not remove
+threshold: {count: 100, window: 5m}
+message: "{count} messages delivered within five minutes, last to {path}"

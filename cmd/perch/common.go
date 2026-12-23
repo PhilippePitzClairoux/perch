@@ -12,6 +12,7 @@ import (
 	"github.com/perch/perch/internal/attest"
 	"github.com/perch/perch/internal/clamav"
 	"github.com/perch/perch/internal/detect"
+	"github.com/perch/perch/internal/hostwatch"
 	"github.com/perch/perch/internal/integrity"
 	"github.com/perch/perch/internal/intel"
 	"github.com/perch/perch/internal/rules"
@@ -233,6 +234,8 @@ func allMetas(engine *detect.Engine, rateLimit float64) []detect.Meta {
 		out = append(out, r.Meta())
 	}
 	out = append(out, scan.Metas()...)
+	out = append(out, hostwatch.Metas()...)
+	out = append(out, dnsMetas...)
 	for _, m := range integrity.Metas() {
 		if !containsID(out, m.ID) {
 			out = append(out, m)

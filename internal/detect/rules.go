@@ -39,9 +39,11 @@ func DefaultRules() []Rule {
 		&containerSocketRule{},
 		&usernsRule{},
 		&masqueradeRule{},
+		&renamedUtilityRule{},
 		&bindShellRule{},
 		&suspiciousPortRule{},
 		newPortScanRule(),
+		newBeaconRule(),
 		newDiscoveryBurstRule(),
 	}
 }
@@ -695,23 +697,28 @@ var impersonated = set("sshd", "sshd-session", "systemd", "init", "cron", "crond
 	"apache2", "mysqld", "postgres", "containerd", "dockerd", "kubelet", "polkitd", "agetty", "getty",
 	"udevd", "auditd", "irqbalance", "snapd", "NetworkManager", "chronyd", "ntpd")
 
+// Impersonates reports whether argv0 claims to be a system daemon or a kernel
+// thread although the image, a file name, is something else.
+func Impersonates(argv0, image string) (claimed string, bad bool) {
+	a0 := strings.TrimSuffix(strings.TrimPrefix(strings.Fields(argv0 + " x")[0], "-"), ":")
+	claimed = filepath.Base(a0)
+	kthread := strings.HasPrefix(argv0, "[") && strings.HasSuffix(argv0, "]")
+	if kthread {
+		claimed = argv0
+	}
+	if !impersonated[claimed] && !kthread {
+		return claimed, false
+	}
+	// Daemons legitimately rewrite their argv[0] after re-exec
+	// (sshd: "sshd: user [priv]"); those keep their own image.
+	return claimed, imageName(image) != imageName(claimed) && !strings.HasPrefix(image, claimed) && !strings.HasPrefix(claimed, image)
+}
+
 func (masqueradeRule) OnExec(c *Ctx, e *event.Exec) *Finding {
 	if len(e.Args) == 0 {
 		return nil
 	}
-	a0 := strings.TrimSuffix(strings.TrimPrefix(strings.Fields(e.Args[0] + " x")[0], "-"), ":")
-	claimed := filepath.Base(a0)
-	kthread := strings.HasPrefix(e.Args[0], "[") && strings.HasSuffix(e.Args[0], "]")
-	if !impersonated[claimed] && !kthread {
-		return nil
-	}
-	img := filepath.Base(e.Filename)
-	if img == claimed || imageName(img) == imageName(claimed) {
-		return nil
-	}
-	// Daemons legitimately rewrite their argv[0] after re-exec
-	// (sshd: "sshd: user [priv]"); those keep their own image.
-	if strings.HasPrefix(img, claimed) || strings.HasPrefix(claimed, img) {
+	if _, bad := Impersonates(e.Args[0], filepath.Base(e.Filename)); !bad {
 		return nil
 	}
 	return &Finding{Message: fmt.Sprintf("%s started with argv[0] %q", e.Filename, e.Args[0]), Key: e.Filename}
@@ -843,9 +850,20 @@ type burstState struct {
 	fired bool
 }
 
-var reconTools = set("whoami", "id", "uname", "hostname", "ifconfig", "ip", "netstat", "ss", "ps", "w", "who",
-	"last", "lsof", "arp", "route", "getent", "groups", "lsb_release", "hostnamectl", "env", "printenv",
-	"crontab", "sudo", "find", "lscpu", "lsmod", "mount", "df", "dmesg", "nproc", "systemctl", "curl", "wget")
+// reconTools maps tools that tell something about the system to the technique
+// they are used for.
+var reconTools = map[string]string{
+	"whoami": "T1033", "id": "T1033", "w": "T1033", "who": "T1033", "last": "T1033", "users": "T1033",
+	"uname": "T1082", "hostname": "T1082", "hostnamectl": "T1082", "lsb_release": "T1082", "lscpu": "T1082",
+	"nproc": "T1082", "dmesg": "T1082", "env": "T1082", "printenv": "T1082", "uptime": "T1082", "free": "T1082",
+	"ifconfig": "T1016", "ip": "T1016", "route": "T1016", "arp": "T1018", "netstat": "T1049", "ss": "T1049",
+	"ps": "T1057", "pgrep": "T1057", "pstree": "T1057", "top": "T1057", "lsof": "T1057",
+	"getent": "T1087.001", "groups": "T1069.001", "sudo": "T1069.001", "find": "T1083", "locate": "T1083",
+	"crontab": "T1007", "systemctl": "T1007", "service": "T1007", "curl": "T1016.001", "wget": "T1016.001",
+	"ping": "T1016.001", "lsmod": "T1652", "modinfo": "T1652", "lspci": "T1120", "lsusb": "T1120", "lshw": "T1120",
+	"mount": "T1680", "df": "T1680", "lsblk": "T1680", "blkid": "T1680", "date": "T1124", "timedatectl": "T1124",
+	"locale": "T1614.001", "localectl": "T1614.001", "dpkg": "T1518", "rpm": "T1518",
+}
 
 func newDiscoveryBurstRule() *discoveryBurstRule {
 	return &discoveryBurstRule{window: 30 * time.Second, threshold: 6, state: map[uint32]*burstState{}}
@@ -853,12 +871,12 @@ func newDiscoveryBurstRule() *discoveryBurstRule {
 
 func (*discoveryBurstRule) Meta() Meta {
 	return Meta{ID: "DISCOVERY_BURST", Name: "Burst of reconnaissance commands", Severity: SevMedium,
-		MITRE: []string{"T1082", "T1033", "T1016", "T1057"}}
+		MITRE: slices.Compact(slices.Sorted(maps.Values(reconTools)))}
 }
 
 func (r *discoveryBurstRule) OnExec(c *Ctx, e *event.Exec) *Finding {
 	tool := filepath.Base(e.Filename)
-	if !reconTools[tool] {
+	if reconTools[tool] == "" {
 		return nil
 	}
 	// sudo -l counts, plain sudo usage doesn't.
@@ -877,7 +895,13 @@ func (r *discoveryBurstRule) OnExec(c *Ctx, e *event.Exec) *Finding {
 	s.fired = true
 	names := slices.Sorted(maps.Keys(s.tools))
 	parent, _ := c.Procs.Get(e.PPID)
+	var techniques []string
+	for _, n := range names {
+		techniques = append(techniques, reconTools[n])
+	}
+	slices.Sort(techniques)
 	return &Finding{
+		MITRE:   slices.Compact(techniques),
 		Message: fmt.Sprintf("%d recon tools run by %s(%d) within %s: %s", len(names), procName(parent), e.PPID, r.window, strings.Join(names, ", ")),
 		Key:     fmt.Sprint(e.PPID),
 	}

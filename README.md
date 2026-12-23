@@ -199,7 +199,7 @@ sudo ./bin/perch -json | jq 'select(.kind=="alert" and .severity=="CRITICAL")'
 
 ## ATT&CK rule pack
 
-`rules/attack/` contains about 140 YAML rules, organised by tactic (initial access, execution, persistence, privilege escalation, defense evasion, credential access, discovery, lateral movement, collection, command and control, exfiltration, impact). They cover the Linux techniques that this telemetry can observe. Load them with `-rules rules`. Check what is covered, including the built-in, scanner and integrity rules, with:
+`rules/attack/` contains 277 YAML rules, organised by tactic (initial access, execution, persistence, privilege escalation, stealth and defense impairment, credential access, discovery, lateral movement, collection, command and control, exfiltration, impact). Together with the built-in rules they cover every technique ATT&CK v20.1 lists for Linux and containers, except 24 that cannot be seen from the host; the report gives the reason for each. Covered means that at least one common way to use the technique is detected, not every way. Several rules also match everyday work (they say so in their description): tune them with exclusions. Load them with `-rules rules`. Check what is covered, including the built-in, scanner and integrity rules, with:
 
 ```sh
 perch mitre -rules rules            # per-tactic report
@@ -209,7 +209,7 @@ perch mitre -rules rules -sigma ~/sigma/rules/linux -layer layer.json   # ATT&CK
 
 ## File scanning, YARA and package integrity
 
-With `-scan` (the default), every executed image is opened through `/proc/<pid>/exe` as soon as the exec event arrives. It is then hashed (MD5, SHA-1, SHA-256) and inspected by a worker pool. Results are cached per (device, inode, size, mtime, ctime). For a script started through its shebang, the script file is scanned as well. A scan produces these alerts:
+With `-scan` (the default), every executed image is opened through `/proc/<pid>/exe` as soon as the exec event arrives. It is then hashed (MD5, SHA-1, SHA-256) and inspected by a worker pool. Results are cached per (device, inode, size, mtime, ctime). Scripts are scanned as well, whether they are started directly or given to an interpreter (`python3 tool.py`). A scan produces these alerts:
 
 Before any I/O, the image path is classified (`internal/pathclass`) so images on pseudo-filesystems — `/proc`, `/sys` and `/dev` device nodes — are skipped without being opened or hashed; world-writable drop zones (`/tmp`, `/var/tmp`, `/dev/shm`) are always scanned, and a deleted or memory-backed image is never skipped. The coarse category (`SYSTEM`, `HOME`, `TMP`, …) is attached to each scan result.
 
@@ -220,8 +220,12 @@ Before any I/O, the image path is classified (`internal/pathclass`) so images on
 | `BINARY_MODIFIED` | a file owned by a package differs from the package database (trojanised system binary) |
 | `UNPACKAGED_SYSTEM_BINARY` | an executable in `/usr/bin`, `/usr/lib`, … that no package owns |
 | `PACKED_EXECUTABLE` | UPX-packed or section-stripped ELF |
+| `PADDED_EXECUTABLE` | an ELF file blown up with at least 1 MiB of filling |
+| `EMBEDDED_PAYLOAD` | an ELF file with other data behind the program |
 | `PROCESS_IMAGE_DELETED` | (startup sweep) a process runs from a deleted or memfd image |
 | `UNSIGNED_KERNEL_MODULE` | `finit_module` of a module without an appended signature |
+
+`rules/yara/tools.yar` recognises 115 known attack tools (password crackers, tunnels, scanners, remote-control frameworks, rootkits, …) by what is inside them: browser identifications, messages, magic numbers, XOR-hidden strings, Go package names. They still match when the file was renamed, where the rules in `rules/attack` that look at names do not. Many of these tools have honest uses, so expect alerts in a security lab. A tool that was packed, encrypted or had its strings changed is not recognised.
 
 `rules/yara/linux_threats.yar` ships generic rules (miners, Mirai, LD_PRELOAD and LKM rootkits, reverse-shell scripts, PHP web shells, ransomware notes, backdoored sshd, known C2-framework artifacts (Meterpreter, Sliver, Mythic, Merlin, Havoc, …), ptrace/process_vm_writev injectors, and shell-profile backdoors), plus a couple of broad `PERCH_Generic_*` heuristics (generic C2/RAT strings, memfd fileless execution) kept separate at medium severity because they cast a wide net and can match benign network/container tooling — tune or exclude them with a glob like `YARA_MATCH:PERCH_Generic_*`. Any YARA rule set works, including ones written for LOKI/THOR: the externals `filename`, `filepath`, `extension`, `filetype` and `owner` are defined. Sources that fail to compile are skipped with a warning. YARA rules distributed in OTX pulses or MISP events are compiled in as well. Each matching rule raises its own alert whose rule id names the YARA rule — `YARA_MATCH:<rule_name>` (e.g. `YARA_MATCH:PERCH_XMRig_Miner`) — so the specific rule shows up directly in the CLI and GUI; an exclusion glob such as `YARA_MATCH*` still suppresses them all, while `YARA_MATCH:PERCH_XMRig_Miner` targets one.
 
@@ -476,6 +480,11 @@ sudo perch -rules rules/
 | `SUSPICIOUS_LISTENER` | var | shell (CRIT), netcat/socat (HIGH) or ad-hoc `http.server` (LOW) listening | T1571 |
 | `SUSPICIOUS_PORT` | MED | connect to 4444, 1337, 31337, IRC, Tor or stratum ports | T1571 |
 | `PORT_SCAN` | MED | ≥ 40 distinct destinations from one process in 10s | T1046 |
+| `BEACONING` | LOW–MED | 8 connections to the same public address at nearly even intervals (5 s to 6 h) | T1071, T1029 |
+| `RENAMED_UTILITY` | HIGH | a copy of an installed tool (shell, curl, …) runs under another name | T1036.003 |
+| `DNS_GENERATED_DOMAINS`, `DNS_FAST_FLUX`, `DNS_TUNNEL` | | DNS replies: many random names that do not exist, one name with ever-changing addresses, many long names below one domain. The process is not known | T1568, T1071.004 |
+| `USB_DEVICE_CONNECTED`, `GATEWAY_MAC_CHANGED`, `DEFAULT_GATEWAY_CHANGED`, `SYN_FLOOD`, `LARGE_UPLOAD` | | checks of the whole host (`internal/hostwatch`); shown with PID 0 | T1200, T1557, T1499, T1048 |
+| `PROCESS_CHANGED_NAME`, `LIBRARY_FROM_TEMP`, `SUSTAINED_CPU_USE` | | checks of all running processes, once a minute | T1036, T1574, T1496 |
 | `DISCOVERY_BURST` | MED | ≥ 6 distinct recon tools (`whoami`, `id`, `uname`, `ps`, `ss`, …) under one parent within 30s | T1082 |
 | `SYSCALL_FLOOD` | LOW/MED | per-process syscall rate above `-syscall-rate`, polled from a BPF map | T1499 |
 
@@ -520,6 +529,7 @@ internal/rules            YAML rule loader, matcher, condition parser, threshold
 internal/mitre            ATT&CK Linux technique catalog, coverage report, Navigator layers
 internal/intel            IoC store, STIX/MISP/OTX/text parsers, OTX client, feed manager, intel rules
 internal/dnsnames         host names of remote addresses, learned from the DNS replies the host receives (for `dst_host` / Sigma `DestinationHostname`)
+internal/hostwatch        host-wide checks without an event: USB devices, gateway, process names, CPU use, SYN floods, uploads
 internal/scan             image scanner: hashes, YARA (build tag yara), ClamAV hash sigs, dpkg/rpm verification, ELF checks
 internal/clamav           pure-Go ClamAV hash-signature loader + CVD downloader (.hdb/.hsb/.cvd/.cld)
 internal/pathclass        allocation-free path classifier (SYSTEM/HOME/TMP/… + pseudo-fs scan skip)

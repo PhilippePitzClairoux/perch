@@ -81,7 +81,7 @@ description: >
   syscalls, which is increasingly abused to evade syscall-based monitoring.
   Flagged when set up by something other than a known heavy user.
 severity: medium
-mitre: [T1562.001]
+mitre: [T1685, T1106]
 syscalls: [io_uring_setup]
 event: syscall
 detection:
@@ -147,7 +147,7 @@ description: >
   running heavy eBPF tooling — disable this rule (-disable BPF_PROG_LOAD_SYSCALL)
   or add an exclusion if it is noisy in your fleet.
 severity: medium
-mitre: [T1014, T1562.001]
+mitre: [T1014, T1685]
 syscalls: [bpf]
 event: syscall
 detection:

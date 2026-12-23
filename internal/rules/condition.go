@@ -3,6 +3,7 @@ package rules
 import (
 	"fmt"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -227,4 +228,30 @@ func (p *condParser) primary() (cond, error) {
 		}
 	}
 	return nil, fmt.Errorf("condition references unknown selection %q", name)
+}
+
+// quickFirst orders the operands of "and" and "or" so that quick selections are
+// evaluated first. The result stays the same. It returns the cost of c.
+func quickFirst(c cond, sels []selection) int {
+	sorted := func(cs []cond) int {
+		slices.SortStableFunc(cs, func(a, b cond) int { return quickFirst(a, sels) - quickFirst(b, sels) })
+		return quickFirst(cs[0], sels)
+	}
+	switch c := c.(type) {
+	case condRef:
+		return sels[c].cost()
+	case condNot:
+		return quickFirst(c.x, sels)
+	case condAnd:
+		return sorted(c)
+	case condOr:
+		return sorted(c)
+	case condOf:
+		n := 0
+		for _, i := range c.idx {
+			n = max(n, sels[i].cost())
+		}
+		return n
+	}
+	return 0
 }

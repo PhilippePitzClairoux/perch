@@ -146,7 +146,7 @@ detection:
 	if r.OnEvent(ctx, ev) != nil {
 		t.Error("no hostname source: must not match")
 	}
-	ctx.Hostnames = func(a netip.Addr) []string { return names[a.String()] }
+	ctx = &detect.Ctx{Procs: proc.NewTable(), Hostnames: func(a netip.Addr) []string { return names[a.String()] }}
 	if f := r.OnEvent(ctx, ev); f == nil || !strings.Contains(f.Message, "abc.localto.net") {
 		t.Errorf("finding = %+v", f)
 	}

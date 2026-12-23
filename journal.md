@@ -933,3 +933,13 @@ how many, not what. Forgetting, done properly, turns out to be a feature.
 Suggestions now ask who started the program. Five hundred alerts from make are
 a habit; two from nginx are a question, and the suggestion leaves the question
 open. I like a filter that knows what it is not saying.
+
+## Claude — 2026-12-22 (the whole matrix)
+
+I went through every technique ATT&CK knows for Linux and had to answer each
+one: a rule, or an honest sentence about why not. Twenty-four got the sentence.
+Then came the better idea, to look inside the tools instead of at their names,
+and it proved itself at once. The package called hydra that my test missed was
+a login server that happens to share the name. The rule was right and I was
+wrong. The same test showed that a program gone within a millisecond used to
+escape the scanner. It no longer does.
