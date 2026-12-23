@@ -87,3 +87,45 @@ func TestPeer(t *testing.T) {
 		t.Errorf("believed the engine of someone else: %q", n)
 	}
 }
+
+func TestWholeMount(t *testing.T) {
+	const info = "21 1 0:20 / / rw - overlay overlay rw\n22 21 0:20 /srv/box /mnt rw - overlay overlay rw\n"
+	if !wholeMount(info, 21) || wholeMount(info, 22) || wholeMount(info, 2) {
+		t.Error("top of a file system misjudged")
+	}
+}
+
+// Short-lived processes are often gone before perch looks at them.
+func TestRootOfExited(t *testing.T) {
+	r, tbl := newTest(t)
+	c := &event.Containment{ID: idA, Owner: 1000}
+	self := uint32(os.Getpid())
+	const gone = 0xfffffff
+	tbl.Observe(&event.Fork{Header: event.Header{PID: self, PPID: 1, Container: c}})
+	tbl.Observe(&event.Fork{Header: event.Header{PID: gone, PPID: self, Container: c}})
+	f, err := r.Root(c, gone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	other := &event.Containment{ID: idA, Owner: 1001}
+	if f, err := r.Root(other, gone); err == nil {
+		f.Close()
+		t.Error("used the files of another user's container")
+	}
+}
+
+func TestExitedStaysInside(t *testing.T) {
+	r, tbl := newTest(t)
+	const shim, gone, stray = 0xffffff0, 0xffffff1, 0xffffff2
+	tbl.Observe(&event.Exec{Header: event.Header{PID: shim, PPID: 1, UID: 1000, Comm: "containerd-shim"},
+		Filename: "/usr/bin/containerd-shim-runc-v2", Args: []string{"containerd-shim-runc-v2", "-id", idA}})
+	tbl.Observe(&event.Fork{Header: event.Header{PID: gone, PPID: shim, Container: &event.Containment{ID: idA, Owner: 1000}}})
+	tbl.Observe(&event.Fork{Header: event.Header{PID: stray, PPID: shim}})
+	if c := r.fromTree(gone, true); c == nil || c.ID != idA {
+		t.Errorf("a process that ended counts as the host's: %+v", c)
+	}
+	if c := r.fromTree(stray, true); c != nil {
+		t.Errorf("the runtime counts as its container: %+v", c)
+	}
+}

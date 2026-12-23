@@ -35,12 +35,16 @@ func Rules(p *Profiler) []detect.Rule {
 }
 
 // profKey names the baseline a process belongs to, or "" for none. In a
-// container that is per image: the same path is another program there. The
-// host's baseline is only spared containers that no user can fake.
+// container that is per image: the same path is another program there. Users can
+// make up the image of a container they run without root, so those have
+// baselines of their own.
 func profKey(p proc.Process) string {
-	if c := p.Container; c != nil && c.Verified {
+	if c := p.Container; c != nil && (c.Verified || c.Owner != 0) {
 		if c.Image == "" || p.Exe == "" {
 			return ""
+		}
+		if !c.Verified {
+			return "user=" + strconv.FormatUint(uint64(c.Owner), 10) + ":image:" + c.Image + ":" + p.Exe
 		}
 		return "image:" + c.Image + ":" + p.Exe
 	}

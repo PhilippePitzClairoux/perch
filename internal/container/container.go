@@ -4,6 +4,7 @@ package container
 
 import (
 	"encoding/binary"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -281,7 +282,7 @@ func (r *Resolver) fromTree(pid uint32, cgroupSeen bool) *event.Containment {
 		if !ok {
 			continue
 		}
-		if c.ID != "" && c.ID == r.own || cgroupSeen && onHostRoot(pid) {
+		if c.ID != "" && c.ID == r.own || cgroupSeen && onHostRoot(pid) && !r.exitedIn(pid, &c) {
 			return nil
 		}
 		// Anyone can give a process this name. Only root can have started a
@@ -297,6 +298,21 @@ func (r *Resolver) fromTree(pid uint32, cgroupSeen bool) *event.Containment {
 		return r.remember(c, "")
 	}
 	return nil
+}
+
+// exitedIn reports whether pid is gone and was started inside container c. Its
+// root directory cannot be looked at any more then, but nothing else shows
+// that it had left.
+func (r *Resolver) exitedIn(pid uint32, c *event.Containment) bool {
+	p, ok := r.procs.Get(pid)
+	if !ok || !r.inside(p, c) {
+		return false
+	}
+	fd, err := openRoot(pid)
+	if err == nil {
+		unix.Close(fd)
+	}
+	return errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ESRCH)
 }
 
 // RootOwned reports whether path is a regular file that only root can change.

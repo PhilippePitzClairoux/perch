@@ -91,6 +91,7 @@ type Scanner struct {
 	clam    atomic.Pointer[clamav.DB]
 	gen     atomic.Uint64 // bumped when rules change, invalidates verdicts
 	pkgs    *Packages
+	ctPkgs  containerPackages
 	jobs    chan job
 	mu      sync.Mutex
 	cache   map[FileKey]cached
@@ -101,13 +102,21 @@ type Scanner struct {
 
 type cached struct {
 	gen uint64
-	pkg bool // the package check was made
+	pkg string // whose package database was asked, "" for none
 	res Result
 }
 
 type job struct {
-	f   *os.File
-	res Result
+	f    *os.File
+	root *container.Root // root directory of the container, or nil
+	res  Result
+}
+
+func (j job) close() {
+	j.f.Close()
+	if j.root != nil {
+		j.root.Close()
+	}
 }
 
 // New returns a scanner.
@@ -156,8 +165,8 @@ func (s *Scanner) Start(ctx context.Context, handle func(Result)) {
 				case <-ctx.Done():
 					return
 				case j := <-s.jobs:
-					r := s.scanOpen(j.f, j.res)
-					j.f.Close()
+					r := s.scanOpen(j.f, j.root, j.res)
+					j.close()
 					handle(r)
 					s.pending.Done()
 				}
@@ -172,7 +181,7 @@ func (s *Scanner) Wait() {
 	for {
 		select {
 		case j := <-s.jobs:
-			j.f.Close()
+			j.close()
 			s.pending.Done()
 		default:
 			return
@@ -191,7 +200,7 @@ func (s *Scanner) SubmitPath(path string) {
 		return
 	}
 	s.pending.Add(1)
-	s.jobs <- job{f, Result{Path: path, Reason: "manual"}}
+	s.jobs <- job{f: f, res: Result{Path: path, Reason: "manual"}}
 }
 
 func (s *Scanner) excluded(path string) bool {
@@ -361,14 +370,24 @@ func (s *Scanner) SubmitModule(e *event.Syscall) {
 		Container: e.Container, Call: e.Call()})
 }
 
+// newJob also opens the container's root directory, while its process is there.
+func (s *Scanner) newJob(f *os.File, r Result) job {
+	j := job{f: f, res: r}
+	if r.Container != nil && s.pkgs != nil {
+		j.root, _ = s.cfg.Containers.Root(r.Container, r.PID)
+	}
+	return j
+}
+
 func (s *Scanner) submit(f *os.File, r Result) {
+	j := s.newJob(f, r)
 	s.pending.Add(1)
 	select {
-	case s.jobs <- job{f, r}:
+	case s.jobs <- j:
 	default:
 		s.pending.Done()
 		s.Dropped.Add(1)
-		f.Close()
+		j.close()
 	}
 }
 
@@ -381,10 +400,10 @@ func (s *Scanner) ScanPath(path string) Result {
 		return r
 	}
 	defer f.Close()
-	return s.scanOpen(f, r)
+	return s.scanOpen(f, nil, r)
 }
 
-func (s *Scanner) scanOpen(f *os.File, r Result) Result {
+func (s *Scanner) scanOpen(f *os.File, root *container.Root, r Result) Result {
 	key, st, err := KeyOf(f)
 	if err != nil {
 		r.Err = err.Error()
@@ -396,18 +415,16 @@ func (s *Scanner) scanOpen(f *os.File, r Result) Result {
 	}
 	r.Key, r.Size, r.Class = key, st.Size(), pathclass.Of(r.Path).String()
 	gen := s.gen.Load()
-	// The package database describes the host. A container that a user could
-	// have faked does not get out of the check.
-	pkg := s.pkgs != nil && !r.Deleted && (r.Container == nil || !r.Container.Verified)
+	pkg := s.packagesOf(f, root, &r)
 	s.mu.Lock()
 	c, hit := s.cache[key]
 	s.mu.Unlock()
-	if hit && c.gen == gen && r.Reason != "module" && (c.pkg || !pkg) {
+	if hit && c.gen == gen && r.Reason != "module" {
 		out := c.res
 		out.Path, out.PID, out.Comm, out.Reason, out.Deleted = r.Path, r.PID, r.Comm, r.Reason, r.Deleted
 		out.Class, out.Container = r.Class, r.Container
-		if !pkg {
-			out.Pkg = PkgResult{}
+		if c.pkg != pkg { // the same file, seen from elsewhere
+			out.Pkg = s.checkPackage(pkg, f, root, &out)
 		}
 		out.Intel = s.lookup(out.Hashes)
 		return out
@@ -435,9 +452,7 @@ func (s *Scanner) scanOpen(f *os.File, r Result) Result {
 			r.Clam = name
 		}
 	}
-	if pkg && r.Hashes != nil {
-		r.Pkg = s.pkgs.Check(r.Path, r.Hashes.MD5)
-	}
+	r.Pkg = s.checkPackage(pkg, f, root, &r)
 	if r.Reason == "module" {
 		signed, known := ModuleSigned(f)
 		if known {
@@ -514,13 +529,14 @@ func (s *Scanner) Sweep(ctx context.Context, self int) int {
 			f.Close()
 			continue
 		}
+		j := s.newJob(f, r)
 		s.pending.Add(1)
 		select {
-		case s.jobs <- job{f, r}:
+		case s.jobs <- j:
 			n++
 		case <-ctx.Done():
 			s.pending.Done()
-			f.Close()
+			j.close()
 			return n
 		}
 	}
@@ -569,6 +585,9 @@ func Findings(r Result) []Alert {
 	if r.Hashes != nil {
 		key = r.Hashes.SHA256
 	}
+	if r.Container != nil { // the same file in another container is another case
+		key = r.Container.ID + "|" + key
+	}
 	details := func() map[string]any {
 		d := map[string]any{"path": r.Path, "reason": r.Reason}
 		if r.Class != "" {
@@ -613,11 +632,17 @@ func Findings(r Result) []Alert {
 	}
 	switch r.Pkg.State {
 	case PkgModified:
-		out = append(out, Alert{MetaModified, &detect.Finding{Key: key, Details: details(),
-			Message: fmt.Sprintf("%s (package %s) does not match the package database", r.Path, r.Pkg.Package)}})
+		msg := fmt.Sprintf("%s (package %s) does not match the package database", r.Path, r.Pkg.Package)
+		if r.Pkg.InContainer {
+			msg += " of its container"
+		}
+		out = append(out, Alert{MetaModified, &detect.Finding{Key: key, Details: details(), Message: msg}})
 	case PkgUnpackaged:
-		out = append(out, Alert{MetaUnpackaged, &detect.Finding{Key: key, Details: details(),
-			Message: fmt.Sprintf("%s is not owned by any package", r.Path)}})
+		msg := r.Path + " is not owned by any package"
+		if r.Pkg.InContainer {
+			msg = r.Path + " was added after its container was created and is not owned by any package"
+		}
+		out = append(out, Alert{MetaUnpackaged, &detect.Finding{Key: key, Details: details(), Message: msg}})
 	}
 	if r.Traits.Packer != "" || r.Traits.NoSection && r.Reason != "module" {
 		what, technique := r.Traits.Packer+" packed", "T1027.002"
@@ -628,7 +653,9 @@ func Findings(r Result) []Alert {
 			Message: fmt.Sprintf("%s executable %s", what, r.Path)}})
 	}
 	// Signed modules end with their signature, and packages know their files.
-	if n := r.Traits.Overlay; n >= 4096 && r.Reason != "module" && r.Traits.Packer == "" && r.Pkg.State != PkgVerified {
+	// A user who can fake a container can also make up its packages.
+	packaged := r.Pkg.State == PkgVerified && (r.Container == nil || r.Container.Verified)
+	if n := r.Traits.Overlay; n >= 4096 && r.Reason != "module" && r.Traits.Packer == "" && !packaged {
 		switch {
 		case !r.Traits.Padding:
 			out = append(out, Alert{MetaEmbedded, &detect.Finding{Key: key, Details: details(),

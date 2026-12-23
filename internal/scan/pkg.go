@@ -1,7 +1,6 @@
 package scan
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"os"
@@ -26,6 +25,8 @@ const (
 type PkgResult struct {
 	State   PkgState `json:"state,omitempty"`
 	Package string   `json:"package,omitempty"`
+	// InContainer says that the container's packages were asked, not the host's.
+	InContainer bool `json:"in_container,omitempty"`
 }
 
 // Packages verifies files against the dpkg database (md5sums), falling back
@@ -43,7 +44,7 @@ type Packages struct {
 
 type pkgSum struct {
 	pkg string
-	md5 string
+	md5 string // for containers also another kind of digest, see its length
 }
 
 // NewPackages returns a verifier; it detects the package manager lazily.
@@ -178,22 +179,13 @@ func (p *Packages) refreshLocked() {
 	p.diverted = readDiversions(p.path("/var/lib/dpkg/diversions"))
 }
 
-// readDiversions returns the diverted-to and diverted-from paths, whose
-// contents legitimately differ from the md5sums of their original package.
 func readDiversions(path string) map[string]bool {
-	out := map[string]bool{}
 	f, err := os.Open(path)
 	if err != nil {
-		return out
+		return nil
 	}
 	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for i := 0; sc.Scan(); i++ {
-		if i%3 != 2 { // records are: from, to, package
-			out[sc.Text()] = true
-		}
-	}
-	return out
+	return parseDiversions(f)
 }
 
 func rpmVerify(rpm, path string) PkgResult {

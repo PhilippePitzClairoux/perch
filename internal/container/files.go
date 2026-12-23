@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -109,11 +110,9 @@ func onMount(root int, path string, mnt uint64) bool {
 // Open opens a file as pid sees it. If pid is gone, another process of its
 // container c will do.
 func (r *Resolver) Open(c *event.Containment, pid uint32, path string) (*os.File, error) {
-	root, err := openRoot(pid)
+	root, _, err := r.rootOf(c, pid)
 	if err != nil {
-		if root, err = r.anyRoot(c); err != nil {
-			return nil, err
-		}
+		return nil, err
 	}
 	defer unix.Close(root)
 	fd, err := openIn(root, path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOCTTY)
@@ -157,7 +156,8 @@ func (r *Resolver) inheritedRoot(pid uint32) (int, error) {
 			break
 		}
 		if !r.inside(p, c) {
-			return r.anyRoot(c)
+			fd, _, err := r.anyRoot(c)
+			return fd, err
 		}
 		if fd, err := openRoot(p.PID); err == nil && !p.Exited {
 			return fd, nil
@@ -170,9 +170,9 @@ func (r *Resolver) inheritedRoot(pid uint32) (int, error) {
 
 // anyRoot opens the root directory of a process that was started in the
 // container from outside, such as its first.
-func (r *Resolver) anyRoot(c *event.Containment) (int, error) {
+func (r *Resolver) anyRoot(c *event.Containment) (int, uint32, error) {
 	if r == nil || c == nil || !c.Verified {
-		return -1, os.ErrProcessDone
+		return -1, 0, os.ErrProcessDone
 	}
 	r.mu.Lock()
 	k := r.byID[c.ID]
@@ -182,7 +182,7 @@ func (r *Resolver) anyRoot(c *event.Containment) (int, error) {
 	}
 	r.mu.Unlock()
 	if dir == "" {
-		return -1, os.ErrProcessDone
+		return -1, 0, os.ErrProcessDone
 	}
 	b, _ := os.ReadFile(filepath.Join(dir, "cgroup.procs"))
 	for _, f := range strings.Fields(string(b)) {
@@ -192,10 +192,96 @@ func (r *Resolver) anyRoot(c *event.Containment) (int, error) {
 		}
 		if fd, err := openRoot(uint32(n)); err == nil {
 			if !isHostRoot(fd) {
-				return fd, nil
+				return fd, uint32(n), nil
 			}
 			unix.Close(fd)
 		}
 	}
-	return -1, os.ErrProcessDone
+	return -1, 0, os.ErrProcessDone
+}
+
+// Root is the root directory of a container.
+type Root struct {
+	*os.File
+	whole bool // it is the top of its file system, not a folder of another one
+}
+
+// Root opens the root directory of pid, or of its container c if pid is gone.
+func (r *Resolver) Root(c *event.Containment, pid uint32) (*Root, error) {
+	fd, pid, err := r.rootOf(c, pid)
+	if err != nil {
+		return nil, err
+	}
+	root := &Root{File: os.NewFile(uintptr(fd), "/")}
+	if mnt, ok := mountOf(fd); ok && pid != 0 {
+		b, _ := os.ReadFile("/proc/" + strconv.FormatUint(uint64(pid), 10) + "/mountinfo")
+		root.whole = wholeMount(string(b), mnt)
+	}
+	return root, nil
+}
+
+// wholeMount reports whether the mount shows its file system from the top.
+func wholeMount(mountinfo string, id uint64) bool {
+	for line := range strings.Lines(mountinfo) {
+		// ID, parent, device, folder of the file system, mount point, ...
+		if f := strings.Fields(line); len(f) > 4 && f[0] == strconv.FormatUint(id, 10) {
+			return f[3] == "/"
+		}
+	}
+	return false
+}
+
+// rootOf opens the root directory of pid. If pid is gone, that of another
+// process of its container c will do, whose ID is then returned.
+func (r *Resolver) rootOf(c *event.Containment, pid uint32) (int, uint32, error) {
+	fd, err := openRoot(pid)
+	if err == nil || r == nil || c == nil {
+		return fd, pid, err
+	}
+	if c.Verified {
+		return r.anyRoot(c)
+	}
+	// Whoever set this container up can show any files in it anyway, so the
+	// closest process above that is still there is good enough.
+	for _, p := range r.procs.Ancestors(pid, 32) {
+		if !r.inside(p, c) || p.Container.Owner != c.Owner {
+			break
+		}
+		if fd, err := openRoot(p.PID); err == nil {
+			return fd, p.PID, nil
+		}
+	}
+	return -1, 0, os.ErrProcessDone
+}
+
+// OpenIn opens a file below root for reading. Symlinks cannot lead out of it.
+func OpenIn(root *Root, path string) (*os.File, error) {
+	fd, err := openIn(int(root.Fd()), path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOCTTY)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	return os.NewFile(uintptr(fd), path), nil
+}
+
+// IsHostRoot reports whether root is the host's root directory. It says yes
+// when in doubt.
+func IsHostRoot(root *Root) bool { return isHostRoot(int(root.Fd())) }
+
+// Mount returns the ID of the mount f was opened on.
+func Mount(f *os.File) (id uint64, ok bool) { return mountOf(int(f.Fd())) }
+
+// Created returns when the container with this root directory was created, if
+// its file system tells. overlayfs does: the topmost layer is made for the
+// container, after the files of the image were unpacked. Nobody can change it.
+func Created(root *Root) (time.Time, bool) {
+	fd := int(root.Fd())
+	var fs unix.Statfs_t
+	if !root.whole || unix.Fstatfs(fd, &fs) != nil || fs.Type != unix.OVERLAYFS_SUPER_MAGIC {
+		return time.Time{}, false
+	}
+	var st unix.Statx_t
+	if unix.Statx(fd, "", unix.AT_EMPTY_PATH, unix.STATX_BTIME, &st) != nil || st.Mask&unix.STATX_BTIME == 0 {
+		return time.Time{}, false
+	}
+	return time.Unix(st.Btime.Sec, int64(st.Btime.Nsec)), true
 }
