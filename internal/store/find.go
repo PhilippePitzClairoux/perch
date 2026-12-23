@@ -34,8 +34,10 @@ type Found struct {
 	More    bool // there are more matches than Matched
 }
 
-// reader returns the read-only handle. Reads never hold up Append.
+// reader returns the read-only handle, after saving what is waiting. Reads do not
+// hold up Append.
 func (l *Log) reader() (*sql.DB, error) {
+	l.Flush() // if that fails, the older records are still worth reading
 	l.roOnce.Do(func() {
 		l.ro, l.roErr = sql.Open("sqlite3", roDSN(filepath.Join(l.dir, logFileName)))
 		if l.roErr == nil {

@@ -74,6 +74,7 @@ func (l *Log) Counts() map[Group]int64 {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.flushLocked()
 	return maps.Clone(l.counts)
 }
 

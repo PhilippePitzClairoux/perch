@@ -138,6 +138,10 @@ func (c *countWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
+// batchDelay is how long an event may wait to be saved together with others. If
+// perch is killed, the events of that time are lost.
+const batchDelay = 200 * time.Millisecond
+
 // New opens (or creates) a store. A nil error store is still usable as a no-op
 // via its nil-safe methods, but New only returns nil on an open error.
 func New(cfg Config) (*Store, error) {
@@ -168,6 +172,7 @@ func New(cfg Config) (*Store, error) {
 			MaxTotalBytes: cfg.KeepBytes,
 			MaxAge:        cfg.MaxAge,
 			Archive:       cfg.Archive,
+			BatchDelay:    batchDelay,
 		})
 		if err != nil {
 			return nil, err
@@ -327,6 +332,7 @@ func (s *Store) append(r Record) {
 			Seq: r.Seq, Time: r.Time, Kind: r.Kind, Type: r.Type, Severity: r.Severity,
 			PID: r.PID, PPID: r.PPID, UID: r.UID, Comm: r.Comm, Summary: r.Summary,
 			MITRE: strings.Join(r.MITRE, " "), Excluded: r.Excluded, Container: ct, Raw: line,
+			Now: r.Kind != KindEvent, // alerts and responses must survive a kill
 		})
 		if last := s.warned.Load(); err != nil && time.Now().Unix()-last >= 60 && s.warned.CompareAndSwap(last, time.Now().Unix()) {
 			slog.Error("timeline: events are not being saved", "err", err)

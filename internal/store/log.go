@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -83,6 +84,8 @@ type Event struct {
 	// Container is where it happened, as JSON; "" on the host.
 	Container string
 	Raw       []byte
+	// Now saves the record, and those before it, without waiting for BatchDelay.
+	Now bool
 }
 
 // LogConfig tunes retention and archiving.
@@ -103,6 +106,10 @@ type LogConfig struct {
 	// Archive folds evicted rows into a gzip-compressed mini-database under
 	// archive/ instead of deleting them outright.
 	Archive bool
+	// BatchDelay is how long a record may wait to be saved together with others,
+	// which takes far fewer writes. The ones waiting are lost if the process is
+	// killed. 0 saves each at once.
+	BatchDelay time.Duration
 }
 
 // LogStats summarises the live database and its archives.
@@ -137,6 +144,11 @@ type Log struct {
 	conOnce sync.Once
 	con     *sql.DB // lazily-opened read-only handle for the SQL console (value-size clamped)
 	conErr  error
+
+	pending []Event   // not saved yet, see batch.go
+	waiting bool      // a timer will save them
+	retryAt time.Time // no more tries before this, after a failure
+	failed  error     // from the timer, for the next Append to return
 
 	sinceEvict int
 	lastEvict  time.Time
@@ -249,6 +261,7 @@ func (l *Log) MaxSeq() uint64 {
 	if l.db == nil {
 		return 0
 	}
+	l.flushLocked()
 	var m sql.NullInt64
 	l.db.QueryRow(`SELECT max(seq) FROM events`).Scan(&m)
 	n := uint64(m.Int64)
@@ -260,7 +273,8 @@ func (l *Log) MaxSeq() uint64 {
 	return n
 }
 
-// Append writes one record and runs retention occasionally.
+// Append adds one record. It is saved at once, or soon with BatchDelay; an error
+// may be about earlier records.
 func (l *Log) Append(e Event) error {
 	if l == nil {
 		return nil
@@ -286,16 +300,7 @@ func (l *Log) Append(e Event) error {
 	} else if e.Seq > l.autoSeq {
 		l.autoSeq = e.Seq
 	}
-	_, err := l.ins.Exec(int64(e.Seq), e.Time.UnixNano(), e.Kind, e.Type, e.Severity,
-		int64(e.PID), int64(e.PPID), int64(e.UID), e.Comm, e.Summary, e.MITRE, b2i(e.Excluded), e.Raw, e.Container)
-	if err == nil {
-		l.counts[Group{e.Kind, e.Severity, e.Type}]++
-	}
-	l.sinceEvict++
-	if l.sinceEvict >= evictEvery || time.Since(l.lastEvict) > evictInterval {
-		l.evictLocked()
-	}
-	return err
+	return l.addLocked(e)
 }
 
 // Scan yields every record's raw bytes, newest-first or oldest-first, walking
@@ -306,6 +311,7 @@ func (l *Log) Scan(newestFirst bool, fn func(rec []byte) bool) error {
 		return nil
 	}
 	l.mu.Lock()
+	l.flushLocked()
 	open := l.db != nil
 	archives := l.archiveFiles()
 	l.mu.Unlock()
@@ -376,8 +382,9 @@ func (l *Log) Rotate() error {
 	if l.db == nil {
 		return nil
 	}
+	err := l.flushLocked()
 	l.evictLocked()
-	return nil
+	return err
 }
 
 // Stats summarises the live database and archives.
@@ -391,6 +398,7 @@ func (l *Log) Stats() LogStats {
 	if l.db == nil {
 		return st
 	}
+	l.flushLocked()
 	var cnt int64
 	for _, n := range l.counts {
 		cnt += n
@@ -415,7 +423,7 @@ func (l *Log) Stats() LogStats {
 	return st
 }
 
-// Close flushes WAL and closes the database.
+// Close saves what is waiting, flushes the WAL and closes the database.
 func (l *Log) Close() error {
 	if l == nil {
 		return nil
@@ -425,6 +433,7 @@ func (l *Log) Close() error {
 	if l.db == nil {
 		return nil
 	}
+	unsaved := l.flushLocked()
 	l.saveCounts()
 	l.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	if l.ins != nil {
@@ -440,7 +449,7 @@ func (l *Log) Close() error {
 		l.con.Close()
 		l.con = nil
 	}
-	return err
+	return errors.Join(unsaved, err)
 }
 
 // ---------------------------------------------------------------- retention
@@ -631,6 +640,7 @@ func (l *Log) QuerySQL(query string, maxRows int) (*QueryResult, error) {
 	if maxRows <= 0 || maxRows > 100000 {
 		maxRows = 10000
 	}
+	l.Flush() // so that the newest records are found
 	db, err := l.console()
 	if err != nil {
 		return nil, err
