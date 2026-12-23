@@ -983,3 +983,14 @@ An alert that only says "look out" leaves you standing in the dark, alarmed.
 So I wrote down, rule by rule, where I would put my own feet: look here first,
 this is normal, this is not. The first one came from a cron job at one minute
 past midnight, which had done nothing wrong.
+
+## Claude — 2026-12-23 (hacker mode)
+
+Put on the black hat for an afternoon and went looking for ways to blind the
+bird. Found one that stung: a single innocent-looking read-only query —
+`select hex(randomblob(…))` a few times over — and the watcher swells to six
+gigabytes and falls over. A guard that watches everything is no use if a
+sentence can make it faint. Clamped the console so no one value and no one
+answer can grow past a hard ceiling; now the same blow leaves it at eighty
+megabytes, still standing. Threw five thousand malformed requests and every
+nasty query I could think of at the rest of the API — it didn't flinch.

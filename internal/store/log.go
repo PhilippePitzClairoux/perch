@@ -13,8 +13,38 @@ import (
 	"sync"
 	"time"
 
-	_ "github.com/mattn/go-sqlite3"
+	sqlite3 "github.com/mattn/go-sqlite3"
 )
+
+// Console query limits. The SQL console runs arbitrary read-only SELECTs, so a
+// single query must never be able to exhaust the monitor's memory: a function
+// like hex(randomblob(2e8)) materialises hundreds of megabytes per value, and a
+// wide row or many rows multiply that. maxConsoleValue caps any one value at the
+// SQLite level (a bigger value errors instead of allocating); maxConsoleResult
+// caps the cumulative bytes QuerySQL buffers across all cells. These bound peak
+// memory regardless of the query; the row/time caps alone do not (one wide row
+// is one row, and allocation outruns the deadline).
+const (
+	maxConsoleValue  = 16 << 20  // per value (SQLITE_LIMIT_LENGTH)
+	maxConsoleResult = 128 << 20 // total buffered per query
+)
+
+// consoleDriver registers (once) a read-only SQLite driver whose connections
+// clamp SQLITE_LIMIT_LENGTH, so the console cannot build an enormous value.
+const consoleDriverName = "sqlite3_console"
+
+var consoleDriverOnce sync.Once
+
+func registerConsoleDriver() {
+	consoleDriverOnce.Do(func() {
+		sql.Register(consoleDriverName, &sqlite3.SQLiteDriver{
+			ConnectHook: func(c *sqlite3.SQLiteConn) error {
+				c.SetLimit(sqlite3.SQLITE_LIMIT_LENGTH, maxConsoleValue)
+				return nil
+			},
+		})
+	})
+}
 
 // A Log is a durable, SQLite-backed record stream. Records are rows in a single
 // live database file (log.db); retention evicts the oldest rows into sealed,
@@ -101,8 +131,12 @@ type Log struct {
 	ins *sql.Stmt
 
 	roOnce sync.Once
-	ro     *sql.DB // lazily-opened read-only handle for QuerySQL
+	ro     *sql.DB // lazily-opened read-only handle for internal reads
 	roErr  error
+
+	conOnce sync.Once
+	con     *sql.DB // lazily-opened read-only handle for the SQL console (value-size clamped)
+	conErr  error
 
 	sinceEvict int
 	lastEvict  time.Time
@@ -402,6 +436,10 @@ func (l *Log) Close() error {
 		l.ro.Close()
 		l.ro = nil
 	}
+	if l.con != nil {
+		l.con.Close()
+		l.con = nil
+	}
 	return err
 }
 
@@ -593,12 +631,13 @@ func (l *Log) QuerySQL(query string, maxRows int) (*QueryResult, error) {
 	if maxRows <= 0 || maxRows > 100000 {
 		maxRows = 10000
 	}
-	if _, err := l.reader(); err != nil {
+	db, err := l.console()
+	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	rows, err := l.ro.QueryContext(ctx, q)
+	rows, err := db.QueryContext(ctx, q)
 	if err != nil {
 		return nil, err
 	}
@@ -608,6 +647,7 @@ func (l *Log) QuerySQL(query string, maxRows int) (*QueryResult, error) {
 		return nil, err
 	}
 	res := &QueryResult{Columns: cols, Rows: [][]any{}}
+	var buffered int64 // bytes of string/blob cells held, to bound memory
 	for rows.Next() {
 		if len(res.Rows) >= maxRows {
 			break
@@ -621,9 +661,16 @@ func (l *Log) QuerySQL(query string, maxRows int) (*QueryResult, error) {
 			return nil, err
 		}
 		for i, c := range cells {
-			if b, ok := c.([]byte); ok {
-				cells[i] = string(b)
+			switch v := c.(type) {
+			case []byte:
+				buffered += int64(len(v))
+				cells[i] = string(v)
+			case string:
+				buffered += int64(len(v))
 			}
+		}
+		if buffered > maxConsoleResult {
+			return nil, fmt.Errorf("result too large (over %d MiB); add a LIMIT or select fewer/narrower columns", maxConsoleResult>>20)
 		}
 		res.Rows = append(res.Rows, cells)
 	}

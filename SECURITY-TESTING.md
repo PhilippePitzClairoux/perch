@@ -230,6 +230,56 @@ regression coverage in `TestSecurityHardening`.
   sign-in page. Knowing the account name is enough to keep it paused with failed
   attempts (30 seconds at a time).
 
+## 5a. API fuzzing & DoS red-team (2026-12-23)
+
+The loopback API was attacked afresh: every route re-reviewed, then driven on a
+throwaway instance (isolated state dir, loopback, `-gui-auth=false`) with ~5,000
+malformed requests (oversized, binary, traversal, injection, type-confusion
+across all GET params), pathological KQL, and SQL-console abuse. One real issue
+was found and fixed; everything else held.
+
+### Finding and fix
+
+- **Memory-exhaustion DoS via the read-only SQL console (fixed).** A single
+  `GET /api/query?q=...` that selects large synthetic values — e.g. eight columns
+  of `hex(randomblob(2e8))` — made `Log.QuerySQL` buffer every cell with no size
+  bound. The 15 s deadline never fired (allocation outruns it) and `maxRows` is
+  useless against one wide row: peak RSS went from ~75 MB to **6.3 GB** (3.2 GB
+  response) and would OOM-kill the monitor on a normally provisioned host —
+  blinding the EDR. Reachable with `-gui-auth=false` by any local client, or by a
+  signed-in operator otherwise; the GET path needs no `X-Perch` header. Fix
+  (`internal/store`): the console now uses a dedicated read-only connection whose
+  `SQLITE_LIMIT_LENGTH` is clamped to 16 MiB (a bigger value errors instead of
+  allocating), and `QuerySQL` enforces a cumulative 128 MiB budget across all
+  buffered cells, returning "result too large" past it. After the fix the same
+  attack holds peak RSS at ~80 MB and the monitor stays up; normal queries are
+  unaffected. Regression: `TestQuerySQLMemoryBounded`.
+
+### Confirmed-adequate defenses (no change needed)
+
+- **No side-effecting GET / write without a header.** Every mutating route
+  (`exclusions`, `exclusions/delete`, `bundle`, `suggestions/dismiss`,
+  `settings`, `restart`) is `POST`-only and `secure()` requires the non-simple
+  `X-Perch` header plus same-origin `Origin`; non-public routes also require the
+  session header (not a cookie), so cross-site requests cannot carry it.
+- **KQL cannot be weaponised.** Deep nesting (2,000 parens), 5,000-term OR
+  chains, wildcard storms, 40 KB literals, 2,000 repeated `filter=` params and
+  control bytes all return `400` in under 10 ms — no catastrophic backtracking.
+- **SQL console stays read-only, single-statement.** `drop`/`delete`/`update`/
+  `insert`/`attach`/`pragma writable_schema`/`load_extension` and stacked
+  statements are rejected; the event table was unchanged after the probes
+  (read-only handle + `_query_only` + SELECT/WITH-only + semicolon check).
+- **Result sizes are bounded.** `/api/events` caps at 2,000 rows in `queryDB`;
+  `/api/export` streams (never buffers) up to 100,000; oversized bodies → `400`.
+- **No panics.** ~5,000 hostile requests produced zero `500`s and no panic in
+  the log; net/http recovers per-request regardless.
+
+### Accepted residual risk
+
+- The SQL console and `-gui-auth=false` caveats from section 5 still apply: an
+  operator who can query can still run an expensive (but now memory-bounded)
+  query, and `-gui-auth=false` trusts every local client.
+
 ## 6. Browser URL tracking — privacy & safety review (2026-12-21)
 
 The **Browsing** feature reads users' browser history (Chromium family + Firefox)

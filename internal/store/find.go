@@ -46,6 +46,21 @@ func (l *Log) reader() (*sql.DB, error) {
 	return l.ro, l.roErr
 }
 
+// console returns a read-only handle for the SQL console. Its connections clamp
+// SQLITE_LIMIT_LENGTH so no single value can exhaust memory; it is kept apart
+// from reader() so internal reads are unaffected.
+func (l *Log) console() (*sql.DB, error) {
+	l.conOnce.Do(func() {
+		registerConsoleDriver()
+		l.con, l.conErr = sql.Open(consoleDriverName, roDSN(filepath.Join(l.dir, logFileName)))
+		if l.conErr == nil {
+			l.con.SetMaxOpenConns(2)
+			l.con.SetConnMaxIdleTime(time.Minute)
+		}
+	})
+	return l.con, l.conErr
+}
+
 // Rows runs a query on the live database and calls scan for every row.
 func (l *Log) Rows(scan func(*sql.Rows) error, query string, args ...any) error {
 	if l == nil {
