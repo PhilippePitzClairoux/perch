@@ -32,6 +32,7 @@
     <button class="tab" data-view="browser">Browsing</button>
     <button class="tab" data-view="signatures">Signatures</button>
     <button class="tab" data-view="exclusions">Exclusions</button>
+    <button class="tab" data-view="perf">Performance</button>
     <button class="tab" data-view="settings">Settings</button>
   </nav>
   <div class="spacer"></div>
@@ -244,6 +245,40 @@
       <div id="chartPkgMgr" class="chart chart-bars"></div>
     </div>
   </div>
+</section>
+
+<!-- ========================= PERFORMANCE ======================== -->
+<section class="view hidden" id="view-perf">
+  <div id="perfmeta" class="meta"></div>
+  <div id="perfcards" class="perf-cards"></div>
+  <div class="charts">
+    <div class="chart-card">
+      <h3 class="excl-h">CPU <span class="meta">(100% = one core)</span></h3>
+      <div id="chartPerfCPU" class="chart"></div>
+      <div id="legPerfCPU" class="legend"></div>
+    </div>
+    <div class="chart-card">
+      <h3 class="excl-h">Memory of the process</h3>
+      <div id="chartPerfMem" class="chart"></div>
+      <div id="legPerfMem" class="legend"></div>
+    </div>
+    <div class="chart-card">
+      <h3 class="excl-h">Events per second</h3>
+      <div id="chartPerfEvents" class="chart"></div>
+      <div id="legPerfEvents" class="legend"></div>
+    </div>
+  </div>
+  <h3 class="excl-h">eBPF programs <span id="perfprogmeta" class="meta"></span></h3>
+  <p id="perferr" class="perf-problem hidden" role="alert"></p>
+  <table id="perfprogtbl">
+    <thead><tr><th>program</th><th>attached to</th><th>type</th><th title="percent of one core">CPU</th><th>runs/s</th><th>average run</th><th title="runs the kernel skipped because the program was already running on that CPU">missed</th><th>memory</th></tr></thead>
+    <tbody id="perfprogrows"></tbody>
+  </table>
+  <h3 class="excl-h">eBPF maps <span class="meta">(memory shared by the programs and perch)</span></h3>
+  <table id="perfmaptbl">
+    <thead><tr><th>map</th><th>type</th><th title="for a ring buffer, its size in bytes">capacity</th><th>memory</th></tr></thead>
+    <tbody id="perfmaprows"></tbody>
+  </table>
 </section>
 
 <!-- ======================== DEPENDENCIES ======================== -->

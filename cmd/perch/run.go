@@ -38,6 +38,7 @@ import (
 	"github.com/perch/perch/internal/localauth"
 	"github.com/perch/perch/internal/netmon"
 	"github.com/perch/perch/internal/output"
+	"github.com/perch/perch/internal/perfmon"
 	"github.com/perch/perch/internal/probe"
 	"github.com/perch/perch/internal/proc"
 	"github.com/perch/perch/internal/response"
@@ -584,6 +585,14 @@ func runMonitor(args []string) error {
 		"sensitive_paths", len(cfg.SensitivePaths), "scan", scanner != nil, "yara_rules", yr.Count(),
 		"intel_indicators", intelMgr.Store().Len(), "enforcer", enf != nil, "respond", *rsp.actions, "protect", enf != nil && *rsp.protect)
 
+	events := make(chan event.Event, 8192) // from the sensors to the main loop
+	var perf *perfmon.Monitor              // feeds the console's Performance tab
+	if guiOn {
+		perf = newPerfMonitor(p, enf, scanner, events, *cf.dns)
+		integWG.Add(1)
+		go func() { defer integWG.Done(); perf.Run(ctx) }()
+	}
+
 	// ---- timeline (durable record of every event/alert + local web console)
 	// -gui implies recording, since the console reads from the database.
 	if *tf.enabled || guiOn {
@@ -657,6 +666,7 @@ func runMonitor(args []string) error {
 				VulnHistPath:        filepath.Join(*cf.stateDir, "db", "docs", "vulnhist.json.gz"),
 				OnExclusionsChanged: loadExclusions,
 				Signatures:          sigs,
+				Perf:                perf,
 				Auth:                auth,
 				Settings:            settings,
 				VulnScan:            *vf.scan,
@@ -720,7 +730,6 @@ func runMonitor(args []string) error {
 	}()
 
 	// ---- producers: closing events only after every producer returned
-	events := make(chan event.Event, 8192)
 	var prodWG sync.WaitGroup
 	prodWG.Add(1)
 	go func() {
@@ -790,7 +799,8 @@ func runMonitor(args []string) error {
 		if err := profiler.Save(); err != nil {
 			slog.Warn("behavior baseline save", "err", err)
 		}
-		p.Close() // closes the ring buffer; Run returns
+		perf.Stop() // reads from the sensors
+		p.Close()   // closes the ring buffer; Run returns
 		if enf != nil {
 			enf.Close()
 		}
@@ -815,6 +825,7 @@ loop:
 			if !ok {
 				break loop
 			}
+			perf.Event()
 			dns, _ := ev.(*event.DNS)
 			if dns != nil {
 				if p, ok := procs.Get(dns.PID); ok {
@@ -931,6 +942,29 @@ loop:
 		return errRestart
 	}
 	return nil
+}
+
+// newPerfMonitor measures what perch and its eBPF programs cost.
+func newPerfMonitor(p *probe.Probe, enf *probe.Enforcer, sc *scan.Scanner, events chan event.Event, dns bool) *perfmon.Monitor {
+	cfg := perfmon.Config{
+		Programs: p.StatPrograms(dns), Hooks: map[string]perfmon.Hook{}, Ring: p.Ring,
+		Queue: func() (int, int) { return len(events), cap(events) },
+		Drops: p.Drops,
+	}
+	if enf != nil {
+		cfg.Programs = append(cfg.Programs, enf.ProgramIDs()...)
+		cfg.Drops = func() uint64 { return p.Drops() + enf.Drops() }
+	}
+	for name, s := range probe.Sections() {
+		cfg.Hooks[name] = perfmon.Hook{Name: s[0], Attach: s[1]}
+	}
+	if sc != nil {
+		cfg.Scans = func() (int, int, uint64) {
+			used, size := sc.Queue()
+			return used, size, sc.Dropped.Load()
+		}
+	}
+	return perfmon.New(cfg)
 }
 
 func trunc(s string, n int) string {

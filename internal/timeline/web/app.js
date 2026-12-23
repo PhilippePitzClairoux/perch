@@ -271,6 +271,7 @@ function refresh() {
   else if (view === "browser") return loadBrowser();
   else if (view === "signatures") return loadSignatures();
   else if (view === "exclusions") return loadExclusions();
+  else if (view === "perf") return loadPerf();
   else if (view === "settings") return loadSettings();
 }
 
@@ -1134,26 +1135,41 @@ function svgEl(tag, attrs) {
   return e;
 }
 // lineChart draws one filled line per field over the bucket array. Data is
-// numeric only, built via the SVG DOM API — never innerHTML.
-function lineChart(host, buckets, fields) {
+// numeric only, built via the SVG DOM API — never innerHTML. A null leaves a gap.
+// Optional: fmt formats the largest value, time is the key of the time of a
+// bucket (else they are evenly spaced), and min is the least height of the scale.
+function lineChart(host, buckets, fields, { fmt = String, time, min = 1 } = {}) {
   host.textContent = "";
-  const W = host.clientWidth || 600, H = 170, padL = 34, padB = 18, padT = 8, padR = 8;
+  const W = host.clientWidth || 600, H = 170, padL = time ? 56 : 34, padB = 18, padT = 8, padR = 8;
   const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, width: "100%", height: H });
   const n = buckets.length;
-  let max = 1;
+  let max = min;
   for (const b of buckets) for (const f of fields) max = Math.max(max, b[f.key] || 0);
-  const x = (i) => padL + (W - padL - padR) * (n <= 1 ? 0 : i / (n - 1));
+  const at = (i) => (time ? (buckets[i][time] - buckets[0][time]) / (buckets[n - 1][time] - buckets[0][time]) : i / (n - 1));
+  const x = (i) => padL + (W - padL - padR) * (n <= 1 ? 0 : at(i));
   const y = (v) => H - padB - (H - padB - padT) * (v / max);
   // axes
   svg.appendChild(svgEl("line", { x1: padL, y1: H - padB, x2: W - padR, y2: H - padB, class: "axis" }));
   svg.appendChild(svgEl("line", { x1: padL, y1: padT, x2: padL, y2: H - padB, class: "axis" }));
   const ylab = svgEl("text", { x: padL - 4, y: padT + 8, class: "axlabel", "text-anchor": "end" });
-  ylab.textContent = String(max); svg.appendChild(ylab);
+  ylab.textContent = fmt(max); svg.appendChild(ylab);
+  if (time && n > 1) {
+    for (const [i, anchor] of [[0, "start"], [n - 1, "end"]]) {
+      const t = svgEl("text", { x: x(i), y: H - 5, class: "axlabel", "text-anchor": anchor });
+      t.textContent = new Date(buckets[i][time]).toLocaleTimeString(); svg.appendChild(t);
+    }
+  }
   for (const f of fields) {
-    let d = "";
-    buckets.forEach((b, i) => { d += (i ? "L" : "M") + x(i).toFixed(1) + " " + y(b[f.key] || 0).toFixed(1) + " "; });
-    const area = `M${x(0).toFixed(1)} ${(H - padB).toFixed(1)} ` + d.replace(/^M/, "L") +
-      `L${x(n - 1).toFixed(1)} ${(H - padB).toFixed(1)} Z`;
+    let d = "", area = "", from = -1; // from is where the current stretch without a gap began
+    const floor = (H - padB).toFixed(1);
+    buckets.forEach((b, i) => {
+      if (b[f.key] === null) { from = -1; return; }
+      const p = x(i).toFixed(1) + " " + y(b[f.key] || 0).toFixed(1) + " ";
+      d += (from < 0 ? "M" : "L") + p;
+      area += (from < 0 ? `M${x(i).toFixed(1)} ${floor} ` : "") + "L" + p;
+      if (from < 0) from = i;
+      if (i === n - 1 || buckets[i + 1][f.key] === null) area += `L${x(i).toFixed(1)} ${floor} Z `;
+    });
     svg.appendChild(svgEl("path", { d: area, fill: f.color, "fill-opacity": "0.12", stroke: "none" }));
     svg.appendChild(svgEl("path", { d, fill: "none", stroke: f.color, "stroke-width": "1.6" }));
   }
@@ -1290,6 +1306,86 @@ async function renderSqlCharts(win, sevColor) {
   for (const [id, sql, colorFn] of jobs) {
     const res = await sqlRows(sql, 100);
     barChart($(id), rowsToBars(res, colorFn));
+  }
+}
+
+// --------------------------------------------------------- performance
+let perfData = null, perfTimer = null;
+const pct = (v) => (v === null || v === undefined ? "–" : (v >= 10 ? v.toFixed(0) : v >= 0.1 || v === 0 ? v.toFixed(1) : v >= 0.001 ? v.toFixed(3) : "<0.001") + "%");
+const perSec = (v) => (v === null || v === undefined ? "–" : v >= 10 || v === 0 ? Math.round(v).toLocaleString() : v.toFixed(1));
+const fmtNS = (v) => (v === null || v === undefined ? "–" : v >= 1e6 ? (v / 1e6).toFixed(1) + " ms" : v >= 1000 ? (v / 1000).toFixed(1) + " µs" : Math.round(v) + " ns");
+const fmtBytes = (n) => (n >= 1 << 30 ? (n / (1 << 30)).toFixed(1) + " GB" : n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + " MB" : n >= 1024 ? (n / 1024).toFixed(0) + " KB" : (n || 0) + " B");
+function fmtSpan(s) {
+  const d = Math.floor(s / 86400), h = Math.floor(s / 3600) % 24, m = Math.floor(s / 60) % 60;
+  return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : m ? `${m}m ${Math.floor(s % 60)}s` : Math.floor(s) + "s";
+}
+// loadPerf shows what perch costs. It repeats while the tab is open, with or
+// without "live": the kernel only times the programs while someone looks.
+// byItself says that nobody asked, so that it does not keep the session alive.
+async function loadPerf(byItself) {
+  clearTimeout(perfTimer);
+  let again = 5000;
+  try {
+    const r = await api("/api/perf", byItself === true ? { headers: { "X-Perch-Background": "1" } } : {});
+    if (!r.ok) { $("perfmeta").textContent = (await r.text()).trim(); return; }
+    perfData = await r.json();
+    if (perfData.bpf.cpu === null && !perfData.bpf.error) again = 1500; // the first rates are on their way
+    renderPerf();
+  } catch { $("perfmeta").textContent = "connection lost"; }
+  clearTimeout(perfTimer);
+  perfTimer = setTimeout(perfAgain, again);
+}
+function perfAgain() { if (view === "perf" && !document.hidden && !loginDone) loadPerf(true); }
+document.addEventListener("visibilitychange", perfAgain);
+
+function renderPerf() {
+  const d = perfData, p = d.process, b = d.bpf;
+  $("perfmeta").textContent = `perch has been running for ${fmtSpan(d.uptime)} · ${d.cores} cores · updates every 5s while this tab is open`;
+  const cards = $("perfcards"); cards.textContent = "";
+  const card = (name, value, lines, bad) => {
+    const c = el("div", "perf-card" + (bad ? " bad" : ""));
+    c.appendChild(el("div", "muted", name)); c.appendChild(el("div", "perf-value", value));
+    for (const l of lines) if (l) c.appendChild(el("div", "muted", l));
+    cards.appendChild(c);
+  };
+  const waiting = (what, u) => u && `${what}: ${u.used.toLocaleString()} of ${u.size.toLocaleString()}`;
+  card("CPU, perch", pct(p.cpu), [`${pct(p.cpu / d.cores)} of the machine`, `${fmtSpan(p.cpu_sec)} of CPU time in total`]);
+  card("CPU, eBPF programs", b.cpu === null ? (b.error ? "unknown" : "measuring…") : pct(b.cpu),
+    [b.cpu !== null && `${pct(b.cpu / d.cores)} of the machine`, b.runs !== null && `${perSec(b.runs)} runs per second`]);
+  card("Memory", fmtBytes(p.rss), [`${pct(100 * p.rss / d.memory)} of ${fmtBytes(d.memory)}`, "peak " + fmtBytes(p.peak_rss), p.swap > 0 && fmtBytes(p.swap) + " in swap"]);
+  card("Memory, eBPF", b.programs && b.programs.length ? fmtBytes(b.memory) : "measuring…", ["in the kernel, not part of the process"]);
+  card("Events", perSec(p.events) + "/s", [d.events.toLocaleString() + " since the start", waiting("waiting", d.queue),
+    d.ring && `ring buffer ${pct(100 * d.ring.used / d.ring.size)} full`]);
+  card("Lost events", d.drops.toLocaleString(), [d.drops ? "the ring buffer was full: perch did not see these" : "the ring buffer has never been full"], d.drops > 0);
+  if (d.scans) card("File scans", d.scans.used.toLocaleString() + " waiting", [`room for ${d.scans.size.toLocaleString()}`, `${d.scans_dropped.toLocaleString()} skipped because it was full`], d.scans_dropped > 0);
+  card("Database", fmtBytes(d.db.active_bytes), [d.db.records.toLocaleString() + " records", d.db.sealed_bytes > 0 && fmtBytes(d.db.sealed_bytes) + " of archives",
+    `${fmtBytes(p.written)} written to disk since the start`]);
+  card("Process", `${p.threads} threads`, [`${p.goroutines.toLocaleString()} goroutines`, `${p.files.toLocaleString()} open files`, `${p.gc.toLocaleString()} garbage collections`]);
+
+  const h = d.history, draw = (id, fields, opt) => { lineChart($("chart" + id), h, fields, { time: "t", ...opt }); legend($("leg" + id), fields); };
+  draw("PerfCPU", [{ key: "cpu", color: "#4aa3ff", label: "perch" }, { key: "bpf", color: "#ff9f43", label: "eBPF programs (only while this tab is open)" }], { fmt: pct });
+  draw("PerfMem", [{ key: "rss", color: "#c678dd", label: "resident" }, { key: "heap", color: "#6fcf97", label: "of which Go heap" }], { fmt: fmtBytes });
+  draw("PerfEvents", [{ key: "events", color: "#6fcf97", label: "handled" }], { fmt: perSec });
+
+  $("perferr").textContent = b.error || ""; $("perferr").classList.toggle("hidden", !b.error);
+  $("perfprogmeta").textContent = b.programs && b.programs.length ? `(${b.programs.length} loaded; they run inside the kernel, in every process that triggers them)` : "";
+  renderPerfTables();
+}
+function renderPerfTables() {
+  const b = (perfData || {}).bpf || {}, progs = $("perfprogrows"), maps = $("perfmaprows");
+  progs.textContent = ""; maps.textContent = "";
+  for (const g of sorted("perfprogtbl", b.programs || [])) {
+    const tr = el("tr");
+    tr.title = "program id " + g.id;
+    for (const v of [g.name, g.attach || "", g.type || "", pct(g.cpu), perSec(g.runs), fmtNS(g.avg_ns), g.missed.toLocaleString(), fmtBytes(g.memory)]) tr.appendChild(cell(v));
+    if (g.gone) tr.firstChild.className = "perf-problem";
+    progs.appendChild(tr);
+  }
+  for (const m of sorted("perfmaptbl", b.maps || [])) {
+    const tr = el("tr");
+    tr.title = m.count > 1 ? m.count + " maps, one for each program" : "map id " + m.id;
+    for (const v of [m.name + (m.count > 1 ? " ×" + m.count : ""), m.type, m.max_entries.toLocaleString(), fmtBytes(m.memory)]) tr.appendChild(cell(v));
+    maps.appendChild(tr);
   }
 }
 
@@ -2261,6 +2357,9 @@ sortable("burltbl", [down((v) => when(v.last_visit)), down((v) => v.visit_count)
 sortable("bdomtbl", [down((d) => d.visits), down((d) => d.urls), down((d) => when(d.last_visit)), up((d) => d.host)], () => renderBrowserFirstPage(), [0, true]);
 sortable("gruletbl", [up((r) => sigEngineName(r.engine)), down((r) => sevRank(r.severity)), up((r) => r.name), up(joined("mitre")), up((r) => r.source),
   down((r) => { const h = sigHits(r.id); return h.alerts + h.excluded; }), down((r) => when(sigHits(r.id).last))], renderSignatures, [2, false]);
+sortable("perfprogtbl", [up((g) => g.name), up((g) => g.attach), up((g) => g.type), down((g) => g.cpu), down((g) => g.runs), down((g) => g.avg_ns),
+  down((g) => g.missed), down((g) => g.memory)], renderPerfTables, [3, true]);
+sortable("perfmaptbl", [up((m) => m.name), up((m) => m.type), down((m) => m.max_entries), down((m) => m.memory)], renderPerfTables, [3, true]);
 sortable("gskiptbl", [up((s) => sigEngineName(s.engine)), up((s) => s.title), up((s) => s.source), up((s) => s.reason)], renderSignatures);
 sortable("gdbtbl", [up((d) => d.path), down((d) => d.version), down((d) => when(d.built)), down((d) => d.usable), down((d) => d.stats.allow)], renderSignatures);
 sortable("ghittbl", [down((h) => when(h.time)), up((h) => h.signature), up((h) => h.path)], renderSignatures, [0, true]);

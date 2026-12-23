@@ -656,6 +656,9 @@ func Findings(r Result) []Alert {
 	return out
 }
 
+// Queue returns how many files wait to be scanned, and how many can.
+func (s *Scanner) Queue() (used, size int) { return len(s.jobs), cap(s.jobs) }
+
 // LogStats logs scanner counters.
 func (s *Scanner) LogStats() {
 	if d := s.Dropped.Load(); d > 0 {

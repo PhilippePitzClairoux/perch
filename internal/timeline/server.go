@@ -24,6 +24,7 @@ import (
 	"github.com/perch/perch/internal/deps"
 	"github.com/perch/perch/internal/exclude"
 	"github.com/perch/perch/internal/netmon"
+	"github.com/perch/perch/internal/perfmon"
 	"github.com/perch/perch/internal/sigstatus"
 	"github.com/perch/perch/internal/suggest"
 	"github.com/perch/perch/internal/sysmon"
@@ -88,6 +89,9 @@ type Options struct {
 
 	// Signatures reports the loaded detection signatures at /api/signatures.
 	Signatures *sigstatus.Tracker
+
+	// Perf measures what perch itself costs, for /api/perf.
+	Perf *perfmon.Monitor
 
 	// Auth, if set, makes everything but the login page require a session.
 	Auth Authenticator
@@ -204,6 +208,7 @@ func NewServer(store *Store, addr string, opt Options) *Server {
 	mux.HandleFunc("/api/rule", s.handleRule)
 	mux.HandleFunc("/api/settings", s.handleSettings)
 	mux.HandleFunc("/api/restart", s.handleRestart)
+	mux.HandleFunc("/api/perf", s.handlePerf)
 	mux.HandleFunc("/api/series", s.handleSeries)
 	mux.HandleFunc("/api/query", s.handleQuery)
 	mux.HandleFunc("/api/export", s.handleExport)
