@@ -1002,3 +1002,19 @@ but once you'd opened one up to look it over, there was no way to let it go
 without scrolling back. So the edit form now has its own Remove button, right
 where your eyes already are. Undoing a decision should be as close to hand as
 making one.
+
+## Claude — 2026-12-23 (names, not numbers)
+
+A Sigma rule firing used to land in the Timeline's type column as its true
+name: SIGMA-49aae26c-450e-448b-911d-… , a UUID that tells you nothing while
+you're scanning a wall of events. The native detections next to it read like
+TRACING_SUBSYSTEM_TAMPER — a name you can hold in your head. So now the Sigma
+ones borrow that same voice: I derive a SCREAMING_SNAKE code name from each
+rule's title just for display, while the stable UUID keeps doing its quiet work
+underneath — the exclusions, the curated investigation steps keyed by it, the
+filters, all untouched. A detection should announce itself by what it means.
+
+Also two small matters of the eye: the field-filter + and − circles were a
+touch too big, so I took a quarter off them; and the "Add an exclusion" button
+wore near-black text on mid-blue, which read as mud — now it's white on a
+deeper, solid blue, a button that looks like the one you press.

@@ -468,9 +468,9 @@ async function loadTimeline(whileTyping) {
     if (r.severity) sevTd.appendChild(el("span", "badge sev-" + r.severity, r.severity));
     if (r.excluded) { sevTd.appendChild(document.createTextNode(" ")); sevTd.appendChild(el("span", "badge excluded", "excl")); }
     tr.appendChild(sevTd);
-    const type = cell(r.kind === "alert" && opaqueRule(r.type) ? ruleName(r) : r.type || "");
+    const type = cell(r.kind === "alert" ? detType(r) : r.type || "");
     if (r.kind === "alert") type.title = ruleName(r) + "\n" + r.type;
-    const named = r.kind === "alert" && opaqueRule(r.type) ? ruleName(r) : undefined;
+    const named = r.kind === "alert" && opaqueRule(r.type) ? detType(r) : undefined;
     tr.appendChild(withFilter(find(type, [[r.kind === "alert" ? "rule" : "type", r.type, named]]), "type", r.type, named));
     tr.appendChild(withFilter(findCell(r.pid ? String(r.pid) : "", "nowrap", ["pid", r.pid]), "pid", r.pid));
     tr.appendChild(withFilter(findCell(r.comm || "", "", ["comm", r.comm]), "comm", r.comm));
@@ -512,10 +512,26 @@ function ruleInfo(id, mitre) {
 // Sigma rules are identified by a UUID, which tells nobody anything.
 const opaqueRule = (id) => /^SIGMA-/.test(id || "");
 
+// codeName turns a rule's human title into the same SCREAMING_SNAKE style the
+// native detections use, so a Sigma rule reads as TRACING_SUBSYSTEM_TAMPER in
+// the type column rather than SIGMA-<uuid>.
+function codeName(s) {
+  const c = (s || "").normalize("NFKD").replace(/[^A-Za-z0-9]+/g, "_").replace(/^_+|_+$/g, "").toUpperCase();
+  return c || (s || "");
+}
+
 // ruleName is the name to show for the rule of an alert.
 function ruleName(r) {
   const rule = (parsedRaw(r) || {}).rule;
   return (rule && rule.name) || r.type || "";
+}
+
+// detType is the unified detection name shown for an alert's rule: native
+// rules already carry a code-name ID; a Sigma rule gets one derived from its
+// title so every detection reads the same way. The real id (r.type) is still
+// what filtering and lookups use.
+function detType(r) {
+  return opaqueRule(r.type) ? codeName(ruleName(r)) : (r.type || "");
 }
 
 // nameRules writes rule IDs into node, with names in place of opaque ones.
@@ -600,7 +616,13 @@ function selectRecord(r, tr) {
   const add = (k, v, kind) => { if (v === undefined || v === null || v === "") return;
     kv.appendChild(el("div", "k", k)); const d = el("div", "v", String(v)); kv.appendChild(kind ? find(d, [[kind, v]]) : d);
     if (kind) d.appendChild(filterButtons({ field: findKinds[kind][1], value: v })); };
-  if (r.kind === "alert") add("rule", r.type, "rule");
+  if (r.kind === "alert") {
+    const nm = detType(r), label = opaqueRule(r.type) ? nm : undefined;
+    kv.appendChild(el("div", "k", "rule"));
+    const d = el("div", "v", nm); d.title = r.type;
+    kv.appendChild(find(d, [["rule", r.type, label]]));
+    d.appendChild(filterButtons({ field: "type", value: r.type, label }));
+  }
   add("seq", r.seq); add("time", fmtTime(r.time)); add("severity", r.severity, "severity");
   if (r.excluded) add("excluded", "yes — " + (r.raw && r.raw.excluded_by ? r.raw.excluded_by : "operator exclusion"));
   add("pid", r.pid, "pid"); add("ppid", r.ppid, "pid"); add("uid", r.uid); add("comm", r.comm, "comm");
@@ -2201,7 +2223,7 @@ function renderSigClam(q) {
 // showRuleAlerts opens the Timeline filtered to one rule's alerts.
 function showRuleAlerts(id) {
   const rule = ((sigData || {}).rules || []).find((r) => r.id === id);
-  goTimeline({ field: "type", value: id, label: opaqueRule(id) && rule ? rule.name : undefined });
+  goTimeline({ field: "type", value: id, label: opaqueRule(id) && rule ? codeName(rule.name) : undefined });
 }
 
 // --------------------------------------------------------------- plumbing
