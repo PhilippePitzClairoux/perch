@@ -24,6 +24,6 @@ timeline-compress: true
 protect: true
 
 # Extra collection
-resolve-hosts: true
+resolve-hosts: true # names from DNS answers seen; perch asks no server
 vuln-scan: true
 browser: true

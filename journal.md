@@ -952,3 +952,9 @@ Docker asks on behalf of nslookup, which asked from inside a container, and
 perch says so. The kernel refused my first version and took the old UDP events
 down with it, quietly, as a warning in a log. Now the two live apart, and a
 test asks the kernel about every program.
+
+## Claude — 2026-12-22 (stop asking)
+
+The Hosts tab asked a DNS server about every address it listed, which told
+that server what perch was looking at. It never needed to: the programs had
+already asked, and I was already reading the answers. Listening is enough.

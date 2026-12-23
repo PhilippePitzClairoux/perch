@@ -86,7 +86,7 @@ func addCoreFlags(fs *flag.FlagSet) *coreFlags {
 		ctlPath:      fs.String("control", defaultControlSocket, "control socket for \"perch stop\" ('' = off)"),
 		exclFile:     fs.String("exclusions", "", "YAML exclusions (allowlist) file; suppresses matching alerts and response (default <state-dir>/exclusions.yml)"),
 		showExcluded: fs.Bool("show-excluded", false, "print the full detail of excluded alerts (they are otherwise shown as a one-line INFO false-positive marker)"),
-		resolveHosts: fs.Bool("resolve-hosts", true, "resolve contacted remote IPs to hostnames via reverse DNS for the Hosts/Trends views (best-effort)"),
+		resolveHosts: fs.Bool("resolve-hosts", true, "show the names of contacted remote hosts in the Hosts/Trends views, learned from the DNS answers that programs receive; perch sends no DNS requests for this"),
 		trackBrowser: fs.Bool("browser", false, "track URLs visited from browsers: read the users' browser history (Chrome/Chromium/Edge/Brave/Vivaldi/Opera, Firefox) and serve them in the GUI (sensitive personal data; off by default)"),
 		lsm:          fs.Bool("lsm", true, "observe through the BPF LSM where the kernel has it; =false uses fentry and kprobes, which also see what another security module (AppArmor, SELinux) then denies"),
 		dns:          fs.Bool("dns", true, "record which program looks up which name in DNS, and the answer; =false keeps this out of the timeline, but rules on DNS then cannot fire or name the program"),

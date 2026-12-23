@@ -12,7 +12,6 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
-	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -33,9 +32,8 @@ type Registry struct {
 	maxPorts int
 	maxProcs int
 
-	resolve  bool
-	names    map[netip.Addr]string                            // reverse-DNS cache ("" = looked up, no name)
-	resolver func(context.Context, netip.Addr) (string, bool) // injectable (tests)
+	names map[netip.Addr]string // the name last used for a host, if known
+	learn func(netip.Addr) []string
 
 	path string // JSON snapshot path ("" disables persistence)
 }
@@ -50,10 +48,13 @@ type host struct {
 
 // Config tunes the registry. Zero values pick sensible defaults.
 type Config struct {
-	MaxHosts int  // default 8192
-	MaxPorts int  // distinct ports kept per host (default 64)
-	MaxProcs int  // distinct pids kept per host (default 64)
-	Resolve  bool // resolve each host's name via reverse DNS (best-effort)
+	MaxHosts int // default 8192
+	MaxPorts int // distinct ports kept per host (default 64)
+	MaxProcs int // distinct pids kept per host (default 64)
+	// Names returns the names an address is known by, the most recent first
+	// (optional). It must not ask a DNS server: watching the network should
+	// not cause traffic.
+	Names func(netip.Addr) []string
 	// File is a JSON snapshot path. When set, New loads it so the host
 	// history survives restarts, and Save / StartPersister write it back.
 	File string
@@ -73,9 +74,8 @@ func New(cfg Config) *Registry {
 	r := &Registry{
 		hosts: map[netip.Addr]*host{}, max: cfg.MaxHosts,
 		maxPorts: cfg.MaxPorts, maxProcs: cfg.MaxProcs,
-		resolve: cfg.Resolve, names: map[netip.Addr]string{},
-		resolver: defaultResolver,
-		path:     cfg.File,
+		names: map[netip.Addr]string{}, learn: cfg.Names,
+		path: cfg.File,
 	}
 	if r.path != "" {
 		r.load()
@@ -92,6 +92,10 @@ func (r *Registry) Observe(dst netip.Addr, port uint16, proto string, pid uint32
 	if t.IsZero() {
 		t = time.Now()
 	}
+	var names []string
+	if r.learn != nil {
+		names = r.learn(dst)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	h := r.hosts[dst]
@@ -101,6 +105,9 @@ func (r *Registry) Observe(dst netip.Addr, port uint16, proto string, pid uint32
 		}
 		h = &host{first: t, ports: map[uint16]struct{}{}, protos: map[string]struct{}{}, procs: map[uint32]string{}}
 		r.hosts[dst] = h
+	}
+	if len(names) > 0 {
+		r.names[dst] = names[0]
 	}
 	h.count++
 	if t.After(h.last) {
@@ -132,95 +139,6 @@ func (r *Registry) evictOldestLocked() {
 		delete(r.hosts, oldestKey)
 		delete(r.names, oldestKey)
 	}
-}
-
-// ResolvePending looks up a reverse-DNS name for every tracked host that does
-// not have one yet (best-effort, bounded concurrency), caching the result —
-// including an empty string, so a host that has no PTR record is not retried.
-// It returns how many names it newly resolved. Runs the lookups itself, so call
-// it from a background goroutine (see StartResolver), never the event loop.
-func (r *Registry) ResolvePending(ctx context.Context) int {
-	if r == nil || !r.resolve || r.resolver == nil {
-		return 0
-	}
-	r.mu.Lock()
-	var pending []netip.Addr
-	for ip := range r.hosts {
-		if _, done := r.names[ip]; !done {
-			pending = append(pending, ip)
-		}
-	}
-	r.mu.Unlock()
-	if len(pending) == 0 {
-		return 0
-	}
-	const maxConc = 8
-	sem := make(chan struct{}, maxConc)
-	var wg sync.WaitGroup
-	var rmu sync.Mutex
-	resolved := make(map[netip.Addr]string, len(pending))
-	for _, ip := range pending {
-		if ctx.Err() != nil {
-			break
-		}
-		wg.Add(1)
-		sem <- struct{}{}
-		go func(ip netip.Addr) {
-			defer wg.Done()
-			defer func() { <-sem }()
-			name, _ := r.resolver(ctx, ip)
-			rmu.Lock()
-			resolved[ip] = name
-			rmu.Unlock()
-		}(ip)
-	}
-	wg.Wait()
-	n := 0
-	r.mu.Lock()
-	for ip, name := range resolved {
-		r.names[ip] = name
-		if name != "" {
-			n++
-		}
-	}
-	r.mu.Unlock()
-	return n
-}
-
-// StartResolver runs ResolvePending on a background goroutine: shortly after
-// start, then periodically, until ctx is cancelled. A no-op unless resolution
-// is enabled.
-func (r *Registry) StartResolver(ctx context.Context) {
-	if r == nil || !r.resolve {
-		return
-	}
-	go func() {
-		initial := time.NewTimer(2 * time.Second)
-		defer initial.Stop()
-		tick := time.NewTicker(20 * time.Second)
-		defer tick.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-initial.C:
-				r.ResolvePending(ctx)
-			case <-tick.C:
-				r.ResolvePending(ctx)
-			}
-		}
-	}()
-}
-
-// defaultResolver is the real reverse-DNS lookup, with a short timeout.
-func defaultResolver(ctx context.Context, ip netip.Addr) (string, bool) {
-	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	names, err := net.DefaultResolver.LookupAddr(cctx, ip.String())
-	if err != nil || len(names) == 0 {
-		return "", false
-	}
-	return strings.TrimSuffix(names[0], "."), true
 }
 
 // --- persistence: a JSON snapshot that survives restarts ---
@@ -394,7 +312,7 @@ type ProcRef struct {
 // HostView is one host's aggregated record, for the API and GUI.
 type HostView struct {
 	IP       string    `json:"ip"`
-	Hostname string    `json:"hostname,omitempty"` // reverse-DNS name, if resolved
+	Hostname string    `json:"hostname,omitempty"` // the name it was last looked up by, if seen
 	Foreign  bool      `json:"foreign"`            // routable public address (not private/CGNAT/link-local)
 	Private  bool      `json:"private"`
 	Count    uint64    `json:"count"`

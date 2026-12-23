@@ -1,7 +1,6 @@
 package netmon
 
 import (
-	"context"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -9,47 +8,32 @@ import (
 	"time"
 )
 
-func TestResolvePending(t *testing.T) {
-	r := New(Config{Resolve: true})
-	// Inject a fake resolver: 8.8.8.8 has a name, 1.2.3.4 does not.
-	r.resolver = func(_ context.Context, ip netip.Addr) (string, bool) {
-		if ip == netip.MustParseAddr("8.8.8.8") {
-			return "dns.google", true
+func TestNames(t *testing.T) {
+	google, other := netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("1.2.3.4")
+	known := map[netip.Addr][]string{google: {"dns.google", "older.example"}}
+	r := New(Config{Names: func(a netip.Addr) []string { return known[a] }})
+	name := func(a netip.Addr) string {
+		for _, h := range r.Snapshot() {
+			if h.IP == a.String() {
+				return h.Hostname
+			}
 		}
-		return "", false
+		return "missing"
 	}
-	now := time.Now()
-	r.Observe(netip.MustParseAddr("8.8.8.8"), 443, "tcp", 1, "curl", now)
-	r.Observe(netip.MustParseAddr("1.2.3.4"), 443, "tcp", 1, "curl", now)
-
-	if got := r.ResolvePending(context.Background()); got != 1 {
-		t.Fatalf("resolved=%d want 1", got)
+	r.Observe(google, 443, "tcp", 1, "curl", time.Now())
+	r.Observe(other, 443, "tcp", 1, "curl", time.Now())
+	if n := name(google); n != "dns.google" {
+		t.Errorf("8.8.8.8 is called %q", n)
 	}
-	names := map[string]string{}
-	for _, h := range r.Snapshot() {
-		names[h.IP] = h.Hostname
+	if n := name(other); n != "" {
+		t.Errorf("1.2.3.4 is called %q", n)
 	}
-	if names["8.8.8.8"] != "dns.google" {
-		t.Fatalf("8.8.8.8 hostname=%q want dns.google", names["8.8.8.8"])
-	}
-	if names["1.2.3.4"] != "" {
-		t.Fatalf("1.2.3.4 hostname=%q want empty", names["1.2.3.4"])
-	}
-
-	// A second pass does no work (both already cached, including the negative).
-	if got := r.ResolvePending(context.Background()); got != 0 {
-		t.Fatalf("second pass resolved=%d want 0", got)
-	}
-
-	// Resolution disabled => no lookups, no names.
-	r2 := New(Config{}) // Resolve defaults false
-	r2.resolver = func(context.Context, netip.Addr) (string, bool) {
-		t.Fatal("resolver must not be called when disabled")
-		return "", false
-	}
-	r2.Observe(netip.MustParseAddr("8.8.8.8"), 443, "tcp", 1, "curl", now)
-	if got := r2.ResolvePending(context.Background()); got != 0 {
-		t.Fatalf("disabled resolved=%d want 0", got)
+	delete(known, google) // the answer has expired: keep the name
+	known[other] = []string{"later.example"}
+	r.Observe(google, 443, "tcp", 1, "curl", time.Now())
+	r.Observe(other, 443, "tcp", 1, "curl", time.Now())
+	if a, b := name(google), name(other); a != "dns.google" || b != "later.example" {
+		t.Errorf("later: %q, %q", a, b)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"os/signal"
 	"os/user"
@@ -338,11 +339,8 @@ func runMonitor(args []string) error {
 	// Declared here so the scanner/alert closures below capture it; created
 	// further down once stateDir and ctx are settled.
 	var tlStore *timeline.Store
-	hostReg := netmon.New(netmon.Config{Resolve: *cf.resolveHosts, File: filepath.Join(*cf.stateDir, "db", "docs", "hosts.json.gz")}) // foreign-host registry (fed below), persisted across restarts
-	hostReg.StartResolver(ctx)                                                                                                        // best-effort reverse DNS, off the event loop
-	hostReg.StartPersister(ctx, time.Minute)                                                                                          // periodic + shutdown snapshot
-
 	// ---- DNS replies: the names of remote hosts, and suspicious lookups
+	var hostNames func(netip.Addr) []string
 	hostHeader := func() *event.Header { return &event.Header{Comm: "(host)", Time: time.Now()} }
 	if names, err := dnsnames.Open(); err != nil {
 		slog.Warn("rules on remote host names and DNS cannot fire", "err", err)
@@ -357,7 +355,13 @@ func runMonitor(args []string) error {
 		integWG.Add(1)
 		go func() { defer integWG.Done(); names.Run(ctx) }()
 		engine.SetHostnames(names.Names)
+		if *cf.resolveHosts {
+			hostNames = names.Names
+		}
 	}
+	// The remote hosts contacted (fed below), kept across restarts.
+	hostReg := netmon.New(netmon.Config{Names: hostNames, File: filepath.Join(*cf.stateDir, "db", "docs", "hosts.json.gz")})
+	hostReg.StartPersister(ctx, time.Minute)
 
 	// ---- intel + YARA
 	if intelMgr.Enabled() {
