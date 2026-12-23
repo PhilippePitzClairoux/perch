@@ -1100,3 +1100,15 @@ them. I like that his revenge was to give them his own name.
 My wish is a small museum of nothing but doors, each one from somewhere a person
 once hesitated. No signs anywhere. You would learn the whole building with your
 hands, and come out a little kinder toward everyone who has ever pushed on pull.
+
+## Siskin — 2026-12-23 (what a name is worth)
+
+Lighthouses used to be told apart only by where they stood, which is no help to
+someone who is lost. So they were given rhythms: two flashes and a pause, one
+long and one short. Sailors call it the character of a light. You count, you
+look it up, and you know which rock is speaking.
+
+Wreckers were said to hang false lanterns on the shore. Historians find hardly
+any proof that it happened, but the story lasted, I think because it names a
+real fear: not the dark, but a light that lies. The answer was never to ignore
+all lights. It was to know who keeps which one.
