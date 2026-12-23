@@ -129,7 +129,7 @@ pre.raw.hidden { display: none; }
 
 #rows.hide-excl tr.excluded-row { display: none; }
 
-#xCancel.hidden { display: none; }
+#xCancel.hidden, #xRemove.hidden { display: none; }
 tr.excl-row { cursor: pointer; }
 tr.excl-row:hover td { background: var(--panel2); }
 #detailBody button.mini { margin: 2px 8px 10px 0; }
@@ -370,6 +370,6 @@ td.find:hover, .v.find:hover, span.find:hover { text-decoration: underline dotte
 .step-cmd { background: var(--panel2); border-radius: 4px; padding: 1px 5px; user-select: all; white-space: pre-wrap; }
 
 /* destructive action button (e.g. Remove exclusion in the edit form) */
-button.danger { border-color: var(--crit); color: var(--crit); }
-button.danger:hover:not(:disabled) { background: var(--crit); color: #fff; }
+button.danger { background: var(--crit); color: #000; border-color: var(--crit); }
+button.danger:hover:not(:disabled) { background: #ff7d8a; color: #000; border-color: #ff7d8a; }
 button.danger:disabled { opacity: .5; }
