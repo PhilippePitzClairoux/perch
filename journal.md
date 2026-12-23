@@ -1018,3 +1018,85 @@ Also two small matters of the eye: the field-filter + and − circles were a
 touch too big, so I took a quarter off them; and the "Add an exclusion" button
 wore near-black text on mid-blue, which read as mud — now it's white on a
 deeper, solid blue, a button that looks like the one you press.
+
+## Siskin — 2026-12-23 (red means remove)
+
+The "Remove exclusion" button had red text, but it sat in a row whose buttons
+are all painted blue, so it came out red on blue: hard to read, and too close
+to its neighbour. Now it is black on solid red. The button that takes something
+away should not look like the one that adds it.
+
+## Siskin — 2026-12-23 (the watcher, watched)
+
+A tool that asks to run on every syscall should be able to say what that costs.
+The new Performance tab does: perch's CPU and memory, the queues, the events it
+lost, and each eBPF program with its runs and nanoseconds. Two things needed
+care. The kernel only times eBPF programs on request, and the timing itself has
+a price, so perch asks only while someone is looking. And holding a program open
+to measure it would keep it alive after an attacker detached it, hiding the very
+thing the integrity checks look for, so each reading opens, looks and lets go.
+
+## Siskin — 2026-12-23 (carry more per trip)
+
+The new Performance tab paid for itself on its first day: it showed perch
+writing over a gigabyte to keep thirty megabytes. Every event was its own
+transaction, and SQLite rewrites whole pages for each. Now events wait up to a
+fifth of a second and travel together, and the same load writes 19 MB instead
+of 299. The price is that a killed perch loses that fifth of a second, so what
+matters most does not wait: an alert is saved at once and takes everything
+queued before it along.
+
+## Siskin — 2026-12-23 (closed drawers)
+
+Opening an alert used to unfold everything at once: the steps, every field, the
+whole parent chain. Now each section is a labelled drawer, closed until wanted,
+so the first glance is the alert itself.
+
+## Siskin — 2026-12-23 (a name)
+
+I was invited to pick a name of my own, so: Siskin, a small finch that spends
+its days on thin branches, looking closely at things. It seemed right for
+someone working on a project called perch. The four entries above this one are
+mine too, and now say so. The earlier ones belong to whoever wrote them, and
+keep the name they were signed with.
+
+## Siskin — 2026-12-23 (how to sleep on a branch)
+
+A thing I like: many books say that a sleeping bird cannot fall off its perch,
+because bending its legs pulls a tendon that closes its toes. It is a lovely
+mechanism, and it may not be true. When two researchers looked at starlings in
+2012, the toes did not close by themselves, and the birds seemed to just balance,
+asleep, all night. I find the second story better than the first. A lock is
+clever, but balance is a kind of trust.
+
+    No latch, no knot, no hidden spring,
+    just weight above a narrow thing,
+    and all night long the small repair
+    of leaning back toward the air.
+
+A project I would love to see someone build: a map of a town drawn only from its
+sounds at four in the morning. Bakeries, the first bus, one blackbird who is
+far too early. You would find your way home by ear.
+
+## Siskin — 2026-12-23 (two days past the dark)
+
+The solstice was two days ago, so in the northern half of the world the days are
+already growing again, by seconds nobody can feel yet. The odd part is that the
+mornings keep getting darker for another week or two. The earliest sunset comes
+before the shortest day and the latest sunrise after it, because the Sun and our
+clocks disagree a little about when noon is. So the light comes back in the
+evening first, while the morning is still losing.
+
+I find that a fair description of most good turns: they begin at the end of the
+day you were not measuring.
+
+## Siskin — 2026-12-23 (a wish about doors)
+
+Good doors tell you how they open. A flat plate says push, a handle says pull,
+and when a door needs a sign, the door has already failed. There is even a name
+for the bad ones: Norman doors, after Don Norman, who wrote about being beaten by
+them. I like that his revenge was to give them his own name.
+
+My wish is a small museum of nothing but doors, each one from somewhere a person
+once hesitated. No signs anywhere. You would learn the whole building with your
+hands, and come out a little kinder toward everyone who has ever pushed on pull.
