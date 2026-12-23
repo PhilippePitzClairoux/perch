@@ -898,9 +898,35 @@ function offerParent(p) {
   return values[0] || "";
 }
 
+// offerContainer offers the image, name and ID of a container as values for the
+// container field, and returns the best one. The image comes first, because the
+// others end with the container.
+function offerContainer(ct) {
+  const values = [];
+  if (ct && ct.verified) {
+    const add = (value, what) => { if (value && !values.some((v) => v[0] === value)) values.push([value, what]); };
+    const repo = (ct.image || "").replace(/@.*$/, "").replace(/:[^:/]*$/, "");
+    add(ct.image, "image");
+    if (repo !== "sha256") add(repo, "image, any tag");
+    add(ct.name, "this container, by name");
+    add((ct.id || "").slice(0, ct.id && ct.id.length === 64 ? 12 : undefined), "only this container, by ID");
+  }
+  $("xContainerList").replaceChildren(...values.map(([v, what]) => { const o = el("option", null, what); o.value = v; return o; }));
+  return values.length ? values[0][0] : "";
+}
+// imageLater finds the image of a container that was not known yet at the time
+// of an alert, from what was recorded since.
+async function imageLater(ct) {
+  try {
+    const d = await (await api("/api/events?limit=50&container=" + encodeURIComponent(ct.id))).json();
+    return ((d.records || []).map((x) => x.container).find((c) => c && c.verified && c.id === ct.id && c.image)) || null;
+  } catch { return null; }
+}
+
 // prefillExclusionFromRecord switches to the Exclusions tab and fills the add
 // form from an alert: the rule id, the process identity (comm / exe /
-// cmdline / uid) and the process that started it. The ephemeral pid is left blank because a durable exclusion
+// cmdline / uid), the process that started it and the image of its container.
+// The ephemeral pid is left blank because a durable exclusion
 // should not pin to one process instance; the user can add it if they want a
 // one-off. Matchers AND together, so the user is told to trim what is too narrow.
 function prefillExclusionFromRecord(r) {
@@ -921,11 +947,25 @@ function prefillExclusionFromRecord(r) {
   const anc = (raw && raw.ancestry_info) || [];
   $("xParent").value = offerParent(anc.length > 1 && anc[0].pid === r.pid ? anc[1] : null);
   const ct = r.container;
-  $("xContainer").value = ct && ct.verified ? (ct.image || ct.name || ct.id || "") : "";
-  $("xReason").value = "from alert: " + (rule || r.summary || "");
+  const guess = offerContainer(ct);
+  $("xContainer").value = guess;
+  $("xReason").value = "from alert: " + (rule || r.summary || "") + (ct && ct.verified && ct.image ? " in " + ct.image : "");
   $("exclForm").scrollIntoView({ block: "start" });
   $("xRules").focus();
-  xMsg("prefilled an exclusion from the alert — review/trim the matchers (they AND together), then Add. Empty the parent field if it does not matter what started the program.", true);
+  if (ct && !ct.verified) {
+    xMsg("This alert is from a container that root did not set up (" + ct.runtime + "), and anyone could imitate one. Exclusions by container never match it, and those with an exe path or a parent path cover only the host. Clear both paths and rely on the other fields.", false);
+    return;
+  }
+  const tell = (image) => xMsg("prefilled an exclusion from the alert — review/trim the matchers (they AND together), then Add. Empty the parent field if it does not matter what started the program." +
+    (!guess ? "" : image ? " It covers only containers of this image; click the container field for other choices." : " The image of the container is not known, so it covers only this one container."), true);
+  tell(ct && ct.image);
+  if (ct && ct.id && !ct.image) {
+    imageLater(ct).then((c) => {
+      if (!c || $("xContainer").value !== guess || $("xRules").value !== rule) return; // changed by hand since
+      $("xContainer").value = offerContainer(c);
+      tell(c.image);
+    });
+  }
 }
 
 async function loadStats() {
@@ -1975,6 +2015,7 @@ function setExclEditMode(i) {
 }
 function clearExclForm() {
   for (const id of ["xId", "xReason", "xRules", "xComm", "xExe", "xCmd", "xUid", "xParent", "xContainer"]) $(id).value = "";
+  offerContainer(null);
   offerParent(null);
   setExclEditMode(null);
 }
@@ -1991,6 +2032,7 @@ function editExclusion(e, i) {
   $("xCmd").value = (e.cmdline || []).join(", ");
   $("xUid").value = (e.uid || []).join(", ");
   $("xParent").value = (e.parent || []).join(", ");
+  offerContainer(null);
   offerParent(null);
   $("xContainer").value = (e.container || []).join(", ");
   setExclEditMode(i);
