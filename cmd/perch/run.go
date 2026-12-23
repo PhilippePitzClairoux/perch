@@ -339,12 +339,14 @@ func runMonitor(args []string) error {
 	// Declared here so the scanner/alert closures below capture it; created
 	// further down once stateDir and ctx are settled.
 	var tlStore *timeline.Store
-	// ---- DNS replies: the names of remote hosts, and suspicious lookups
-	var hostNames func(netip.Addr) []string
+	// ---- DNS: the names of remote hosts, and suspicious lookups. The names come
+	// from the lookups of processes (fed below) and from replies on the network.
+	nameTable := dnsnames.NewTable()
+	namesOf := func(a netip.Addr) []string { return nameTable.Names(a, time.Now()) }
 	hostHeader := func() *event.Header { return &event.Header{Comm: "(host)", Time: time.Now()} }
-	if names, err := dnsnames.Open(); err != nil {
-		slog.Warn("rules on remote host names and DNS cannot fire", "err", err)
-		if slices.ContainsFunc(ruleSet.Rules, (*rules.Rule).UsesHostnames) {
+	if names, err := dnsnames.Open(nameTable); err != nil {
+		slog.Warn("DNS replies on the network are not read, so some remote host names stay unknown", "err", err)
+		if !*cf.dns && slices.ContainsFunc(ruleSet.Rules, (*rules.Rule).UsesHostnames) {
 			sigs.HostnamesUnavailable()
 		}
 	} else {
@@ -354,10 +356,12 @@ func runMonitor(args []string) error {
 		})
 		integWG.Add(1)
 		go func() { defer integWG.Done(); names.Run(ctx) }()
-		engine.SetHostnames(names.Names)
-		if *cf.resolveHosts {
-			hostNames = names.Names
-		}
+		namesOf = names.Names
+	}
+	engine.SetHostnames(namesOf)
+	var hostNames func(netip.Addr) []string
+	if *cf.resolveHosts {
+		hostNames = namesOf
 	}
 	// The remote hosts contacted (fed below), kept across restarts.
 	hostReg := netmon.New(netmon.Config{Names: hostNames, File: filepath.Join(*cf.stateDir, "db", "docs", "hosts.json.gz")})
@@ -816,6 +820,7 @@ loop:
 				if p, ok := procs.Get(dns.PID); ok {
 					dns.Program = p.Name()
 				}
+				nameTable.Learn(dns, time.Now())
 			}
 			if integMon != nil && integMon.FilterCanary(ev) {
 				continue

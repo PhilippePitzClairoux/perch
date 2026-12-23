@@ -1,10 +1,11 @@
 // Package dnsnames learns which host names remote addresses were resolved
-// from by reading the DNS responses this host receives. Unlike a reverse
-// lookup, that yields the name a program actually asked for.
+// from. Unlike a reverse lookup, that yields the name a program actually asked
+// for, and needs no DNS request.
 //
-// Only plain DNS over UDP is visible, including the loopback leg to a local
-// stub resolver. Names resolved over DoH/DoT by the program itself, over TCP,
-// or before the monitor started are unknown.
+// There are two sources: the lookups of processes (Tracker), and the DNS
+// responses over UDP on any interface (Sniffer), which include those to virtual
+// machines. Names that a program resolves over DoH/DoT by itself, or before the
+// monitor started, are unknown.
 package dnsnames
 
 import (
@@ -15,6 +16,8 @@ import (
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
+
+	"github.com/perch/perch/internal/event"
 )
 
 const (
@@ -118,6 +121,20 @@ func (t *Table) Add(msg []byte, now time.Time) {
 	}
 }
 
+// Learn records the addresses that a process got for a name.
+func (t *Table) Learn(e *event.DNS, now time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, r := range e.Answers {
+		if r.Type != "A" && r.Type != "AAAA" {
+			continue
+		}
+		if a, err := netip.ParseAddr(r.Data); err == nil {
+			t.put(a.Unmap(), e.Query, now.Add(min(time.Duration(r.TTL)*time.Second, maxTTL)+linger), now)
+		}
+	}
+}
+
 func (t *Table) put(a netip.Addr, name string, exp, now time.Time) {
 	if name == "" {
 		return
@@ -125,6 +142,11 @@ func (t *Table) put(a netip.Addr, name string, exp, now time.Time) {
 	es, known := t.addrs[a]
 	if !known && len(t.addrs) >= maxAddrs {
 		t.evict(now)
+	}
+	for _, e := range es {
+		if e.name == name && e.expires.After(exp) { // getaddrinfo tells no TTL
+			exp = e.expires
+		}
 	}
 	es = slices.DeleteFunc(es, func(e nameEntry) bool { return e.name == name || !now.Before(e.expires) })
 	es = slices.Insert(es, 0, nameEntry{name, exp})

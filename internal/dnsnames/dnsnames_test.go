@@ -11,6 +11,8 @@ import (
 
 	"golang.org/x/net/bpf"
 	"golang.org/x/net/dns/dnsmessage"
+
+	"github.com/perch/perch/internal/event"
 )
 
 func response(t *testing.T, build func(b *dnsmessage.Builder), q string) []byte {
@@ -106,7 +108,7 @@ func TestSniffer(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("needs root")
 	}
-	s, err := Open()
+	s, err := Open(NewTable())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,5 +134,27 @@ func TestSniffer(t *testing.T) {
 		if got := s.Names(netip.AddrFrom4(addr)); len(got) != 1 || got[0] != name {
 			t.Fatalf("%d: %v", i, got)
 		}
+	}
+}
+
+func TestLearn(t *testing.T) {
+	now, tb := time.Now(), NewTable()
+	learn := func(name string, ttl uint32) {
+		tb.Learn(&event.DNS{Query: name, Answers: []event.DNSRecord{{Type: "CNAME", Data: "edge.cdn"},
+			{Type: "A", Data: "192.0.2.1", TTL: ttl}, {Type: "AAAA", Data: "2001:db8::1", TTL: ttl}, {Type: "TXT", Data: "192.0.2.2"}}}, now)
+	}
+	learn("a.example", 7200)
+	learn("b.example", 0)
+	for _, a := range []string{"192.0.2.1", "2001:db8::1"} {
+		if got := tb.Names(netip.MustParseAddr(a), now); !slices.Equal(got, []string{"b.example", "a.example"}) {
+			t.Errorf("%s: %v", a, got)
+		}
+	}
+	if got := tb.Names(netip.MustParseAddr("192.0.2.2"), now); got != nil {
+		t.Errorf("name from a TXT record: %v", got)
+	}
+	learn("a.example", 0) // now the latest, but not forgotten earlier
+	if got := tb.Names(netip.MustParseAddr("192.0.2.1"), now.Add(2*time.Hour)); !slices.Equal(got, []string{"a.example"}) {
+		t.Errorf("after two hours: %v", got)
 	}
 }

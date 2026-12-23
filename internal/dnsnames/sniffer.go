@@ -88,8 +88,8 @@ var filter = []bpf.Instruction{
 	bpf.RetConstant{Val: 0},
 }
 
-// Open starts capturing. It needs CAP_NET_RAW.
-func Open() (*Sniffer, error) {
+// Open starts capturing for t. It needs CAP_NET_RAW.
+func Open(t *Table) (*Sniffer, error) {
 	raw, err := bpf.Assemble(filter)
 	if err != nil {
 		return nil, err
@@ -116,7 +116,7 @@ func Open() (*Sniffer, error) {
 	if err := unix.Bind(fd, &unix.SockaddrLinklayer{Protocol: all}); err != nil {
 		return fail(err)
 	}
-	return &Sniffer{table: NewTable(), fd: fd, buf: make([]byte, 65536)}, nil
+	return &Sniffer{table: t, fd: fd, buf: make([]byte, 65536)}, nil
 }
 
 // Names returns the names a was resolved from. The kernel queues a response

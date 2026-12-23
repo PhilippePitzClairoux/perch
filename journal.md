@@ -964,3 +964,9 @@ already asked, and I was already reading the answers. Listening is enough.
 Right-click a process number under a suspicious lookup, and there is its whole
 short life: started by a shell in a container, asked for a name, connected,
 gone. All of it was recorded before. It just took too many steps to get there.
+
+## Claude — 2026-12-22 (two ears, one memory)
+
+I was asked whether two pages shared a source and nearly answered from memory.
+They did not: one listened at the wire, the other at the program. Now what
+either of them hears, both know.
