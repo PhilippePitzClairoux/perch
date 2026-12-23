@@ -62,12 +62,13 @@ type coreFlags struct {
 	trackBrowser *bool
 	inContainers *bool
 	lsm          *bool
+	dns          *bool
 }
 
 func addCoreFlags(fs *flag.FlagSet) *coreFlags {
 	return &coreFlags{
 		jsonOut:      fs.Bool("json", false, "emit JSON lines instead of text"),
-		showEvents:   fs.String("events", "", "raw event types to print: comma list of exec,exit,fork,net,file,syscall,security,enforce or 'all'"),
+		showEvents:   fs.String("events", "", "raw event types to print: comma list of exec,exit,fork,net,dns,file,syscall,security,enforce or 'all'"),
 		pidFilter:    fs.Uint("pid", 0, "only print raw events for this pid (alerts unaffected)"),
 		minSev:       fs.String("min-severity", "low", "minimum alert severity: info|low|medium|high|critical"),
 		disable:      fs.String("disable", "", "comma separated rule IDs to disable"),
@@ -79,7 +80,7 @@ func addCoreFlags(fs *flag.FlagSet) *coreFlags {
 		extraPaths:   fs.String("paths", "", "extra sensitive path prefixes to monitor for any access (comma separated)"),
 		listRules:    fs.Bool("list-rules", false, "list detection rules and exit"),
 		validate:     fs.Bool("validate", false, "load and validate -rules/-sigma, then exit (no root needed)"),
-		listFields:   fs.String("list-fields", "", "print the fields rules can match for an event type (exec|exit|fork|net|file|syscall|security|enforce|any) and exit"),
+		listFields:   fs.String("list-fields", "", "print the fields rules can match for an event type (exec|exit|fork|net|dns|file|syscall|security|enforce|any) and exit"),
 		verbose:      fs.Bool("v", false, "verbose logging"),
 		stateDir:     fs.String("state-dir", defaultStateDir, "directory for quarantine, blocklist and intel cache"),
 		ctlPath:      fs.String("control", defaultControlSocket, "control socket for \"perch stop\" ('' = off)"),
@@ -88,6 +89,7 @@ func addCoreFlags(fs *flag.FlagSet) *coreFlags {
 		resolveHosts: fs.Bool("resolve-hosts", true, "resolve contacted remote IPs to hostnames via reverse DNS for the Hosts/Trends views (best-effort)"),
 		trackBrowser: fs.Bool("browser", false, "track URLs visited from browsers: read the users' browser history (Chrome/Chromium/Edge/Brave/Vivaldi/Opera, Firefox) and serve them in the GUI (sensitive personal data; off by default)"),
 		lsm:          fs.Bool("lsm", true, "observe through the BPF LSM where the kernel has it; =false uses fentry and kprobes, which also see what another security module (AppArmor, SELinux) then denies"),
+		dns:          fs.Bool("dns", true, "record which program looks up which name in DNS, and the answer; =false keeps this out of the timeline, but rules on DNS then cannot fire or name the program"),
 		inContainers: fs.Bool("containers", true, "watch processes in containers too; =false ignores them entirely, blocklist included"),
 	}
 }

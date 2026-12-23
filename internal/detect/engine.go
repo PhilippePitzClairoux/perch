@@ -157,7 +157,7 @@ type Engine struct {
 	// disabled holds the upper-case ids of rules that must not fire.
 	disabled map[string]bool
 	// byType lists, per event type, the rules that handle it.
-	byType [event.TypeSecurity + 1][]handler
+	byType [event.TypeDNS + 1][]handler
 
 	mu   sync.Mutex
 	seen map[string]time.Time

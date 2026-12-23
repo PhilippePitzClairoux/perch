@@ -20,6 +20,7 @@ import (
 	"github.com/cilium/ebpf/rlimit"
 	"golang.org/x/sys/unix"
 
+	"github.com/perch/perch/internal/dnsnames"
 	"github.com/perch/perch/internal/event"
 	"github.com/perch/perch/internal/syscalls"
 )
@@ -118,6 +119,8 @@ type Config struct {
 	Sockets []string
 	// LSM prefers BPF LSM programs where a hook has one.
 	LSM bool
+	// DNS reports the DNS lookups of processes as event.DNS.
+	DNS bool
 }
 
 // SensitivePath is a monitored path prefix.
@@ -133,6 +136,8 @@ type Probe struct {
 	links    []link.Link
 	reader   *ringbuf.Reader
 	bootTime time.Time
+	dns      *dnsnames.Tracker
+	libc     libcHook
 
 	// LSMHooks and TraceHooks count the hooks attached to the BPF LSM and,
 	// instead or for lack of an LSM hook, to fentry and kprobes.
@@ -154,9 +159,9 @@ func Load(cfg Config) (*Probe, error) {
 		return nil, err
 	}
 
-	p := &Probe{bootTime: BootTime()}
+	p := &Probe{bootTime: BootTime(), dns: dnsnames.NewTracker()}
 	core := spec.Copy()
-	for _, h := range hooks {
+	for _, h := range append(slices.Clip(hooks), dnsHooks...) {
 		delete(core.Programs, h.lsm)
 		for _, name := range h.fallback {
 			delete(core.Programs, name)
@@ -190,7 +195,10 @@ func Load(cfg Config) (*Probe, error) {
 		p.Close()
 		return nil, err
 	}
-	p.attachHooks(spec, maps, cfg.LSM)
+	p.attachHooks(spec, maps, cfg.LSM, cfg.DNS)
+	if cfg.DNS {
+		p.HookLibc()
+	}
 
 	p.reader, err = ringbuf.NewReader(p.objs.Events)
 	if err != nil {
@@ -370,6 +378,7 @@ func (p *Probe) Close() error {
 	for _, l := range p.links {
 		l.Close()
 	}
+	p.libc.close()
 	for _, prog := range p.objs.programs() {
 		prog.Close()
 	}
@@ -383,14 +392,22 @@ func (p *Probe) Run(out chan<- event.Event) error {
 	j := joiner{held: map[uint32]*heldCall{}}
 	send := func(evs []event.Event) {
 		for _, ev := range evs {
-			out <- ev
+			for _, ev := range p.dns.Push(ev, time.Now()) {
+				out <- ev
+			}
 		}
 	}
 	for {
 		send(j.expire(time.Now()))
+		for _, ev := range p.dns.Expire(time.Now()) {
+			out <- ev
+		}
 		var deadline time.Time // none
 		if len(j.held) > 0 {
 			deadline = j.next
+		}
+		if t := p.dns.Next(); !t.IsZero() && (deadline.IsZero() || t.Before(deadline)) {
+			deadline = t
 		}
 		p.reader.SetDeadline(deadline)
 		err := p.reader.ReadInto(&rec)
@@ -533,6 +550,13 @@ func (p *Probe) decode(raw []byte) (event.Event, error) {
 			return nil, err
 		}
 		return &bpfCall{Header: p.hdr(&e.Hdr), info: syscalls.BPF{Cmd: e.Cmd, Type: e.Type, Name: cstr(e.Name[:])}}, nil
+
+	case event.TypeDNS:
+		var e perchDnsEvent
+		if err := load(raw, &e); err != nil {
+			return nil, err
+		}
+		return p.dnsPacket(&e), nil
 
 	case event.TypeSecurity:
 		var e perchSecurityEvent

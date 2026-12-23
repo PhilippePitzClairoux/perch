@@ -26,6 +26,7 @@
     <button class="tab" data-view="processes">Processes</button>
     <button class="tab" data-view="connections">Connections</button>
     <button class="tab" data-view="hosts">Hosts</button>
+    <button class="tab" data-view="dns">DNS</button>
     <button class="tab" data-view="trends">Trends</button>
     <button class="tab" data-view="deps">Dependencies</button>
     <button class="tab" data-view="browser">Browsing</button>
@@ -289,6 +290,43 @@
     <div id="vulnModalBody" class="modal-body"></div>
   </div>
 </div>
+
+<!-- ============================ DNS ============================ -->
+<section class="view hidden" id="view-dns">
+  <div class="filters">
+    <input id="nq" type="search" placeholder="Filter lookups (name, answer, program, server)…" autocomplete="off">
+    <select id="nview">
+      <option value="lookups" selected>show: every lookup</option>
+      <option value="names">one line per name</option>
+    </select>
+    <select id="nresult">
+      <option value="">any result</option>
+      <option value="answered">with an answer</option>
+      <option value="failed">failed</option>
+    </select>
+    <input id="npid" type="number" min="0" placeholder="pid" autocomplete="off">
+    <label class="chk" title="A local DNS service, such as systemd-resolved or dnsmasq, asks again on behalf of the program that wants the name"><input type="checkbox" id="nrelayed"> also lookups passed on by DNS services</label>
+    <label class="chk hidden" id="ndeepLabel" title="also search the events that were moved out of the database into archive files (slower)"><input type="checkbox" id="ndeep"> archives too</label>
+  </div>
+  <div id="nmeta" class="meta"></div>
+  <div id="nlookwrap" class="tablewrap">
+    <table>
+      <thead><tr><th>time</th><th>program</th><th>pid</th><th>type</th><th>name</th><th>answer</th><th>server</th><th>took</th></tr></thead>
+      <tbody id="nrows"></tbody>
+    </table>
+  </div>
+  <div id="nnamewrap" class="tablewrap hidden">
+    <table>
+      <thead><tr><th>name</th><th>lookups</th><th>failed</th><th>programs</th><th>first</th><th>last</th></tr></thead>
+      <tbody id="nnames"></tbody>
+    </table>
+  </div>
+  <div id="npager" class="pager hidden">
+    <button id="nprev">‹ Newer</button>
+    <span id="npageinfo" class="muted"></span>
+    <button id="nnext">Older ›</button>
+  </div>
+</section>
 
 <!-- ========================= BROWSING ========================= -->
 <section class="view hidden" id="view-browser">

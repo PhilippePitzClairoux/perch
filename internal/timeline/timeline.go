@@ -453,6 +453,8 @@ type Filter struct {
 	Limit       int
 	Offset      int
 	Archives    bool // also search the database's archives
+
+	conds []string // further SQL conditions, for the database only
 }
 
 // Result is a page of matching records, newest first.

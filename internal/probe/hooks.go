@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
@@ -21,11 +22,13 @@ type coreObjects struct {
 	HandleModuleLoad *ebpf.Program `ebpf:"handle_module_load"`
 	HandleTcpConnect *ebpf.Program `ebpf:"handle_tcp_connect"`
 	HandleAccept     *ebpf.Program `ebpf:"handle_accept"`
+	GetaddrinfoEnter *ebpf.Program `ebpf:"getaddrinfo_enter"`
+	GetaddrinfoExit  *ebpf.Program `ebpf:"getaddrinfo_exit"`
 }
 
 func (o *coreObjects) programs() []*ebpf.Program {
 	return []*ebpf.Program{o.HandleExec, o.HandleExit, o.HandleFork, o.HandleSysEnter, o.HandleSysExit,
-		o.HandleModuleLoad, o.HandleTcpConnect, o.HandleAccept}
+		o.HandleModuleLoad, o.HandleTcpConnect, o.HandleAccept, o.GetaddrinfoEnter, o.GetaddrinfoExit}
 }
 
 // hook is something to observe, with an LSM program if there is one and the
@@ -48,6 +51,13 @@ var hooks = []hook{
 	{"udp send", "", []string{"handle_udp_sendmsg", "handle_udpv6_sendmsg"}}, // see perch.bpf.c
 }
 
+// dnsHooks report DNS lookups.
+var dnsHooks = []hook{
+	{"dns question", "", []string{"dns_udp_send", "dns_udpv6_send"}},
+	{"dns answer", "", []string{"dns_udp_recv", "dns_udpv6_recv"}},
+	{"dns over tcp", "", []string{"dns_tcp_send", "dns_tcp_recv"}},
+}
+
 // kprobes are the fallback programs that are not fentry ones.
 var kprobes = map[string]string{
 	"handle_listen": "inet_listen", "handle_udp_sendmsg": "udp_sendmsg", "handle_udpv6_sendmsg": "udpv6_sendmsg",
@@ -55,7 +65,7 @@ var kprobes = map[string]string{
 
 // attachHooks attaches every hook, as an LSM program where possible. Each is
 // loaded on its own, so that one the kernel lacks only disables itself.
-func (p *Probe) attachHooks(spec *ebpf.CollectionSpec, maps map[string]*ebpf.Map, useLSM bool) {
+func (p *Probe) attachHooks(spec *ebpf.CollectionSpec, maps map[string]*ebpf.Map, useLSM, dns bool) {
 	attach := func(name string) error {
 		l, err := attachOne(spec, maps, name)
 		if err == nil {
@@ -70,7 +80,11 @@ func (p *Probe) attachHooks(spec *ebpf.CollectionSpec, maps map[string]*ebpf.Map
 		}
 		useLSM = ok
 	}
-	for _, h := range hooks {
+	all := hooks
+	if dns {
+		all = append(slices.Clip(all), dnsHooks...)
+	}
+	for _, h := range all {
 		if useLSM && h.lsm != "" {
 			err := attach(h.lsm)
 			if err == nil {

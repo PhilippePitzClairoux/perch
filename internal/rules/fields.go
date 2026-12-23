@@ -38,13 +38,14 @@ var eventFields = map[string][]string{
 		"arg0_hex", "arg1_hex", "arg2_hex", "arg3_hex", "ret", "status", "success", "module", "module_file", "bpf_type", "bpf_name"},
 	"security": {"op", "syscall", "target", "target_comm", "object", "device", "disk", "write", "flags", "family", "sock_type", "protocol"},
 	"enforce":  {"action", "target", "object", "ino"},
+	"dns":      {"query", "record_type", "answer", "status", "server", "protocol", "program", "asked_by"},
 	"any":      {},
 }
 
 var eventTypes = map[string]event.Type{
 	"exec": event.TypeExec, "exit": event.TypeExit, "fork": event.TypeFork,
 	"net": event.TypeNet, "file": event.TypeFile, "syscall": event.TypeSyscall,
-	"enforce": event.TypeEnforce, "security": event.TypeSecurity,
+	"enforce": event.TypeEnforce, "security": event.TypeSecurity, "dns": event.TypeDNS,
 }
 
 // FieldsFor lists the fields valid for an event kind.
@@ -283,6 +284,25 @@ func (r *resolver) lookup(f string) (any, bool) {
 			}
 			names := r.ctx.Hostnames(e.Dst)
 			return names, len(names) > 0
+		}
+	case *event.DNS:
+		switch f {
+		case "query":
+			return e.Query, true
+		case "record_type":
+			return e.RecordType, true
+		case "answer":
+			return e.Values(), len(e.Answers) > 0
+		case "status":
+			return e.Status, true
+		case "server":
+			return e.Server, e.Server.IsValid()
+		case "protocol":
+			return e.Protocol, true
+		case "program":
+			return e.Who(), true
+		case "asked_by":
+			return e.AskedBy, e.AskedBy != ""
 		}
 	case *event.File:
 		switch f {

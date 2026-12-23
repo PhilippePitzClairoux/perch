@@ -60,7 +60,7 @@ func (f *Filter) where() (string, []any) {
 		pat := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(f.Text) + "%"
 		add(`(CAST(raw AS TEXT) LIKE ? ESCAPE '\' OR summary LIKE ? ESCAPE '\' OR comm LIKE ? ESCAPE '\')`, pat, pat, pat)
 	}
-	return strings.Join(conds, " AND "), args
+	return strings.Join(append(conds, f.conds...), " AND "), args
 }
 
 func (f *Filter) query() store.Query {

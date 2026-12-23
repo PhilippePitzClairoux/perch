@@ -462,3 +462,49 @@ detection:
   condition: amp
 threshold: {count: 30, window: 60s, group_by: [pid], distinct: dst}
 message: "{name} sent requests to port {dst_port} of {count} servers within a minute"
+---
+id: ENCRYPTED_DNS_SERVER_LOOKUP
+name: Program looks for an encrypted DNS server
+description: >
+  A program that is not a web browser looked up the address of a public server
+  for encrypted DNS. What it asks that server next cannot be seen here, so
+  malware uses this to hide which names it contacts. Ad blockers, VPN programs
+  and DNS services do the same for privacy.
+severity: low
+mitre: [T1572, T1071.004]
+event: dns
+detection:
+  server:
+    query|re: '(?i)(^|\.)(dns\.google|dns\.google\.com|cloudflare-dns\.com|one\.one\.one\.one|dns\.quad9\.net|dns[0-9]+\.quad9\.net|doh\.opendns\.com|dns\.nextdns\.io|dns\.adguard(-dns)?\.com|doh\.cleanbrowsing\.org|dns\.mullvad\.net|freedns\.controld\.com|doh\.dns\.sb|dns\.alidns\.com|doh\.pub)$'
+  browser:
+    program|re: '(?i)^(firefox|firefox-bin|firefox-esr|librewolf|waterfox|chrome|chromium|chromium-browser|google-chrome|brave|brave-browser|msedge|microsoft-edge|opera|vivaldi|vivaldi-bin|epiphany|safari|tor|electron)$'
+  relayed:
+    asked_by|re: '.'
+  condition: server and not browser and not relayed
+message: "{program} looked up {query}"
+dedup_key: "{program}|{query}"
+---
+id: ENCRYPTED_DNS_CONNECTION
+name: Program uses encrypted DNS
+description: >
+  A program that is not a web browser connected to a public server for encrypted
+  DNS. perch cannot see which names it looks up there. Malware uses this to
+  hide its lookups. DNS services, VPN programs and ad blockers do it for
+  privacy, and some of these addresses also offer ordinary web pages.
+severity: low
+mitre: [T1572, T1071.004]
+event: net
+detection:
+  tls:
+    dir: connect
+    dst_port: 853
+    dst_private: false
+  https:
+    dir: connect
+    dst_port: 443
+    dst: [1.1.1.1, 1.0.0.1, 1.1.1.2, 1.1.1.3, 8.8.8.8, 8.8.4.4, 9.9.9.9, 149.112.112.112, 9.9.9.10, 9.9.9.11, 94.140.14.14, 94.140.15.15, 208.67.222.222, 208.67.220.220, 194.242.2.2, "2606:4700:4700::1111", "2606:4700:4700::1001", "2001:4860:4860::8888", "2001:4860:4860::8844", "2620:fe::fe", "2620:fe::9"]
+  browser:
+    name|re: '(?i)^(firefox|firefox-bin|firefox-esr|librewolf|waterfox|chrome|chromium|chromium-browser|google-chrome|brave|brave-browser|msedge|microsoft-edge|opera|vivaldi|vivaldi-bin|epiphany|safari|tor|electron)$'
+  condition: (tls or https) and not browser
+message: "{name} -> {dst}:{dst_port}"
+dedup_key: "{name}|{dst}"

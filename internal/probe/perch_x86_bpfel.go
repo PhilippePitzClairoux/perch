@@ -28,6 +28,34 @@ type perchBpfEvent struct {
 	Name [64]int8
 }
 
+type perchDnsAddr struct {
+	_      structs.HostLayout
+	Family uint16
+	Addr   [16]uint8
+}
+
+type perchDnsEvent struct {
+	_        structs.HostLayout
+	Hdr      perchEventHdr
+	Kind     uint8
+	Protocol uint8
+	Family   uint16
+	Status   int32
+	Len      uint32
+	Server   [16]uint8
+	Data     [1024]uint8
+	_        [4]byte
+}
+
+type perchDnsKind uint32
+
+const (
+	perchDnsKindDNS_SENT     perchDnsKind = 1
+	perchDnsKindDNS_RECEIVED perchDnsKind = 2
+	perchDnsKindDNS_LOOKUP   perchDnsKind = 3
+	perchDnsKindDNS_RESOLVED perchDnsKind = 4
+)
+
 type perchEventHdr struct {
 	_        structs.HostLayout
 	Type     uint32
@@ -55,6 +83,7 @@ const (
 	perchEventTypeEVENT_MODULE   perchEventType = 9
 	perchEventTypeEVENT_SECURITY perchEventType = 10
 	perchEventTypeEVENT_BPF      perchEventType = 11
+	perchEventTypeEVENT_DNS      perchEventType = 12
 )
 
 type perchExecEvent struct {
@@ -256,6 +285,7 @@ const (
 	perchMapCompatNr            = "compat_nr"
 	perchMapEvents              = "events"
 	perchMapFileOps             = "file_ops"
+	perchMapLookups             = "lookups"
 	perchMapLsmSeen             = "lsm_seen"
 	perchMapPathScratch         = "path_scratch"
 	perchMapProcSyscalls        = "proc_syscalls"
@@ -266,6 +296,14 @@ const (
 	perchMapSyscallWatch        = "syscall_watch"
 	perchMapUdpSeen             = "udp_seen"
 	perchMapWalks               = "walks"
+	perchProgDnsTcpRecv         = "dns_tcp_recv"
+	perchProgDnsTcpSend         = "dns_tcp_send"
+	perchProgDnsUdpRecv         = "dns_udp_recv"
+	perchProgDnsUdpSend         = "dns_udp_send"
+	perchProgDnsUdpv6Recv       = "dns_udpv6_recv"
+	perchProgDnsUdpv6Send       = "dns_udpv6_send"
+	perchProgGetaddrinfoEnter   = "getaddrinfo_enter"
+	perchProgGetaddrinfoExit    = "getaddrinfo_exit"
 	perchProgHandleAccept       = "handle_accept"
 	perchProgHandleExec         = "handle_exec"
 	perchProgHandleExit         = "handle_exit"
@@ -318,6 +356,9 @@ const (
 	perchVarPidnsIno            = "pidns_ino"
 	perchVarSelfTgid            = "self_tgid"
 	perchVarUnusedBpfEvent      = "unused_bpf_event"
+	perchVarUnusedDnsAddr       = "unused_dns_addr"
+	perchVarUnusedDnsEvent      = "unused_dns_event"
+	perchVarUnusedDnsKind       = "unused_dns_kind"
 	perchVarUnusedEventType     = "unused_event_type"
 	perchVarUnusedExec          = "unused_exec"
 	perchVarUnusedExit          = "unused_exit"
@@ -379,6 +420,14 @@ type perchSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type perchProgramSpecs struct {
+	DnsTcpRecv         *ebpf.ProgramSpec `ebpf:"dns_tcp_recv"`
+	DnsTcpSend         *ebpf.ProgramSpec `ebpf:"dns_tcp_send"`
+	DnsUdpRecv         *ebpf.ProgramSpec `ebpf:"dns_udp_recv"`
+	DnsUdpSend         *ebpf.ProgramSpec `ebpf:"dns_udp_send"`
+	DnsUdpv6Recv       *ebpf.ProgramSpec `ebpf:"dns_udpv6_recv"`
+	DnsUdpv6Send       *ebpf.ProgramSpec `ebpf:"dns_udpv6_send"`
+	GetaddrinfoEnter   *ebpf.ProgramSpec `ebpf:"getaddrinfo_enter"`
+	GetaddrinfoExit    *ebpf.ProgramSpec `ebpf:"getaddrinfo_exit"`
 	HandleAccept       *ebpf.ProgramSpec `ebpf:"handle_accept"`
 	HandleExec         *ebpf.ProgramSpec `ebpf:"handle_exec"`
 	HandleExit         *ebpf.ProgramSpec `ebpf:"handle_exit"`
@@ -436,6 +485,7 @@ type perchMapSpecs struct {
 	CompatNr       *ebpf.MapSpec `ebpf:"compat_nr"`
 	Events         *ebpf.MapSpec `ebpf:"events"`
 	FileOps        *ebpf.MapSpec `ebpf:"file_ops"`
+	Lookups        *ebpf.MapSpec `ebpf:"lookups"`
 	LsmSeen        *ebpf.MapSpec `ebpf:"lsm_seen"`
 	PathScratch    *ebpf.MapSpec `ebpf:"path_scratch"`
 	ProcSyscalls   *ebpf.MapSpec `ebpf:"proc_syscalls"`
@@ -456,6 +506,9 @@ type perchVariableSpecs struct {
 	PidnsIno            *ebpf.VariableSpec `ebpf:"pidns_ino"`
 	SelfTgid            *ebpf.VariableSpec `ebpf:"self_tgid"`
 	UnusedBpfEvent      *ebpf.VariableSpec `ebpf:"unused_bpf_event"`
+	UnusedDnsAddr       *ebpf.VariableSpec `ebpf:"unused_dns_addr"`
+	UnusedDnsEvent      *ebpf.VariableSpec `ebpf:"unused_dns_event"`
+	UnusedDnsKind       *ebpf.VariableSpec `ebpf:"unused_dns_kind"`
 	UnusedEventType     *ebpf.VariableSpec `ebpf:"unused_event_type"`
 	UnusedExec          *ebpf.VariableSpec `ebpf:"unused_exec"`
 	UnusedExit          *ebpf.VariableSpec `ebpf:"unused_exit"`
@@ -498,6 +551,7 @@ type perchMaps struct {
 	CompatNr       *ebpf.Map `ebpf:"compat_nr"`
 	Events         *ebpf.Map `ebpf:"events"`
 	FileOps        *ebpf.Map `ebpf:"file_ops"`
+	Lookups        *ebpf.Map `ebpf:"lookups"`
 	LsmSeen        *ebpf.Map `ebpf:"lsm_seen"`
 	PathScratch    *ebpf.Map `ebpf:"path_scratch"`
 	ProcSyscalls   *ebpf.Map `ebpf:"proc_syscalls"`
@@ -515,6 +569,7 @@ func (m *perchMaps) Close() error {
 		m.CompatNr,
 		m.Events,
 		m.FileOps,
+		m.Lookups,
 		m.LsmSeen,
 		m.PathScratch,
 		m.ProcSyscalls,
@@ -536,6 +591,9 @@ type perchVariables struct {
 	PidnsIno            *ebpf.Variable `ebpf:"pidns_ino"`
 	SelfTgid            *ebpf.Variable `ebpf:"self_tgid"`
 	UnusedBpfEvent      *ebpf.Variable `ebpf:"unused_bpf_event"`
+	UnusedDnsAddr       *ebpf.Variable `ebpf:"unused_dns_addr"`
+	UnusedDnsEvent      *ebpf.Variable `ebpf:"unused_dns_event"`
+	UnusedDnsKind       *ebpf.Variable `ebpf:"unused_dns_kind"`
 	UnusedEventType     *ebpf.Variable `ebpf:"unused_event_type"`
 	UnusedExec          *ebpf.Variable `ebpf:"unused_exec"`
 	UnusedExit          *ebpf.Variable `ebpf:"unused_exit"`
@@ -559,6 +617,14 @@ type perchVariables struct {
 //
 // It can be passed to loadPerchObjects or ebpf.CollectionSpec.LoadAndAssign.
 type perchPrograms struct {
+	DnsTcpRecv         *ebpf.Program `ebpf:"dns_tcp_recv"`
+	DnsTcpSend         *ebpf.Program `ebpf:"dns_tcp_send"`
+	DnsUdpRecv         *ebpf.Program `ebpf:"dns_udp_recv"`
+	DnsUdpSend         *ebpf.Program `ebpf:"dns_udp_send"`
+	DnsUdpv6Recv       *ebpf.Program `ebpf:"dns_udpv6_recv"`
+	DnsUdpv6Send       *ebpf.Program `ebpf:"dns_udpv6_send"`
+	GetaddrinfoEnter   *ebpf.Program `ebpf:"getaddrinfo_enter"`
+	GetaddrinfoExit    *ebpf.Program `ebpf:"getaddrinfo_exit"`
 	HandleAccept       *ebpf.Program `ebpf:"handle_accept"`
 	HandleExec         *ebpf.Program `ebpf:"handle_exec"`
 	HandleExit         *ebpf.Program `ebpf:"handle_exit"`
@@ -611,6 +677,14 @@ type perchPrograms struct {
 
 func (p *perchPrograms) Close() error {
 	return _PerchClose(
+		p.DnsTcpRecv,
+		p.DnsTcpSend,
+		p.DnsUdpRecv,
+		p.DnsUdpSend,
+		p.DnsUdpv6Recv,
+		p.DnsUdpv6Send,
+		p.GetaddrinfoEnter,
+		p.GetaddrinfoExit,
 		p.HandleAccept,
 		p.HandleExec,
 		p.HandleExit,

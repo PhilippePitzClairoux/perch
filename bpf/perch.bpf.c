@@ -26,6 +26,9 @@
  *   kretprobe  inet_csk_accept            -> EVENT_NET (accept)
  *   lsm        socket_listen              -> EVENT_NET (listen)
  *   kprobe     udp_sendmsg/udpv6_sendmsg  -> EVENT_NET (udp, deduped)
+ *   fentry     udp(v6)_sendmsg, tcp_sendmsg -> EVENT_DNS
+ *   fexit      udp(v6)_recvmsg, tcp_recvmsg -> EVENT_DNS
+ *   uprobe     getaddrinfo (libc)         -> EVENT_DNS
  *
  * Without the BPF LSM, the lsm hooks are replaced by fentry on the kernel
  * functions that call the LSMs, and by a kprobe on inet_listen.
@@ -61,6 +64,9 @@ const enum file_hook *unused_file_hook __attribute__((unused));
 const enum security_op *unused_security_op __attribute__((unused));
 const struct security_event *unused_security_event __attribute__((unused));
 const struct bpf_event *unused_bpf_event __attribute__((unused));
+const struct dns_event *unused_dns_event __attribute__((unused));
+const struct dns_addr *unused_dns_addr __attribute__((unused));
+const enum dns_kind *unused_dns_kind __attribute__((unused));
 
 /* ------------------------------------------------------------------ maps */
 
@@ -1304,6 +1310,288 @@ SEC("kprobe/inet_listen")
 int BPF_KPROBE(handle_listen, struct socket *sock, int backlog)
 {
 	return emit_sock(BPF_CORE_READ(sock, sk), NET_LISTEN, IPPROTO_TCP);
+}
+
+/* -------------------------------------------------------------------- dns */
+
+#define DNS_PORT 53
+
+/* Before Linux 6.4. */
+struct iov_iter___old {
+	const struct iovec *iov;
+};
+
+/*
+ * Copy what a message carries: the bytes still to send, or if done is not 0,
+ * the last done bytes that were received into it. Returns the length.
+ */
+static __always_inline __u32 copy_msg(__u8 *data, struct msghdr *msg, __u64 done)
+{
+	struct iov_iter *it = &msg->msg_iter;
+	__u8 type = BPF_CORE_READ(it, iter_type);
+	__u64 off = BPF_CORE_READ(it, iov_offset);
+	const struct iovec *iov;
+	struct iovec v[2] = {};
+	__u32 n, m;
+
+	if (bpf_core_enum_value_exists(enum iter_type, ITER_UBUF) &&
+	    type == bpf_core_enum_value(enum iter_type, ITER_UBUF)) {
+		v[0].iov_base = BPF_CORE_READ(it, ubuf);
+		v[0].iov_len  = off + BPF_CORE_READ(it, count);
+	} else if (type == bpf_core_enum_value(enum iter_type, ITER_IOVEC)) {
+		if (bpf_core_field_exists(it->__iov))
+			iov = BPF_CORE_READ(it, __iov);
+		else
+			iov = BPF_CORE_READ((struct iov_iter___old *)it, iov);
+		if (BPF_CORE_READ(it, nr_segs) > 1)
+			bpf_probe_read_kernel(v, sizeof(v), iov);
+		else
+			bpf_probe_read_kernel(v, sizeof(v[0]), iov);
+	} else {
+		return 0; /* sent by the kernel itself */
+	}
+
+	if (done) {
+		if (done > off)
+			return 0;
+		n = done > DNS_DATA_LEN ? DNS_DATA_LEN : done;
+		off -= done;
+	} else {
+		if (v[0].iov_len < off)
+			return 0;
+		v[0].iov_len -= off;
+		n = v[0].iov_len > DNS_DATA_LEN ? DNS_DATA_LEN : v[0].iov_len;
+	}
+	barrier_var(n);
+	if (n > DNS_DATA_LEN || bpf_probe_read_user(data, n, v[0].iov_base + off))
+		return 0;
+	if (done || !v[1].iov_len)
+		return n;
+
+	/* Over TCP the length often comes from a buffer of its own. */
+	barrier_var(n);
+	if (n >= DNS_DATA_LEN)
+		return n;
+	m = v[1].iov_len >= DNS_DATA_LEN / 2 ? DNS_DATA_LEN / 2 - 1 : v[1].iov_len;
+	barrier_var(m);
+	m &= DNS_DATA_LEN / 2 - 1; /* tells the verifier what is known already */
+	if (n > DNS_DATA_LEN / 2)
+		return n;
+	if (bpf_probe_read_user(data + n, m, v[1].iov_base))
+		return n;
+	return n + m;
+}
+
+static __always_inline void emit_dns(struct msghdr *msg, __u8 kind, __u8 proto, __u16 family,
+				     const __u8 *server, __u64 done)
+{
+	struct dns_event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+
+	if (!e) {
+		bump_drop();
+		return;
+	}
+	fill_hdr(&e->hdr, EVENT_DNS);
+	e->kind     = kind;
+	e->protocol = proto;
+	e->family   = family;
+	e->status   = 0;
+	__builtin_memcpy(e->server, server, 16);
+	e->len = copy_msg(e->data, msg, done);
+	if (e->len < 12) /* not even a DNS header */
+		bpf_ringbuf_discard(e, 0);
+	else
+		bpf_ringbuf_submit(e, 0);
+}
+
+/* Finds the server if this is DNS; its family, or 0. */
+static __always_inline __u16 dns_server(struct sock *sk, struct msghdr *msg, __u16 proto, __u8 *addr)
+{
+	__u16 port = BPF_CORE_READ(sk, __sk_common.skc_dport);
+	struct sockaddr_in6 sa = {};
+	struct net_event e = {};
+	void *name;
+
+	/* Unconnected sockets have the other side in msg_name, with the port in
+	 * the same place for both families. */
+	if (proto == IPPROTO_UDP && (name = BPF_CORE_READ(msg, msg_name))) {
+		bpf_probe_read_kernel(&sa, sizeof(sa), name);
+		port = sa.sin6_port;
+	}
+	if (port != bpf_htons(DNS_PORT) || skip_current())
+		return 0;
+	if (sa.sin6_family == AF_INET) {
+		__builtin_memcpy(addr, &((struct sockaddr_in *)&sa)->sin_addr, 4);
+		return AF_INET;
+	}
+	if (sa.sin6_family == AF_INET6) {
+		__builtin_memcpy(addr, &sa.sin6_addr, 16);
+		return AF_INET6;
+	}
+	if (fill_sock(&e, sk) < 0)
+		return 0;
+	__builtin_memcpy(addr, e.daddr, 16);
+	return e.family;
+}
+
+static __always_inline int dns_sent(struct sock *sk, struct msghdr *msg, __u16 proto)
+{
+	__u8 addr[16] = {};
+	__u16 family = dns_server(sk, msg, proto, addr);
+
+	if (family)
+		emit_dns(msg, DNS_SENT, proto, family, addr, 0);
+	return 0;
+}
+
+SEC("fentry/tcp_sendmsg")
+int BPF_PROG(dns_tcp_send, struct sock *sk, struct msghdr *msg)
+{
+	return dns_sent(sk, msg, IPPROTO_TCP);
+}
+
+SEC("fentry/udp_sendmsg")
+int BPF_PROG(dns_udp_send, struct sock *sk, struct msghdr *msg)
+{
+	return dns_sent(sk, msg, IPPROTO_UDP);
+}
+
+/* For ::ffff:a.b.c.d this calls udp_sendmsg; the question is then seen twice,
+ * which the reader takes for a repetition. */
+SEC("fentry/udpv6_sendmsg")
+int BPF_PROG(dns_udpv6_send, struct sock *sk, struct msghdr *msg)
+{
+	return dns_sent(sk, msg, IPPROTO_UDP);
+}
+
+/* The buffer of the caller has the whole message, whereas that of the packet
+ * may be spread over pages. The number of arguments differs between kernels,
+ * hence bpf_get_func_ret. */
+static __always_inline int dns_received(void *ctx, struct sock *sk, struct msghdr *msg, __u16 proto)
+{
+	__u8 addr[16] = {};
+	__u16 family = dns_server(sk, msg, proto, addr);
+	__u64 ret = 0;
+
+	if (family && !bpf_get_func_ret(ctx, &ret) && (int)ret > 0)
+		emit_dns(msg, DNS_RECEIVED, proto, family, addr, (__u32)ret);
+	return 0;
+}
+
+SEC("fexit/udp_recvmsg")
+int BPF_PROG(dns_udp_recv, struct sock *sk, struct msghdr *msg)
+{
+	return dns_received(ctx, sk, msg, IPPROTO_UDP);
+}
+
+SEC("fexit/udpv6_recvmsg")
+int BPF_PROG(dns_udpv6_recv, struct sock *sk, struct msghdr *msg)
+{
+	return dns_received(ctx, sk, msg, IPPROTO_UDP);
+}
+
+SEC("fexit/tcp_recvmsg")
+int BPF_PROG(dns_tcp_recv, struct sock *sk, struct msghdr *msg)
+{
+	return dns_received(ctx, sk, msg, IPPROTO_TCP);
+}
+
+/* Where running getaddrinfo() calls will store their result, by thread. */
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 4096);
+	__type(key, __u64);
+	__type(value, __u64);
+} lookups SEC(".maps");
+
+SEC("uprobe")
+int BPF_KPROBE(getaddrinfo_enter, const char *node, const char *service, const void *hints, void *res)
+{
+	__u64 id = bpf_get_current_pid_tgid(), out = (__u64)res;
+	struct dns_event *e;
+	long n;
+
+	if (!node || skip_current())
+		return 0;
+	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+	if (!e) {
+		bump_drop();
+		return 0;
+	}
+	fill_hdr(&e->hdr, EVENT_DNS);
+	e->kind = DNS_LOOKUP;
+	e->protocol = 0;
+	e->family = 0;
+	e->status = 0;
+	__builtin_memset(e->server, 0, sizeof(e->server));
+	n = bpf_probe_read_user_str(e->data, PATH_LEN, node);
+	if (n <= 1) {
+		bpf_ringbuf_discard(e, 0);
+		return 0;
+	}
+	e->len = n - 1;
+	bpf_ringbuf_submit(e, 0);
+	bpf_map_update_elem(&lookups, &id, &out, BPF_ANY);
+	return 0;
+}
+
+/* struct addrinfo of the x86_64 C libraries. */
+struct user_addrinfo {
+	__s32 flags, family, socktype, protocol;
+	__u32 addrlen, _pad;
+	void *a, *b; /* address and canonical name; musl and glibc agree */
+	struct user_addrinfo *next;
+};
+
+SEC("uretprobe")
+int BPF_KRETPROBE(getaddrinfo_exit, int ret)
+{
+	__u64 id = bpf_get_current_pid_tgid();
+	__u64 *out = bpf_map_lookup_elem(&lookups, &id);
+	struct user_addrinfo *next = 0;
+	struct dns_addr *addrs;
+	struct dns_event *e;
+	__u32 n = 0;
+
+	if (!out)
+		return 0;
+	if (!ret)
+		bpf_probe_read_user(&next, sizeof(next), (void *)*out);
+	bpf_map_delete_elem(&lookups, &id);
+
+	e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+	if (!e) {
+		bump_drop();
+		return 0;
+	}
+	fill_hdr(&e->hdr, EVENT_DNS);
+	e->kind = DNS_RESOLVED;
+	e->protocol = 0;
+	e->family = 0;
+	e->status = ret;
+	__builtin_memset(e->server, 0, sizeof(e->server));
+	addrs = (struct dns_addr *)e->data;
+	for (int i = 0; i < DNS_ADDRS && next; i++) {
+		struct user_addrinfo ai = {};
+		struct sockaddr_in6 sa = {};
+
+		if (bpf_probe_read_user(&ai, sizeof(ai), next))
+			break;
+		next = ai.next;
+		__builtin_memset(&addrs[i], 0, sizeof(addrs[i]));
+		n = i + 1;
+		if (ai.family == AF_INET) {
+			bpf_probe_read_user(&sa, sizeof(struct sockaddr_in), ai.a);
+			__builtin_memcpy(addrs[i].addr, &((struct sockaddr_in *)&sa)->sin_addr, 4);
+		} else if (ai.family == AF_INET6) {
+			bpf_probe_read_user(&sa, sizeof(sa), ai.a);
+			__builtin_memcpy(addrs[i].addr, &sa.sin6_addr, 16);
+		}
+		addrs[i].family = ai.family;
+	}
+	e->len = n * sizeof(struct dns_addr);
+	bpf_ringbuf_submit(e, 0);
+	return 0;
 }
 
 static __always_inline int handle_udp(struct sock *sk, struct msghdr *msg, __u16 want_family)

@@ -943,3 +943,12 @@ and it proved itself at once. The package called hydra that my test missed was
 a login server that happens to share the name. The rule was right and I was
 wrong. The same test showed that a program gone within a millisecond used to
 escape the scanner. It no longer does.
+
+## Claude — 2026-12-22 (who asked?)
+
+A DNS packet does not know who sent it, so perch now listens at the moment of
+asking instead of on the wire. The best row in the new tab is the one where
+Docker asks on behalf of nslookup, which asked from inside a container, and
+perch says so. The kernel refused my first version and took the old UDP events
+down with it, quietly, as a warning in a log. Now the two live apart, and a
+test asks the kernel about every program.

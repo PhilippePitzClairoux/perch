@@ -203,7 +203,7 @@ func runMonitor(args []string) error {
 
 	// ---- telemetry configuration
 	cfg := probe.Config{WatchSyscalls: defaultWatch(), SensitivePaths: defaultPaths(),
-		Sockets: detect.ContainerSockets, LSM: *cf.lsm}
+		Sockets: detect.ContainerSockets, LSM: *cf.lsm, DNS: *cf.dns}
 	for name, mode := range integrity.WatchSyscalls {
 		if mode == "self0" {
 			if cfg.WatchSyscalls[name]&probe.WatchEmit == 0 {
@@ -350,7 +350,7 @@ func runMonitor(args []string) error {
 			sigs.HostnamesUnavailable()
 		}
 	} else {
-		names.Observe(func(o dnsnames.Observation) {
+		names.Observe(p.DNS().Known, func(o dnsnames.Observation) {
 			engine.Raise(dnsMetas[o.Kind], &detect.Finding{Message: o.Message, Key: o.Domain,
 				Details: map[string]any{"domain": o.Domain}}, hostHeader())
 		})
@@ -659,6 +659,7 @@ func runMonitor(args []string) error {
 				VulnAllowPull:       *vf.allowPull,
 				VulnComposeRoot:     *vf.composeRoot,
 				BrowserTrack:        *cf.trackBrowser,
+				DNS:                 *cf.dns,
 				BrowserPath:         filepath.Join(*cf.stateDir, "db", "docs", "browser.json.gz"),
 			})
 			if addr, e := srv.Start(ctx); e != nil && settings.restarted() {
@@ -798,12 +799,19 @@ func runMonitor(args []string) error {
 	rates := detect.NewRateMonitor(engine, *cf.rateLimit)
 	prevGlobal, _ := p.SyscallCounts()
 
+	dnsWatch := dnsnames.NewWatcher()
 loop:
 	for {
 		select {
 		case ev, ok := <-events:
 			if !ok {
 				break loop
+			}
+			dns, _ := ev.(*event.DNS)
+			if dns != nil {
+				if p, ok := procs.Get(dns.PID); ok {
+					dns.Program = p.Name()
+				}
 			}
 			if integMon != nil && integMon.FilterCanary(ev) {
 				continue
@@ -819,6 +827,12 @@ loop:
 			}
 			tlStore.AppendEvent(ev)
 			engine.Handle(ev)
+			if dns != nil && dns.AskedBy == "" { // else the program that asked is reported
+				for _, o := range dnsWatch.Add(dns, dns.Who(), dns.Time) {
+					engine.Raise(dnsMetas[o.Kind], &detect.Finding{Message: dns.Who() + ": " + o.Message, Key: dns.Who() + " " + o.Domain,
+						Details: map[string]any{"domain": o.Domain}}, &dns.Header)
+				}
+			}
 			if n, ok := ev.(*event.Net); ok && n.Dir == event.NetConnect {
 				hostReg.Observe(n.Dst, n.DstPort, n.Protocol, n.PID, n.Comm, n.Time)
 			}
@@ -851,6 +865,9 @@ loop:
 		case <-gcTick.C:
 			engine.GC()
 			if !closing {
+				if *cf.dns {
+					p.HookLibc()
+				}
 				for _, a := range resp.ReloadIfChanged() {
 					printer.Record("response", a.String(), a)
 					tlStore.AppendResponse(a.Kind, a.String(), a.PID, a.Container, a)

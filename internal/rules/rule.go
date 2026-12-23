@@ -79,6 +79,8 @@ func sigmaMessage(ev event.Event, res *resolver) string {
 			return "{name} -> {dst_host} ({dst}:{dst_port})"
 		}
 		return "{name} -> {dst}:{dst_port}"
+	case *event.DNS:
+		return "{name} looked up {query} ({record_type})"
 	case *event.File:
 		return "{name} {op} {path}"
 	case *event.Syscall:

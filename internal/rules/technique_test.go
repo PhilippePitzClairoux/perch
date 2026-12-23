@@ -54,7 +54,10 @@ func TestTechniques(t *testing.T) {
 		"PACKAGE_INSTALL_RUNS_SCRIPT":   child("/usr/bin/npm", "/bin/sh", "sh", "-c", "node setup.js"),
 		"WIFI_JOINED_BY_COMMAND":        cmd("/usr/bin/nmcli", "nmcli", "dev", "wifi", "connect", "Cafe", "password", "x"),
 		"SYSTEM_PACKAGE_FETCHES_CODE":   cmd("/usr/bin/apt-get", "apt-get", "install", "--allow-unauthenticated", "x"),
-		"DOMAIN_ACCOUNT_LOGIN":          {ex(20, 2, 0, "/usr/sbin/sshd", "sshd"), ex(21, 20, 1234567, "/bin/bash", "-bash")},
+		"ENCRYPTED_DNS_SERVER_LOOKUP": {ex(50, 2, 1000, "/tmp/agent", "agent"), &event.DNS{Header: h(event.TypeDNS, 50, 2, 1000, "agent"),
+			Program: "agent", Query: "dns.google", RecordType: "A", Status: "NOERROR"}},
+		"ENCRYPTED_DNS_CONNECTION": conns(1, "agent", event.NetConnect, 40000, 443, func(int) string { return "8.8.8.8" }),
+		"DOMAIN_ACCOUNT_LOGIN":     {ex(20, 2, 0, "/usr/sbin/sshd", "sshd"), ex(21, 20, 1234567, "/bin/bash", "-bash")},
 		// execution
 		"POWERSHELL_STARTED":              cmd("/usr/bin/pwsh", "pwsh"),
 		"POWERSHELL_ENCODED_OR_DOWNLOAD":  cmd("/usr/bin/pwsh", "pwsh", "-enc", "SQBFAFgAIABoAHQAdABwADoALwA="),

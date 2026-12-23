@@ -6,8 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/net/dns/dnsmessage"
 	"golang.org/x/net/publicsuffix"
+
+	"github.com/perch/perch/internal/event"
 )
 
 // Kind is a suspicious way of using DNS.
@@ -23,8 +24,7 @@ const (
 	Tunnel
 )
 
-// Observation is something noticed in the DNS replies. Which program asked is
-// not known.
+// Observation is something noticed in the DNS lookups.
 type Observation struct {
 	Kind    Kind
 	Domain  string // what it is about; an example for Generated
@@ -71,13 +71,13 @@ func (s *seenSet) fire(now time.Time) bool {
 
 // Watcher looks for suspicious use of DNS. It is not safe for concurrent use.
 type Watcher struct {
-	generated seenSet
-	flux      map[string]*seenSet
-	tunnel    map[string]*seenSet
+	generated map[string]*seenSet // by program
+	flux      map[string]*seenSet // by name
+	tunnel    map[string]*seenSet // by program and domain
 }
 
 func NewWatcher() *Watcher {
-	return &Watcher{flux: map[string]*seenSet{}, tunnel: map[string]*seenSet{}}
+	return &Watcher{generated: map[string]*seenSet{}, flux: map[string]*seenSet{}, tunnel: map[string]*seenSet{}}
 }
 
 func track(m map[string]*seenSet, key string, now time.Time, window time.Duration) *seenSet {
@@ -99,18 +99,9 @@ func track(m map[string]*seenSet, key string, now time.Time, window time.Duratio
 	return s
 }
 
-// Add examines a DNS response.
-func (w *Watcher) Add(msg []byte, now time.Time) []Observation {
-	var p dnsmessage.Parser
-	h, err := p.Start(msg)
-	if err != nil || !h.Response {
-		return nil
-	}
-	qs, err := p.AllQuestions()
-	if err != nil || len(qs) != 1 {
-		return nil
-	}
-	name := normalize(qs[0].Name)
+// Add examines an answered lookup of the program who, "" if that is unknown.
+func (w *Watcher) Add(e *event.DNS, who string, now time.Time) []Observation {
+	name := e.Query
 	if strings.HasSuffix(name, ".arpa") || strings.HasSuffix(name, ".local") || !strings.Contains(name, ".") {
 		return nil
 	}
@@ -119,15 +110,15 @@ func (w *Watcher) Add(msg []byte, now time.Time) []Observation {
 		return nil
 	}
 	var out []Observation
-	if h.RCode == dnsmessage.RCodeNameError {
-		if randomLabel(domain[:strings.IndexByte(domain, '.')]) && w.generated.add(domain, now, window) &&
-			len(w.generated.items) >= genNames && w.generated.fire(now) {
+	if e.Status == event.NXDomain && randomLabel(domain[:strings.IndexByte(domain, '.')]) {
+		s := track(w.generated, who, now, window)
+		if s.add(domain, now, window) && len(s.items) >= genNames && s.fire(now) {
 			out = append(out, Observation{Generated, domain,
 				fmt.Sprintf("%d random-looking domains that do not exist were looked up within a minute, such as %s", genNames, domain)})
 		}
 	}
 	if sub := strings.TrimSuffix(strings.TrimSuffix(name, domain), "."); sub != "" {
-		s := track(w.tunnel, domain, now, window)
+		s := track(w.tunnel, who+" "+domain, now, window)
 		if s.add(sub, now, window) {
 			s.bytes += len(sub)
 			if n := len(s.items); n >= tunnelNames && s.bytes/n >= tunnelBytes && s.fire(now) {
@@ -136,35 +127,9 @@ func (w *Watcher) Add(msg []byte, now time.Time) []Observation {
 			}
 		}
 	}
-	if h.RCode != dnsmessage.RCodeSuccess {
-		return out
-	}
-	for {
-		rh, err := p.AnswerHeader()
-		if err != nil {
-			return out
-		}
-		var a netip.Addr
-		switch rh.Type {
-		case dnsmessage.TypeA:
-			r, err := p.AResource()
-			if err != nil {
-				return out
-			}
-			a = netip.AddrFrom4(r.A)
-		case dnsmessage.TypeAAAA:
-			r, err := p.AAAAResource()
-			if err != nil {
-				return out
-			}
-			a = netip.AddrFrom16(r.AAAA).Unmap()
-		default:
-			if p.SkipAnswer() != nil {
-				return out
-			}
-			continue
-		}
-		if rh.TTL > fluxTTL {
+	for _, r := range e.Answers {
+		a, err := netip.ParseAddr(r.Data)
+		if err != nil || r.Type != "A" && r.Type != "AAAA" || r.TTL > fluxTTL {
 			continue
 		}
 		bits := 16
@@ -178,6 +143,7 @@ func (w *Watcher) Add(msg []byte, now time.Time) []Observation {
 				fmt.Sprintf("%s led to addresses in %d unrelated networks within %d minutes", name, len(s.items), int(fluxWindow.Minutes()))})
 		}
 	}
+	return out
 }
 
 // randomLabel reports whether a domain label looks generated: long, and hard

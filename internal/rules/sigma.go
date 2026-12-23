@@ -75,6 +75,10 @@ var (
 		"Initiated": "initiated", "Protocol": "protocol", "ProcessId": "pid",
 		"DestinationHostname": "dst_host",
 	}
+	sigmaDNSFields = map[string]string{
+		"query": "query", "QueryName": "query", "record_type": "record_type", "answer": "answer", "QueryResults": "answer",
+		"Image": "exe", "CommandLine": "cmdline", "User": "user", "ProcessId": "pid",
+	}
 	sigmaFileFields = map[string]string{
 		"TargetFilename": "path", "SourceFilename": "path", "Image": "exe", "User": "user",
 		"CommandLine": "cmdline", "ProcessId": "pid",
@@ -198,7 +202,7 @@ func compileSigma(s sigmaSpec, opts SigmaOptions) (*Rule, error) {
 		return nil, scopeErrorf("status %s", s.Status)
 	}
 	ls := s.Logsource
-	if ls.Product != "linux" {
+	if ls.Product != "linux" && (ls.Product != "" || ls.Category != "dns") { // DNS is the same everywhere
 		return nil, scopeErrorf("product %q is not linux", ls.Product)
 	}
 
@@ -230,6 +234,8 @@ func compileSigma(s sigmaSpec, opts SigmaOptions) (*Rule, error) {
 		kind, fields, keyword = "exec", sigmaProcFields, "cmdline"
 	case ls.Category == "network_connection":
 		kind, fields, keyword = "net", sigmaNetFields, "cmdline"
+	case ls.Category == "dns" || ls.Category == "dns_query":
+		kind, fields, keyword = "dns", sigmaDNSFields, "query"
 	case ls.Category == "file_event" || ls.Category == "file_create" || ls.Category == "file_change":
 		kind, fields, keyword, paths = "file", sigmaFileFields, "path", pathWrite
 		implicit = &fieldMatcher{field: "write", op: "eq", values: []value{{str: "true", b: true, isB: true}}}

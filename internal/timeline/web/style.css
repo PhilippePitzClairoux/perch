@@ -312,3 +312,5 @@ body.locked > :not(#login) { display: none; }
 @media (max-width: 800px) { .set-row { grid-template-columns: minmax(0, 1fr); } }
 
 .chk.hidden { display: none; }
+
+.dnsname { word-break: break-all; min-width: 180px; }

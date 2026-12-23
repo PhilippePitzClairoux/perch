@@ -21,7 +21,7 @@ description: what it means when this fires   # shown with the alert in the conso
 severity: high                        # info|low|medium (default)|high|critical
 mitre: [T1548.003]
 enabled: true                         # set false to keep a rule on disk but off
-event: exec                           # exec|exit|fork|net|file|syscall|security|any
+event: exec                           # exec|exit|fork|net|dns|file|syscall|security|any
 
 detection:
   root_shell:                         # a selection: every key must match (AND)
@@ -114,7 +114,7 @@ Every event type has these:
 
 | field | type | notes |
 |---|---|---|
-| `event` | string | exec, exit, fork, net, file, syscall, security, enforce |
+| `event` | string | exec, exit, fork, net, dns, file, syscall, security, enforce |
 | `pid` `tid` `ppid` `uid` `euid` `cgroup_id` | int | uid = real uid, euid = effective uid |
 | `container_id` `container_name` `container_image` | string | absent on the host; name and image only if the engine could be asked |
 | `comm` | string | kernel task name (15 chars) |
@@ -132,6 +132,7 @@ Per event type:
 | `exit` | `exit_code`, `signal` (non-zero if killed by a signal, e.g. 11 = SIGSEGV) |
 | `fork` | common fields only (the child; `ppid` is the forking process) |
 | `net` | `dir` (connect, accept, listen, udp_send), `initiated` (bool: connect or udp_send), `protocol` (tcp, udp), `src` `src_port` `dst` `dst_port`, `dst_loopback` `dst_private` `src_loopback` (bool) |
+| `dns` | `query` (lower case, without the final dot), `record_type` (A, AAAA, TXT, …; `A+AAAA` for `getaddrinfo`), `answer` (list), `status` (NOERROR, NXDOMAIN, SERVFAIL, REFUSED, … or NOANSWER), `server`, `protocol` (udp, tcp, getaddrinfo), `program` (process name; `comm` is the thread), `asked_by` (set if a local DNS service passes on a question). Sent once the answer is there. The same lookup by one process is reported once a minute, so counts are of different lookups |
 | `file` | `path`, `path2` (rename/link destination, symlink target), `op` (open, unlink, rename, link, symlink, chmod, chown, utimes, truncate, mknod, setxattr; ACLs count as setxattr), `syscall`, `flags` (open flags, int), `mode` (chmod/creat mode, int), `write` (bool: any modification, or an open for write/create/truncate) |
 | `syscall` | `syscall` (name), `nr`, `arg0`–`arg5` (raw integers), `str` (first string argument, where captured, e.g. the source of a `mount`), `ret` `status` `success` (see below), `module` (kernel module being loaded or unloaded: its name, or else its file), `module_file` (file given to `finit_module`), `bpf_type` `bpf_name` (for `bpf`: type and name of the program or map; for a pin, its path is the name) |
 | `security` | `op` and `syscall` (the call it happened in), and per `op`:<br>`process_access` (full access to another process): `target` (pid), `target_comm`<br>`device_open` (disk or physical memory): `object` (path), `device` (major:minor), `disk` `write` (bool), `flags`<br>`raw_socket`: `family` (packet, inet, inet6), `sock_type`, `protocol`<br>`socket_access` (container runtime socket): `object` (path)<br>`userns_create`: nothing more |
@@ -159,7 +160,9 @@ Sigma rules are kept in their own directory, not under `rules/`, because `-rules
 
 An auditd rule may offer alternatives over several record types; each selection is checked against its own event. If one alternative uses a record perch has no event for (`TTY`, `ADD_USER`, …), the rest of the rule still works and the rule is marked **partial** in `-validate` and on the Signatures tab. Two approximations: `nametype: CREATE` also matches an open with `O_CREAT` of a file that already exists, and `execve` includes `execveat`. Audit rule keys (`key`) are local configuration, except `network_connect_4` / `network_connect_6` from the common [Neo23x0 audit.rules](https://github.com/Neo23x0/auditd), which match outbound IPv4 / IPv6 connects.
 
-`dst_host` holds the names the destination address was resolved from. perch learns them by reading the DNS replies the host receives, and only captures those if a loaded rule uses the field. It cannot see names a program resolves over DNS-over-HTTPS/TLS or TCP, names resolved before perch started, or connections made straight to an IP address. An address shared by several names carries all of them.
+`dst_host` holds the names the destination address was resolved from. perch learns them by reading the DNS replies the host receives. It cannot see names a program resolves over DNS-over-HTTPS/TLS or TCP, names resolved before perch started, or connections made straight to an IP address. An address shared by several names carries all of them.
+
+The categories `dns` and `dns_query` match `dns` events. Rules of category `dns` are also loaded if they name no product.
 
 Supported: modifiers `contains startswith endswith re (i/m/s) cidr base64 base64offset windash gt gte lt lte exists all cased`, the `*` and `?` wildcards, keyword lists, and the full condition grammar. Matching is case-insensitive, as in Sigma. `attack.tNNNN` tags become MITRE ids, and the level becomes the severity. File rules ask for their path prefixes automatically, and syscall rules for their syscalls (except very frequent ones such as `execve`). Rule ids are `SIGMA-<uuid>`.
 

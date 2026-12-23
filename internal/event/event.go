@@ -26,10 +26,11 @@ const (
 	TypeEnforce Type = 7
 	// 8, 9 and 11 are parts of other events.
 	TypeSecurity Type = 10
+	TypeDNS      Type = 12
 )
 
 // Types lists every event type, in order.
-var Types = []Type{TypeExec, TypeExit, TypeFork, TypeSyscall, TypeNet, TypeFile, TypeEnforce, TypeSecurity}
+var Types = []Type{TypeExec, TypeExit, TypeFork, TypeSyscall, TypeNet, TypeFile, TypeEnforce, TypeSecurity, TypeDNS}
 
 // ParseType parses an event type name as returned by Type.String.
 func ParseType(s string) (Type, bool) {
@@ -59,6 +60,8 @@ func (t Type) String() string {
 		return "enforce"
 	case TypeSecurity:
 		return "security"
+	case TypeDNS:
+		return "dns"
 	}
 	return fmt.Sprintf("type%d", uint32(t))
 }

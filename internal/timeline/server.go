@@ -75,6 +75,8 @@ type Options struct {
 	// browser history databases and serves the visited URLs at /api/browser.
 	// Off by default because browsing history is sensitive personal data.
 	BrowserTrack bool
+	// DNS tells that DNS lookups are being recorded.
+	DNS bool
 	// BrowserPath persists the last browsing-history snapshot across restarts
 	// (default <state-dir>/browser.json). The file is written 0600.
 	BrowserPath string
@@ -195,6 +197,7 @@ func NewServer(store *Store, addr string, opt Options) *Server {
 	mux.HandleFunc("/api/vulns/history", s.handleVulnHistory)
 	mux.HandleFunc("/api/browser", s.handleBrowser)
 	mux.HandleFunc("/api/hosts", s.handleHosts)
+	mux.HandleFunc("/api/dns", s.handleDNS)
 	mux.HandleFunc("/api/signatures", s.handleSignatures)
 	mux.HandleFunc("/api/rule", s.handleRule)
 	mux.HandleFunc("/api/settings", s.handleSettings)

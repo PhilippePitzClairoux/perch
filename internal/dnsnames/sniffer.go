@@ -9,6 +9,8 @@ import (
 
 	"golang.org/x/net/bpf"
 	"golang.org/x/sys/unix"
+
+	"github.com/perch/perch/internal/event"
 )
 
 // drainMax bounds the packets one lookup processes, so a flood of DNS
@@ -24,11 +26,42 @@ type Sniffer struct {
 
 	watcher *Watcher
 	observe func(Observation)
+	known   func(id uint16, query string) bool
+	unsure  []reply // not yet compared with known
 }
 
-// Observe calls fn for each suspicious use of DNS. Call it before Run. fn must
-// not call back into s.
-func (s *Sniffer) Observe(fn func(Observation)) { s.watcher, s.observe = NewWatcher(), fn }
+type reply struct {
+	ev *event.DNS
+	at time.Time
+}
+
+const (
+	// askWait is how long to wait for the news that a process sent the
+	// question of a reply.
+	askWait   = time.Second
+	maxUnsure = 4096
+)
+
+// Observe calls fn for each suspicious use of DNS in the replies to questions
+// that are not known to come from a process, such as those of virtual machines.
+// Call it before Run. fn must not call back into s.
+func (s *Sniffer) Observe(known func(id uint16, query string) bool, fn func(Observation)) {
+	s.watcher, s.observe, s.known = NewWatcher(), fn, known
+}
+
+// watch examines the replies that have waited long enough.
+func (s *Sniffer) watch(now time.Time) {
+	for len(s.unsure) > 0 && now.Sub(s.unsure[0].at) >= askWait {
+		e := s.unsure[0].ev
+		s.unsure = s.unsure[1:]
+		if s.known(e.ID, e.Query) {
+			continue
+		}
+		for _, o := range s.watcher.Add(e, "", now) {
+			s.observe(o)
+		}
+	}
+}
 
 // filter accepts unfragmented UDP packets from port 53, starting at the IP
 // header. IPv6 packets with extension headers are not recognised.
@@ -101,6 +134,9 @@ func (s *Sniffer) drain(now time.Time) {
 	if s.fd < 0 {
 		return
 	}
+	if s.watcher != nil {
+		s.watch(now)
+	}
 	for range drainMax {
 		n, _, err := unix.Recvfrom(s.fd, s.buf, unix.MSG_DONTWAIT)
 		if err == unix.EINTR {
@@ -111,9 +147,9 @@ func (s *Sniffer) drain(now time.Time) {
 		}
 		if msg := payload(s.buf[:n]); msg != nil {
 			s.table.Add(msg, now)
-			if s.watcher != nil {
-				for _, o := range s.watcher.Add(msg, now) {
-					s.observe(o)
+			if s.watcher != nil && len(s.unsure) < maxUnsure {
+				if e, response, _, ok := Parse(msg); ok && response {
+					s.unsure = append(s.unsure, reply{e, now})
 				}
 			}
 		}

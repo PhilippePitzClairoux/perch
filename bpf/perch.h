@@ -27,6 +27,7 @@ enum event_type {
 	EVENT_MODULE  = 9, /* module file found, or module accepted           */
 	EVENT_SECURITY = 10, /* see enum security_op                          */
 	EVENT_BPF     = 11, /* what a reported bpf() call is about            */
+	EVENT_DNS     = 12, /* part of a DNS lookup, see enum dns_kind        */
 };
 
 enum net_dir {
@@ -192,6 +193,32 @@ struct net_event {
 	__u8  _pad[7];
 	__u8  saddr[16];
 	__u8  daddr[16];
+};
+
+enum dns_kind {
+	DNS_SENT     = 1, /* message sent to port 53                       */
+	DNS_RECEIVED = 2, /* message received from port 53                 */
+	DNS_LOOKUP   = 3, /* getaddrinfo() called; data is the name        */
+	DNS_RESOLVED = 4, /* it returned; data is an array of dns_addr     */
+};
+
+#define DNS_DATA_LEN 1024
+#define DNS_ADDRS    16
+
+struct dns_addr {
+	__u16 family;
+	__u8  addr[16];
+};
+
+struct dns_event {
+	struct event_hdr hdr;
+	__u8  kind;
+	__u8  protocol;
+	__u16 family;     /* of server */
+	__s32 status;     /* what getaddrinfo() returned */
+	__u32 len;        /* bytes valid in data; the rest was cut off */
+	__u8  server[16];
+	__u8  data[DNS_DATA_LEN]; /* over TCP, may start with the length */
 };
 
 struct file_event {

@@ -129,6 +129,7 @@ function refresh() {
   else if (view === "processes") return loadProcesses();
   else if (view === "connections") return loadConnections();
   else if (view === "hosts") return loadHosts();
+  else if (view === "dns") return loadDNS();
   else if (view === "trends") return loadTrends();
   else if (view === "deps") return loadDeps();
   else if (view === "browser") return loadBrowser();
@@ -242,6 +243,7 @@ const eventTexts = {
   "net accept": "A program accepted a connection from another address.",
   "net listen": "A program started to wait for incoming connections on a port.",
   "net udp_send": "A program sent data to another address without a connection (UDP), as DNS lookups do. Repeats within a few seconds are not listed.",
+  dns: "A program looked up a name in DNS, the directory that translates names like example.com to addresses. Every connection to a name starts with this. The same lookup is listed only once a minute.",
   "file": "A program accessed a file or folder that perch watches because it is sensitive, for example because it holds passwords or starts programs.",
   "security process_access": "A program got full access to the memory of another process, as debuggers do.",
   "security device_open": "A program opened a disk or the physical memory directly, past the permissions of the files on it.",
@@ -1074,6 +1076,80 @@ function renderDeps() {
   $("dvulnCount").textContent = `(${findings.length})`;
 }
 
+// --------------------------------------------------------------------- dns
+const DNS_PAGE = 200;
+let dnsOffset = 0, dnsSeq = 0;
+const dnsFailures = { NXDOMAIN: "no such name", NOANSWER: "no reply", SERVFAIL: "server failed", REFUSED: "refused", FAILED: "failed" };
+async function loadDNS() {
+  const seq = ++dnsSeq, names = $("nview").value === "names";
+  const p = new URLSearchParams({ view: names ? "names" : "", result: $("nresult").value, q: $("nq").value.trim(), pid: $("npid").value.trim() });
+  if ($("nrelayed").checked) p.set("relayed", "1");
+  if ($("ndeep").checked && !names) p.set("deep", "1");
+  p.set("limit", DNS_PAGE); p.set("offset", dnsOffset);
+  let d;
+  try {
+    const r = await api("/api/dns?" + p);
+    if (!r.ok) throw new Error();
+    d = await r.json();
+  } catch { if (seq === dnsSeq) $("nmeta").textContent = "the lookups could not be loaded"; return; }
+  if (seq !== dnsSeq) return;
+  $("nlookwrap").classList.toggle("hidden", names);
+  $("nnamewrap").classList.toggle("hidden", !names);
+  $("ndeepLabel").classList.toggle("hidden", names || $("deepLabel").classList.contains("hidden"));
+  const off = d.enabled ? "" : " · recording is off (setting \"dns\")";
+  const empty = (tb, cols) => { const tr = el("tr"), td = el("td", "empty", "no matching lookups"); td.colSpan = cols; tr.appendChild(td); tb.appendChild(tr); };
+  if (names) {
+    const tb = $("nnames"); tb.textContent = "";
+    for (const n of d.names) {
+      const tr = el("tr", "clickable");
+      tr.title = "show the lookups of this name";
+      tr.appendChild(cell(n.name, "dnsname"));
+      tr.appendChild(cell(n.lookups.toLocaleString(), "nowrap"));
+      tr.appendChild(cell(n.failed ? n.failed.toLocaleString() : "-", "nowrap"));
+      tr.appendChild(cell(n.programs.join(", "), "summary"));
+      tr.appendChild(cell(fmtTime(n.first), "nowrap"));
+      tr.appendChild(cell(fmtTime(n.last), "nowrap"));
+      tr.addEventListener("click", () => { $("nq").value = n.name; $("nview").value = "lookups"; dnsFirstPage(); });
+      tb.appendChild(tr);
+    }
+    if (!d.names.length) empty(tb, 6);
+    $("nmeta").textContent = `${d.more ? "the latest " : ""}${d.names.length.toLocaleString()} name${d.names.length === 1 ? "" : "s"}` + off;
+    $("npager").classList.add("hidden");
+    return;
+  }
+  const recs = d.records || [], tb = $("nrows"); tb.textContent = "";
+  for (const r of recs) {
+    const e = parsedRaw(r) || {}, tr = el("tr");
+    tr.appendChild(cell(fmtTime(r.time), "nowrap"));
+    const who = el("td");
+    who.appendChild(document.createTextNode(e.program || r.comm || "?"));
+    if (r.container) { who.appendChild(document.createTextNode(" ")); who.appendChild(containerBadge(r.container)); }
+    if (e.asked_by) who.appendChild(el("div", "muted", "for " + e.asked_by));
+    tr.appendChild(who);
+    tr.appendChild(cell(String(r.pid), "nowrap"));
+    tr.appendChild(cell(e.record_type || "", "nowrap"));
+    const name = cell(e.query || "", "dnsname");
+    if (e.repeats) name.appendChild(el("span", "muted", ` ×${e.repeats + 1}`));
+    tr.appendChild(name);
+    const answers = e.answers || [];
+    const ans = cell(answers.length ? answers.map((a) => a.data).join(", ") : e.status === "NOERROR" ? "no such record" : dnsFailures[e.status] || e.status || "", "summary" + (answers.length ? "" : " muted"));
+    ans.title = [e.status].concat(answers.map((a) => `${a.type} ${a.data}` + (a.ttl ? ` (valid for ${a.ttl} s)` : ""))).join("\n");
+    tr.appendChild(ans);
+    const srv = cell(e.server || "system", "nowrap");
+    srv.title = e.server ? "asked over " + (e.protocol || "").toUpperCase() : "The program asked the C library, which got the answer from a service of this system or from /etc/hosts, not with a DNS message of its own.";
+    tr.appendChild(srv);
+    tr.appendChild(cell(e.duration_ms ? (e.duration_ms < 10 ? e.duration_ms.toFixed(1) : Math.round(e.duration_ms)) + " ms" : "-", "nowrap"));
+    tb.appendChild(tr);
+  }
+  if (!recs.length) empty(tb, 8);
+  $("nmeta").textContent = `${d.matched.toLocaleString()}${d.more ? "+" : ""} lookup${d.matched === 1 ? "" : "s"}` + off;
+  $("npager").classList.toggle("hidden", !dnsOffset && d.matched <= DNS_PAGE);
+  $("npageinfo").textContent = recs.length ? `${dnsOffset + 1}–${dnsOffset + recs.length}` : "nothing more";
+  $("nprev").disabled = !dnsOffset;
+  $("nnext").disabled = dnsOffset + recs.length >= d.matched && !d.more || !recs.length;
+}
+function dnsFirstPage() { dnsOffset = 0; loadDNS(); }
+
 // ---------------------------------------------------------------- browsing
 let browserData = { visits: [], domains: [], sources: [], enabled: true };
 
@@ -1753,6 +1829,11 @@ $("drefresh").addEventListener("click", loadDeps);
 $("vulnModalClose").addEventListener("click", closeVulnDetail);
 $("vulnModal").addEventListener("click", (e) => { if (e.target === $("vulnModal")) closeVulnDetail(); });
 window.addEventListener("keydown", (e) => { if (e.key === "Escape") closeVulnDetail(); });
+
+for (const id of ["nq", "npid"]) $(id).addEventListener("input", () => soon(dnsFirstPage));
+for (const id of ["nview", "nresult", "nrelayed", "ndeep"]) $(id).addEventListener("change", dnsFirstPage);
+$("nprev").addEventListener("click", () => { dnsOffset = Math.max(0, dnsOffset - DNS_PAGE); loadDNS(); });
+$("nnext").addEventListener("click", () => { dnsOffset += DNS_PAGE; loadDNS(); });
 
 // Changing a filter or the page size returns to the first page.
 const renderBrowserFirstPage = () => { browserPage = 0; renderBrowser(); };
