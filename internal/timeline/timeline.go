@@ -455,6 +455,8 @@ type Filter struct {
 	Offset      int
 	Archives    bool // also search the database's archives
 
+	exprs []*expr // queries, which must all match
+
 	Sort string // a key of sortColumns, "" for the time
 	Asc  bool   // smallest, or without Sort oldest, first
 
@@ -520,6 +522,11 @@ func (f *Filter) match(r *Record) bool {
 	}
 	if f.Text != "" && !strings.Contains(r.search, strings.ToLower(f.Text)) {
 		return false
+	}
+	for _, e := range f.exprs {
+		if !e.eval(r) {
+			return false
+		}
 	}
 	return true
 }

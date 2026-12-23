@@ -183,6 +183,8 @@ func NewServer(store *Store, addr string, opt Options) *Server {
 		}
 	}
 	mux.HandleFunc("/api/events", s.handleEvents)
+	mux.HandleFunc("/api/fields", s.handleFields)
+	mux.HandleFunc("/api/values", s.handleValues)
 	mux.HandleFunc("/api/stats", s.handleStats)
 	mux.HandleFunc("/api/processes", s.handleProcesses)
 	mux.HandleFunc("/api/connections", s.handleConnections)
@@ -436,6 +438,30 @@ func (s *Server) refreshVulns(ctx context.Context) {
 		"critical", rep.Summary["critical"], "high", rep.Summary["high"])
 }
 
+// addQueries adds the query in the search box (kql) and those of the filters
+// below it. It answers the request and returns false if one is wrong.
+func addQueries(w http.ResponseWriter, q url.Values, f *Filter) bool {
+	for _, key := range []string{"kql", "filter"} {
+		if len(q[key]) > 100 {
+			http.Error(w, "too many filters", http.StatusBadRequest)
+			return false
+		}
+		for _, text := range q[key] {
+			e, err := parseQuery(text, time.Now())
+			if err != nil {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				json.NewEncoder(w).Encode(map[string]any{"query_error": err, "in": key, "text": text})
+				return false
+			}
+			if e != nil {
+				f.exprs = append(f.exprs, e)
+			}
+		}
+	}
+	return true
+}
+
 // filterFromQuery builds a timeline Filter from URL query parameters, shared by
 // the events and export endpoints.
 func filterFromQuery(q url.Values, defLimit int) Filter {
@@ -471,6 +497,9 @@ func filterFromQuery(q url.Values, defLimit int) Filter {
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	f := filterFromQuery(q, 200)
+	if !addQueries(w, q, &f) {
+		return
+	}
 	f.Asc = q.Get("order") == "asc"
 	if _, ok := sortColumns[q.Get("sort")]; ok {
 		f.Sort = q.Get("sort")
@@ -487,6 +516,9 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	f := filterFromQuery(q, 100000)
+	if !addQueries(w, q, &f) {
+		return
+	}
 	if f.Limit <= 0 || f.Limit > 100000 {
 		f.Limit = 100000
 	}

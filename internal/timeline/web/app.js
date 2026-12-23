@@ -173,13 +173,12 @@ function find(node, values) {
   return node;
 }
 const findCell = (text, cls, ...values) => { const c = cell(text, cls); return values.some(([, v]) => !blank(v) && v !== 0) ? find(c, values) : c; };
-const findKinds = {
-  pid: ["PID", (v) => ({ pid: v })], comm: ["program", (v) => ({ comm: v })],
-  container: ["container", (v) => ({ container: v })], rule: ["alerts of rule", (v) => ({ kind: "alert", type: v })],
-  type: ["events of type", (v) => ({ type: v })],
-  path: ["path", (v) => ({ q: v })], address: ["address", (v) => ({ q: v })], name: ["name", (v) => ({ q: v })],
-  text: ["text", (v) => ({ q: v })],
+const findKinds = { // what to call it, and the field of the Timeline; "" searches everywhere
+  pid: ["PID", "pid"], comm: ["program", "comm"], container: ["container", "container"], rule: ["alerts of rule", "type"],
+  type: ["events of type", "type"], severity: ["severity", "severity"], kind: ["kind", "kind"],
+  path: ["path", ""], address: ["address", ""], name: ["name", ""], text: ["text", ""],
 };
+const short = (s) => (s.length > 60 ? s.slice(0, 60) + "…" : s);
 function foundIn(node) {
   const vs = typeof node.found === "function" ? node.found() : node.found || [];
   return vs.filter(([, v]) => !blank(v) && v !== 0);
@@ -190,44 +189,48 @@ const ipOf = (s) => { const a = (s || "").replace(/:[^:]*$/, "").replace(/^\[|\]
 const pathOf = (s) => (/^\/\S+/.exec(s || "") || [""])[0];
 
 // goTimeline opens the Timeline with only these filters.
-function goTimeline(f) {
-  for (const id of ["q", "type", "pid", "comm", "kind", "sev"]) $(id).value = f[id] || "";
-  const sel = $("container");
-  if (f.container && ![...sel.options].some((o) => o.value === f.container)) {
-    const o = el("option", null, f.container); o.value = f.container; $("containerList").appendChild(o);
-  }
-  sel.value = f.container || "";
-  $("hideExcl").checked = false; $("deep").checked = false;
-  resetSort("tbl");
+function goTimeline(...filters) {
+  resetTimeline();
+  for (const f of filters) addFilter(f, true);
   $("closeDetail").click();
   setView("timeline");
+}
+function resetTimeline() {
+  tlFilters = []; showFilters(); showQueryError(null); closeSuggestions();
+  for (const id of ["q", "kind", "sev", "container"]) $(id).value = "";
+  $("hideExcl").checked = false; $("deep").checked = false;
+  resetSort("tbl");
 }
 
 document.addEventListener("contextmenu", (ev) => {
   if (ev.shiftKey || !ev.target.closest) return; // the menu of the browser
   const row = ev.target.closest("tr"), items = [], seen = new Set();
-  const add = (node) => {
+  const add = (node, clicked) => {
     for (const [kind, value, label] of foundIn(node)) {
-      const [what, filter] = findKinds[kind], key = kind + " " + value;
+      const [what, field] = findKinds[kind], key = kind + " " + value;
       if (seen.has(key) || items.length >= 14) continue;
       seen.add(key);
-      const text = String(label || value);
-      items.push({ label: `Timeline: ${what} ${text.length > 60 ? text.slice(0, 60) + "…" : text}`, fn: () => goTimeline(filter(value)) });
+      const text = short(String(label || value)), f = { field, value, label };
+      if (view === "timeline") {
+        items.push({ label: `Filter for ${what} ${text}`, fn: () => addFilter(f) });
+        if (clicked) items.push({ label: `Filter out ${what} ${text}`, fn: () => addFilter({ ...f, not: true }) }, { label: `Only ${what} ${text}`, fn: () => goTimeline(f) });
+      } else items.push({ label: `Timeline: ${what} ${text}`, fn: () => goTimeline(f) });
     }
   };
   if (ev.target.closest("input, textarea, select, a")) return;
   const sel = String(window.getSelection()).trim();
   if (sel.length > 1 && sel.length < 300 && !sel.includes("\n") && window.getSelection().containsNode(ev.target, true)) {
-    add({ found: [["text", sel]] });
+    add({ found: [["text", sel]] }, true);
     items.push({ label: "Copy the selection", fn: () => copyText(sel) });
   }
   let first = "";
   for (let n = ev.target; n && n !== row && n !== document.body; n = n.parentElement) {
     if (!n.found) continue;
-    if (!first) first = (foundIn(n)[0] || [])[1] || "";
-    add(n);
+    const main = !first;
+    if (main) first = (foundIn(n)[0] || [])[1] || "";
+    add(n, main && foundIn(n).length === 1);
   }
-  if (first) items.push({ label: "Copy " + (String(first).length > 60 ? String(first).slice(0, 60) + "…" : first), fn: () => copyText(String(first)) });
+  if (first) items.push({ label: "Copy " + short(String(first)), fn: () => copyText(String(first)) });
   if (row) {
     const before = items.length;
     if (row.menu) items.push(...row.menu());
@@ -272,14 +275,162 @@ function refresh() {
 }
 
 // --------------------------------------------------------------- timeline
+// --- filters, shown as pills below the search box
+let tlFilters = []; // {field, value, label, not, off, query}; query is one written by hand
+const quoted = (v) => '"' + String(v).replace(/[\\"]/g, "\\$&") + '"';
+const filterQuery = (f) => (f.not ? "not " : "") + (f.query ? "(" + f.query + ")" : (f.field ? f.field + ": " : "") + quoted(f.value));
+const sameFilter = (a, b) => (a.query || "") === (b.query || "") && a.field === b.field && String(a.value) === String(b.value);
+
+// addFilter adds a filter to those of the Timeline. The opposite one is replaced.
+function addFilter(f, quiet) {
+  tlFilters = tlFilters.filter((x) => !sameFilter(x, f)).concat({ ...f });
+  showFilters();
+  if (!quiet) loadTimeline();
+}
+function showFilters() {
+  const box = $("pills"); box.textContent = "";
+  box.classList.toggle("hidden", !tlFilters.length);
+  const changed = () => { showFilters(); loadTimeline(); };
+  for (const f of tlFilters) {
+    const pill = el("span", "pill" + (f.not ? " not" : "") + (f.off ? " off" : ""));
+    const text = f.query || (f.field ? f.field + ": " : "") + short(String(f.label || f.value));
+    const name = el("button", "pill-text"); name.type = "button";
+    if (f.not) name.appendChild(el("b", null, "NOT "));
+    name.appendChild(document.createTextNode(text));
+    name.title = filterQuery(f) + (f.off ? "\nturned off" : "") + "\nclick to change";
+    name.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const at = pill.getBoundingClientRect();
+      showCtxMenu(at.left, at.bottom + 4, [
+        { label: f.not ? "Include these" : "Leave these out", fn: () => { f.not = !f.not; changed(); } },
+        { label: f.off ? "Turn on" : "Turn off", fn: () => { f.off = !f.off; changed(); } },
+        { label: "Edit in the search box", fn: () => {
+          tlFilters = tlFilters.filter((x) => x !== f);
+          const q = $("q"), had = q.value.trim();
+          q.value = (had ? (/\bor\b/i.test(had) ? "(" + had + ")" : had) + " and " : "") + filterQuery(f);
+          changed(); q.focus();
+        } },
+        { label: "Remove", fn: () => { tlFilters = tlFilters.filter((x) => x !== f); changed(); } },
+      ]);
+    });
+    const x = el("button", "pill-x", "×"); x.type = "button";
+    x.title = "remove this filter"; x.setAttribute("aria-label", "remove the filter " + text);
+    x.addEventListener("click", () => { tlFilters = tlFilters.filter((y) => y !== f); changed(); });
+    pill.appendChild(name); pill.appendChild(x); box.appendChild(pill);
+  }
+  if (tlFilters.length > 1) {
+    const all = el("button", "pill-all", "remove all"); all.type = "button";
+    all.addEventListener("click", () => { tlFilters = []; changed(); });
+    box.appendChild(all);
+  }
+}
+
+// filterButtons returns the buttons + and − for a value of a field.
+function filterButtons(f) {
+  const box = el("span", "fbtns");
+  for (const [sign, not, title] of [["+", false, "show only records with "], ["−", true, "leave out records with "]]) {
+    const b = el("button", null, sign); b.type = "button";
+    b.title = title + (f.field ? f.field + ": " : "") + short(String(f.label || f.value)); b.setAttribute("aria-label", b.title);
+    b.addEventListener("click", (ev) => { ev.stopPropagation(); addFilter({ ...f, not }); });
+    box.appendChild(b);
+  }
+  return box;
+}
+// The table has only one pair, in the cell under the mouse.
+let hoverCell = null, hoverBtns = null;
+function hoverFilter(td) {
+  if (td === hoverCell) return;
+  if (hoverBtns) hoverBtns.remove();
+  hoverCell = td; hoverBtns = null;
+  if (!td || !td.filter) return;
+  hoverBtns = filterButtons(td.filter); td.appendChild(hoverBtns);
+}
+const withFilter = (td, field, value, label) => { if (!blank(value) && value !== 0) td.filter = { field, value, label }; return td; };
+
+// --- the search box
+let kqlFields = null; // [{name, kind, about}]
+async function loadFields() {
+  if (!kqlFields) try { const r = await api("/api/fields"); if (r.ok) kqlFields = (await r.json()).fields; } catch { /* next time */ }
+  return kqlFields || [];
+}
+function showQueryError(e) {
+  const box = $("kqlError"); box.textContent = "";
+  box.classList.toggle("hidden", !e);
+  $("q").toggleAttribute("aria-invalid", !!e && e.in === "kql");
+  if (!e) return;
+  const chars = [...e.text], pos = e.query_error.pos;
+  box.appendChild(el("span", null, (e.in === "filter" ? "Filter " + e.text + ": " : "") + e.query_error.error + "."));
+  if (e.in === "kql" && pos < chars.length) {
+    const at = el("code"); at.appendChild(document.createTextNode((pos > 30 ? "…" : "") + chars.slice(Math.max(0, pos - 30), pos).join("")));
+    at.appendChild(el("mark", null, chars.slice(pos, pos + 30).join(""))); box.appendChild(at);
+  }
+}
+
+let sugItems = [], sugAt = -1, sugSeq = 0;
+function closeSuggestions() {
+  sugSeq++; sugItems = []; sugAt = -1;
+  $("kqlList").classList.add("hidden"); $("q").setAttribute("aria-expanded", "false"); $("q").removeAttribute("aria-activedescendant");
+}
+// suggest offers names of fields, or values after a field, for what is before
+// the cursor.
+async function suggest() {
+  const seq = ++sugSeq, q = $("q"), before = q.value.slice(0, q.selectionStart);
+  if ((before.replace(/\\./g, "").match(/"/g) || []).length % 2 && !/:\s*"[^"]*$/.test(before)) return closeSuggestions(); // in quotes
+  const fields = await loadFields();
+  let items = [];
+  const v = /([\w.@]+)\s*(:|[<>]=?)\s*(?:\([^()]*?(?:\bor\s+|\band\s+|\bnot\s+)?)?("?)([^\s()":]*)$/i.exec(before);
+  const field = v && fields.find((f) => f.name === v[1].toLowerCase());
+  if (field) {
+    const typed = v[4], from = before.length - typed.length - v[3].length;
+    let d = {};
+    try { const r = await api("/api/values?field=" + encodeURIComponent(field.name) + "&start=" + encodeURIComponent(typed)); if (r.ok) d = await r.json(); } catch { /* no suggestions */ }
+    items = (d.values || []).filter((x) => x.toLowerCase().startsWith(typed.toLowerCase()) && x !== typed)
+      .map((x) => ({ text: x, from, insert: (/^[\w./@+-]+$/.test(x) && !/^(and|or|not)$/i.test(x) ? x : quoted(x)) + " " }));
+  } else {
+    const typed = /(?:^|[\s(])([\w.@]*)$/.exec(before);
+    if (typed && (typed[1] || !before.trim() || /(\(|\band|\bor|\bnot)\s*$/i.test(before))) {
+      const w = typed[1].toLowerCase(), common = ["comm", "pid", "type", "severity", "path", "dst", "query", "cmdline", "time", "container"];
+      const found = w ? fields.filter((f) => f.name.includes(w)) : common.map((n) => fields.find((f) => f.name === n)).filter(Boolean);
+      const rank = (f) => (f.name === w ? 0 : f.name.startsWith(w) ? 1 : 2) * 2 + (f.about ? 0 : 1);
+      if (w) found.sort((a, b) => rank(a) - rank(b) || a.name.length - b.name.length || a.name.localeCompare(b.name));
+      items = found.slice(0, 10).map((f) => ({ text: f.name, about: f.about || f.kind, from: before.length - w.length, insert: f.name + ": ", more: true }));
+    }
+  }
+  if (seq !== sugSeq || document.activeElement !== q) return;
+  if (!items.length) return closeSuggestions();
+  sugItems = items; sugAt = -1;
+  const box = $("kqlList"); box.textContent = "";
+  items.forEach((it, i) => {
+    const d = el("div", "kql-item"); d.id = "kql" + i; d.setAttribute("role", "option");
+    d.appendChild(el("b", null, it.text)); if (it.about) d.appendChild(el("span", "muted", it.about));
+    d.addEventListener("mousedown", (ev) => { ev.preventDefault(); takeSuggestion(i); });
+    box.appendChild(d);
+  });
+  box.classList.remove("hidden"); q.setAttribute("aria-expanded", "true"); q.removeAttribute("aria-activedescendant");
+}
+function moveSuggestion(by) {
+  const box = $("kqlList"), n = sugItems.length;
+  sugAt = sugAt < 0 && by < 0 ? n - 1 : (sugAt + by + n) % n;
+  [...box.children].forEach((d, i) => { d.classList.toggle("on", i === sugAt); d.setAttribute("aria-selected", String(i === sugAt)); });
+  box.children[sugAt].scrollIntoView({ block: "nearest" });
+  $("q").setAttribute("aria-activedescendant", "kql" + sugAt);
+}
+function takeSuggestion(i) {
+  const it = sugItems[i], q = $("q"), end = q.selectionStart;
+  let rest = q.value.slice(end);
+  if (it.insert.endsWith(" ")) rest = rest.replace(/^"?\s+/, "");
+  q.value = q.value.slice(0, it.from) + it.insert + rest;
+  q.setSelectionRange(it.from + it.insert.length, it.from + it.insert.length);
+  closeSuggestions();
+  if (it.more) suggest(); else loadTimeline();
+}
+
 function tlQuery() {
   const p = new URLSearchParams();
-  const q = $("q").value.trim(); if (q) p.set("q", q);
+  const q = $("q").value.trim(); if (q) p.set("kql", q);
+  for (const f of tlFilters) if (!f.off) p.append("filter", filterQuery(f));
   const kind = $("kind").value; if (kind) p.set("kind", kind);
   const sev = $("sev").value; if (sev) p.set("min_severity", sev);
-  const type = $("type").value.trim(); if (type) p.set("type", type);
-  const pid = $("pid").value.trim(); if (pid) p.set("pid", pid);
-  const comm = $("comm").value.trim(); if (comm) p.set("comm", comm);
   const ct = $("container").value; if (ct) p.set("container", ct);
   if ($("deep").checked) p.set("deep", "1");
   p.set("limit", $("limit").value);
@@ -287,12 +438,17 @@ function tlQuery() {
   return p.toString();
 }
 let tlSeq = 0; // the latest search; answers to older ones are dropped
-async function loadTimeline() {
+async function loadTimeline(whileTyping) {
   const seq = ++tlSeq;
-  let data;
-  try { data = await (await api("/api/events?" + tlQuery())).json(); }
+  let data, bad;
+  try { const r = await api("/api/events?" + tlQuery()); bad = r.status === 400; data = await r.json(); }
   catch { if (seq === tlSeq) $("meta").textContent = "connection lost — is perch running?"; return; }
   if (seq !== tlSeq) return;
+  // Half a query is no mistake while it is being typed.
+  if (bad && whileTyping === true && data.in === "kql" && data.query_error.pos >= [...data.text].length) { showQueryError(null); return; }
+  showQueryError(bad ? data : null);
+  if (bad) return; // keep showing what the last good query found
+  hoverFilter(null);
   data.records = data.records || []; // null when nothing matches
   const rows = $("rows"); rows.textContent = "";
   $("meta").textContent = `${data.matched.toLocaleString()}${data.more ? "+" : ""} match${data.matched === 1 ? "" : "es"} of ${data.total.toLocaleString()} records` +
@@ -306,16 +462,18 @@ async function loadTimeline() {
     if (r.excluded) exclN++;
     const tr = el("tr");
     tr.appendChild(cell(fmtTime(r.time), "nowrap"));
-    tr.appendChild(cell(r.kind, "kind-" + r.kind));
-    const sevTd = el("td");
+    tr.appendChild(withFilter(cell(r.kind, "kind-" + r.kind), "kind", r.kind));
+    const sevTd = withFilter(el("td"), "severity", r.severity);
+    if (r.severity) find(sevTd, [["severity", r.severity]]);
     if (r.severity) sevTd.appendChild(el("span", "badge sev-" + r.severity, r.severity));
     if (r.excluded) { sevTd.appendChild(document.createTextNode(" ")); sevTd.appendChild(el("span", "badge excluded", "excl")); }
     tr.appendChild(sevTd);
     const type = cell(r.kind === "alert" && opaqueRule(r.type) ? ruleName(r) : r.type || "");
     if (r.kind === "alert") type.title = ruleName(r) + "\n" + r.type;
-    tr.appendChild(find(type, [[r.kind === "alert" ? "rule" : "type", r.type]]));
-    tr.appendChild(findCell(r.pid ? String(r.pid) : "", "nowrap", ["pid", r.pid]));
-    tr.appendChild(findCell(r.comm || "", "", ["comm", r.comm]));
+    const named = r.kind === "alert" && opaqueRule(r.type) ? ruleName(r) : undefined;
+    tr.appendChild(withFilter(find(type, [[r.kind === "alert" ? "rule" : "type", r.type, named]]), "type", r.type, named));
+    tr.appendChild(withFilter(findCell(r.pid ? String(r.pid) : "", "nowrap", ["pid", r.pid]), "pid", r.pid));
+    tr.appendChild(withFilter(findCell(r.comm || "", "", ["comm", r.comm]), "comm", r.comm));
     const sumTd = find(el("td", "summary"), () => recordValues(r));
     if (r.container) { sumTd.appendChild(containerBadge(r.container)); sumTd.appendChild(document.createTextNode(" ")); }
     sumTd.appendChild(document.createTextNode(r.summary || ""));
@@ -439,9 +597,10 @@ function selectRecord(r, tr) {
   }
   const kv = el("div", "kv");
   const add = (k, v, kind) => { if (v === undefined || v === null || v === "") return;
-    kv.appendChild(el("div", "k", k)); const d = el("div", "v", String(v)); kv.appendChild(kind ? find(d, [[kind, v]]) : d); };
+    kv.appendChild(el("div", "k", k)); const d = el("div", "v", String(v)); kv.appendChild(kind ? find(d, [[kind, v]]) : d);
+    if (kind) d.appendChild(filterButtons({ field: findKinds[kind][1], value: v })); };
   if (r.kind === "alert") add("rule", r.type, "rule");
-  add("seq", r.seq); add("time", fmtTime(r.time)); add("severity", r.severity);
+  add("seq", r.seq); add("time", fmtTime(r.time)); add("severity", r.severity, "severity");
   if (r.excluded) add("excluded", "yes — " + (r.raw && r.raw.excluded_by ? r.raw.excluded_by : "operator exclusion"));
   add("pid", r.pid, "pid"); add("ppid", r.ppid, "pid"); add("uid", r.uid); add("comm", r.comm, "comm");
   if (r.container) {
@@ -449,6 +608,7 @@ function selectRecord(r, tr) {
     find(kv.lastChild, [containerValue(r.container)]);
     add("image", r.container.image);
     add("container id", r.container.id, "container");
+    kv.lastChild.querySelector(".fbtns").replaceWith(filterButtons({ field: "container", value: r.container.id, label: containerLabel(r.container) }));
     add("runtime", r.container.runtime + (r.container.verified ? "" : " (not set up by root)"));
     add("container via", r.container.supervisor);
   }
@@ -470,6 +630,7 @@ function selectRecord(r, tr) {
   if (raw && Array.isArray(raw.ancestry_info) && raw.ancestry_info.length) {
     renderAncestry(body, raw.ancestry_info);
   }
+  renderFields(body, r);
   const pre = el("pre", "raw hidden");
   try { pre.textContent = JSON.stringify(raw !== null ? raw : r.raw, null, 2); }
   catch { pre.textContent = typeof r.raw === "string" ? r.raw : JSON.stringify(r.raw, null, 2); }
@@ -480,6 +641,33 @@ function selectRecord(r, tr) {
   });
   body.appendChild(rawBtn);
   body.appendChild(pre);
+}
+
+// renderFields lists all that was recorded, under the names by which the search
+// knows it.
+let fieldsOpen = true;
+async function renderFields(body, r) {
+  const box = el("div"); body.appendChild(box);
+  const known = new Map((await loadFields()).map((f) => [f.name, f])), rows = [], seen = new Set();
+  const add = (name, v) => {
+    if (blank(v) || rows.length >= 300) return;
+    if (Array.isArray(v)) { v.forEach((x) => add(name, x)); return; }
+    if (typeof v === "object") { for (const k of Object.keys(v)) add((name === "strings" ? name : (name ? name + "." : "") + k).replace(/^event\.(?=.)/, ""), v[k]); return; }
+    if (name === "time" || seen.has(name + "\0" + v)) return;
+    seen.add(name + "\0" + v); rows.push([name, v]);
+  };
+  add("", { kind: r.kind, type: r.type, severity: r.severity, ...parsedRaw(r) });
+  const btn = el("button", "disclose"), tbl = el("div", "kv fields");
+  for (const [name, v] of rows) {
+    const f = known.get(name) || (/^details\.[\w.]+$/.test(name) ? {} : null);
+    const k = el("div", "k", name); if (f && f.about) k.title = f.about;
+    const d = el("div", "v", String(v));
+    if (f && String(v).length < 2000) d.appendChild(filterButtons({ field: name, value: v }));
+    tbl.appendChild(k); tbl.appendChild(d);
+  }
+  const show = () => { tbl.classList.toggle("hidden", !fieldsOpen); btn.textContent = (fieldsOpen ? "▼ hide" : "▶ show") + " all " + rows.length + " fields"; };
+  btn.addEventListener("click", () => { fieldsOpen = !fieldsOpen; show(); });
+  show(); box.appendChild(btn); box.appendChild(tbl);
 }
 
 // renderAncestry shows the alerting process with its command line, then the
@@ -1903,7 +2091,10 @@ function renderSigClam(q) {
 }
 
 // showRuleAlerts opens the Timeline filtered to one rule's alerts.
-function showRuleAlerts(id) { goTimeline({ kind: "alert", type: id }); }
+function showRuleAlerts(id) {
+  const rule = ((sigData || {}).rules || []).find((r) => r.id === id);
+  goTimeline({ field: "type", value: id, label: opaqueRule(id) && rule ? rule.name : undefined });
+}
 
 // --------------------------------------------------------------- plumbing
 function setLive() {
@@ -1947,15 +2138,32 @@ const ofExcl = (k) => up(([e]) => [].concat(e[k] ?? []).join(", "));
 sortable("xtbl", ["id", "rules", "comm", "exe", "cmdline", "uid", "parent", "container", "reason"].map(ofExcl), renderExclusions);
 
 // timeline controls
-for (const id of ["q", "type", "pid", "comm"]) $(id).addEventListener("input", () => soon(loadTimeline));
+let typing;
+const searchNow = () => { clearTimeout(typing); closeSuggestions(); loadTimeline(); };
+$("q").addEventListener("input", () => {
+  suggest();
+  clearTimeout(typing); typing = setTimeout(() => loadTimeline(true), 600);
+});
+// Clicking puts the cursor somewhere only after the focus.
+$("q").addEventListener("focus", () => setTimeout(suggest));
+$("q").addEventListener("click", suggest);
+$("q").addEventListener("blur", closeSuggestions);
+$("q").addEventListener("keydown", (e) => {
+  if (sugItems.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); moveSuggestion(e.key === "ArrowDown" ? 1 : -1); }
+  else if (e.key === "Enter") { e.preventDefault(); if (sugAt >= 0) takeSuggestion(sugAt); else searchNow(); }
+  else if (e.key === "Tab" && !e.shiftKey && sugItems.length && $("q").value.trim()) { e.preventDefault(); takeSuggestion(Math.max(0, sugAt)); }
+  else if (e.key === "Escape") closeSuggestions();
+});
+$("kqlHelpBtn").addEventListener("click", () => {
+  $("kqlHelpBtn").setAttribute("aria-expanded", String(!$("kqlHelp").classList.toggle("hidden")));
+});
+$("rows").addEventListener("mouseover", (e) => hoverFilter(e.target.closest("td")));
+$("rows").addEventListener("mouseleave", () => hoverFilter(null));
 for (const id of ["kind", "sev", "container", "limit"]) $(id).addEventListener("change", loadTimeline);
 $("hideExcl").addEventListener("change", loadTimeline);
 $("deep").addEventListener("change", loadTimeline);
 $("clear").addEventListener("click", () => {
-  for (const id of ["q", "type", "pid", "comm"]) $(id).value = "";
-  resetSort("tbl");
-  $("kind").value = ""; $("sev").value = ""; $("container").value = ""; $("limit").value = "200";
-  $("hideExcl").checked = false; $("deep").checked = false; loadTimeline();
+  resetTimeline(); $("limit").value = "200"; loadTimeline();
 });
 // Export the current (filtered) view. The server streams a file download.
 async function exportView(format) {

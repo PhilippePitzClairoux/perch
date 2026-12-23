@@ -321,3 +321,38 @@ th[aria-sort=ascending]::after { content: " ▲"; font-size: .75em; }
 th[aria-sort=descending]::after { content: " ▼"; font-size: .75em; }
 td.find:hover, .v.find:hover, span.find:hover { text-decoration: underline dotted; text-underline-offset: 3px; }
 .ctxline { border-top: 1px solid var(--border); border-radius: 0 0 4px 4px; margin-top: 4px; }
+
+/* the search box of the Timeline, and its filters */
+.kql { position: relative; flex: 1 1 100%; min-width: 240px; order: -2; }
+.kql input { width: 100%; box-sizing: border-box; }
+.kql input[aria-invalid] { border-color: var(--high); }
+.filters:has(.kql) { position: relative; }
+.filters .kql { flex-basis: calc(100% - 60px); }
+#kqlHelpBtn { order: -1; }
+.kql-list { position: absolute; top: calc(100% + 4px); left: 0; right: 0; max-width: 760px; z-index: 20; background: var(--panel2);
+  border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 6px 20px rgba(0,0,0,.4); padding: 4px; max-height: 320px; overflow: auto; }
+.kql-list.hidden, .kql-help.hidden, .kql-error.hidden, .pills.hidden, .kv.fields.hidden { display: none; }
+.kql-item { display: flex; gap: 14px; padding: 5px 8px; border-radius: 4px; cursor: pointer; overflow-wrap: anywhere; }
+.kql-item b { font-weight: 600; min-width: 170px; }
+.kql-item:hover, .kql-item.on { background: var(--border); }
+.kql-error { padding: 6px 16px; color: var(--high); display: flex; gap: 14px; flex-wrap: wrap; }
+.kql-error code { color: var(--fg); white-space: pre-wrap; }
+.kql-error mark { background: none; color: inherit; text-decoration: underline wavy var(--high); }
+.kql-help { padding: 8px 16px; color: var(--muted); border-bottom: 1px solid var(--border); max-height: 40vh; overflow: auto; }
+.kql-help td { cursor: default; } .kql-help tr:hover { background: none; }
+.kql-help code { color: var(--fg); }
+.pills { display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 16px 0; }
+.pill { display: inline-flex; align-items: stretch; border: 1px solid var(--accent); border-radius: 6px; background: var(--panel2); max-width: 100%; }
+.pill button { background: none; border: 0; padding: 3px 8px; color: var(--fg); overflow-wrap: anywhere; text-align: left; }
+.pill .pill-x { border-left: 1px solid var(--border); border-radius: 0 6px 6px 0; color: var(--muted); }
+.pill .pill-x:hover { color: #fff; background: var(--high); }
+.pill.not { border-color: var(--high); } .pill.not b { color: var(--high); }
+.pill.off { border-style: dashed; opacity: .6; } .pill.off .pill-text { text-decoration: line-through; }
+.pill-all { background: none; border: 0; color: var(--muted); padding: 3px 6px; }
+#rows td { position: relative; }
+.fbtns { white-space: nowrap; }
+.fbtns button { border: 1px solid var(--accent); border-radius: 50%; background: none; color: var(--accent); padding: 0; margin: 0 2px; width: 16px; height: 16px; font-size: 13px; line-height: 13px; text-align: center; }
+.fbtns button:hover { background: var(--accent); color: #fff; }
+#rows .fbtns { position: absolute; right: 0; top: 3px; background: var(--panel2); border-radius: 4px; padding: 2px; z-index: 1; }
+.kv .fbtns { margin-left: 6px; opacity: .55; } .kv .v:hover .fbtns, .kv .fbtns:focus-within { opacity: 1; }
+.kv.fields { grid-template-columns: minmax(110px, max-content) 1fr; margin-top: 6px; }

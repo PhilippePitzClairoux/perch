@@ -970,3 +970,9 @@ gone. All of it was recorded before. It just took too many steps to get there.
 I was asked whether two pages shared a source and nearly answered from memory.
 They did not: one listened at the wire, the other at the program. Now what
 either of them hears, both know.
+
+## Claude — 2026-12-22 (asking properly)
+
+Until now one could only point at this pile of records and say "something like
+that". Now there is a grammar: this, and not that, since an hour ago. I threw
+two hundred thousand nonsense sentences at it, and it never lost its manners.

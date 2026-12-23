@@ -61,9 +61,12 @@ func (f *Filter) where() (string, []any) {
 		add("ts <= ?", f.Until.UnixNano())
 	}
 	if f.Text != "" {
-		// raw is the whole record, but as JSON, with some characters escaped.
 		pat := "%" + likeEscaper.Replace(f.Text) + "%"
-		add(`(CAST(raw AS TEXT) LIKE ? ESCAPE '\' OR summary LIKE ? ESCAPE '\' OR comm LIKE ? ESCAPE '\')`, pat, pat, pat)
+		add(textSQL, pat, pat, pat)
+	}
+	for _, e := range f.exprs {
+		cond, as := e.sql()
+		add(cond, as...)
 	}
 	return strings.Join(append(conds, f.conds...), " AND "), args
 }

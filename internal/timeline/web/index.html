@@ -51,7 +51,11 @@
 <section class="view" id="view-timeline">
   <div id="stats" class="stats"></div>
   <div class="filters">
-    <input id="q" type="search" placeholder="Search everything (comm, path, IP, args, rule, raw JSON)…" autocomplete="off">
+    <div class="kql">
+      <input id="q" type="text" role="combobox" aria-expanded="false" aria-controls="kqlList" aria-autocomplete="list" aria-label="search the timeline" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Search for text, or by field:  comm: curl and not dst_port: 443">
+      <div id="kqlList" class="kql-list hidden" role="listbox"></div>
+    </div>
+    <button id="kqlHelpBtn" type="button" title="how to write a search" aria-expanded="false" aria-controls="kqlHelp">?</button>
     <select id="kind">
       <option value="">all kinds</option>
       <option value="alert">alerts</option>
@@ -66,9 +70,6 @@
       <option value="high">high+</option>
       <option value="critical">critical</option>
     </select>
-    <input id="type" type="text" placeholder="type (exec, FILE_WRITE…)" autocomplete="off">
-    <input id="pid" type="number" min="0" placeholder="pid" autocomplete="off">
-    <input id="comm" type="text" placeholder="comm (ssh, python*…)" title="the name of the process; * stands for anything" autocomplete="off">
     <select id="container" title="where the process ran">
       <option value="">host + containers</option>
       <option value="host">host only</option>
@@ -83,6 +84,20 @@
     <button id="clear">Clear</button>
     <button id="exportCsv" type="button" title="download the current view as CSV">Export CSV</button>
     <button id="exportNdjson" type="button" title="download the current view as NDJSON">NDJSON</button>
+  </div>
+  <div id="pills" class="pills hidden" aria-label="filters"></div>
+  <div id="kqlError" class="kql-error hidden" role="alert"></div>
+  <div id="kqlHelp" class="kql-help hidden">
+    <table><tbody>
+      <tr><td><code>curl</code></td><td>the text anywhere in a record; use quotes if it contains <code>: ( )</code> or the words and, or, not</td></tr>
+      <tr><td><code>comm: curl</code></td><td>a field with exactly this value; capitals make no difference</td></tr>
+      <tr><td><code>path: /etc/*</code></td><td><code>*</code> stands for anything; <code>path: *</code> finds every record that has a path</td></tr>
+      <tr><td><code>dst_port: (80 or 443)</code></td><td>one of several values</td></tr>
+      <tr><td><code>severity &gt;= medium and time &gt; now-1h</code></td><td>compare numbers, severities and times</td></tr>
+      <tr><td><code>type: net and not dst: 10.0.0.0/8</code></td><td>combine with and, or, not and ( ); addresses can be IPv4 ranges</td></tr>
+      <tr><td><code>ancestry_info.comm: sshd</code></td><td>alerts with this program among the parents</td></tr>
+    </tbody></table>
+    <p>Suggestions appear as you type: arrow keys and Enter, or Tab, to take one. Point at a field in the table or in the details and use + to show only records with that value or − to leave them out. Click a filter to change it, × to remove it.</p>
   </div>
   <div id="meta" class="meta"></div>
   <div class="body">
