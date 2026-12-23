@@ -447,6 +447,7 @@ type Filter struct {
 	Text        string
 	PID         uint32
 	HasPID      bool
+	Comm        string // exact, but * matches anything
 	Container   string // "host", "any", or a container's ID, name or image
 	Since       time.Time
 	Until       time.Time
@@ -454,6 +455,10 @@ type Filter struct {
 	Offset      int
 	Archives    bool // also search the database's archives
 
+	Sort string // a key of sortColumns, "" for the time
+	Asc  bool   // smallest, or without Sort oldest, first
+
+	order string   // SQL for another order, for the database only
 	conds []string // further SQL conditions, for the database only
 }
 
@@ -487,6 +492,9 @@ func (f *Filter) match(r *Record) bool {
 		}
 	}
 	if f.HasPID && r.PID != f.PID {
+		return false
+	}
+	if f.Comm != "" && !matchStar(strings.ToLower(f.Comm), strings.ToLower(r.Comm)) {
 		return false
 	}
 	switch f.Container {
@@ -529,6 +537,9 @@ func (s *Store) Query(f Filter) Result {
 	limit := f.Limit
 	if limit <= 0 || limit > 2000 {
 		limit = 200
+	}
+	if f.Sort != "" || f.Asc {
+		return s.querySorted(f, limit)
 	}
 	res := Result{Total: s.n}
 	skipped := 0

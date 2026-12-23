@@ -16,6 +16,8 @@ import (
 // countTo is how far matches are counted exactly.
 const countTo = 10000
 
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
 // where translates all of the filter but Container to SQL.
 func (f *Filter) where() (string, []any) {
 	var conds []string
@@ -49,6 +51,9 @@ func (f *Filter) where() (string, []any) {
 	if f.HasPID {
 		add("pid = ?", f.PID)
 	}
+	if f.Comm != "" {
+		add(`comm LIKE ? ESCAPE '\'`, strings.ReplaceAll(likeEscaper.Replace(f.Comm), "*", "%"))
+	}
 	if !f.Since.IsZero() {
 		add("ts >= ?", f.Since.UnixNano())
 	}
@@ -57,7 +62,7 @@ func (f *Filter) where() (string, []any) {
 	}
 	if f.Text != "" {
 		// raw is the whole record, but as JSON, with some characters escaped.
-		pat := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(f.Text) + "%"
+		pat := "%" + likeEscaper.Replace(f.Text) + "%"
 		add(`(CAST(raw AS TEXT) LIKE ? ESCAPE '\' OR summary LIKE ? ESCAPE '\' OR comm LIKE ? ESCAPE '\')`, pat, pat, pat)
 	}
 	return strings.Join(append(conds, f.conds...), " AND "), args
@@ -66,6 +71,7 @@ func (f *Filter) where() (string, []any) {
 func (f *Filter) query() store.Query {
 	q := store.Query{Offset: max(f.Offset, 0), Limit: f.Limit, CountTo: countTo, Archives: f.Archives}
 	q.Where, q.Args = f.where()
+	q.Order = f.orderBy()
 	if f.Container != "" {
 		q.Container = func(raw string) bool {
 			if f.Container == "host" || raw == "" {

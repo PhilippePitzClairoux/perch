@@ -445,6 +445,7 @@ func filterFromQuery(q url.Values, defLimit int) Filter {
 		MinSeverity: strings.ToLower(q.Get("min_severity")),
 		Text:        q.Get("q"),
 		Container:   q.Get("container"),
+		Comm:        strings.TrimSpace(q.Get("comm")),
 	}
 	if v := q.Get("pid"); v != "" {
 		if n, err := strconv.ParseUint(v, 10, 32); err == nil {
@@ -470,6 +471,10 @@ func filterFromQuery(q url.Values, defLimit int) Filter {
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	f := filterFromQuery(q, 200)
+	f.Asc = q.Get("order") == "asc"
+	if _, ok := sortColumns[q.Get("sort")]; ok {
+		f.Sort = q.Get("sort")
+	}
 	writeJSON(w, s.store.Query(f))
 }
 

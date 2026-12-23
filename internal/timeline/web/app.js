@@ -107,6 +107,139 @@ $("logout").addEventListener("click", async () => {
 });
 showAccount();
 
+// --------------------------------------------------------------- sorting
+// Clicking the header of a table sorts it. A column is described by
+// {key, desc}: key gives the value of a row, or is the name of the column for
+// the server if that sorts; desc makes the first click put the largest first.
+const up = (key) => ({ key }), down = (key) => ({ key, desc: true });
+const when = (iso) => Date.parse(iso || "");
+const sorts = {}; // by table: {cols, def, by: {i, desc} or null, ths}
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+const blank = (v) => v === undefined || v === null || v === "" || Number.isNaN(v);
+
+// sortable lets the headers of a table sort it. def is the order it has
+// without that, as [column, desc], if that is the order of a column.
+function sortable(id, cols, redraw, def, table = $(id)) {
+  const s = sorts[id] = { cols, def: def ? { i: def[0], desc: !!def[1] } : null, ths: [...table.querySelectorAll("th")] };
+  s.by = s.def;
+  s.ths.forEach((th, i) => {
+    if (!cols[i]) return;
+    th.classList.add("sortable"); th.tabIndex = 0;
+    th.title = "sort by " + th.textContent;
+    const click = () => {
+      const first = !!cols[i].desc;
+      if (!s.by || s.by.i !== i) s.by = { i, desc: first };
+      else if (s.by.desc !== first && !s.def) s.by = null; // as it was
+      else s.by = { i, desc: !s.by.desc };
+      showSort(s); redraw();
+    };
+    th.addEventListener("click", click);
+    th.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); click(); } });
+  });
+  showSort(s);
+}
+function showSort(s) {
+  s.ths.forEach((th, i) => {
+    if (s.by && s.by.i === i) th.setAttribute("aria-sort", s.by.desc ? "descending" : "ascending");
+    else th.removeAttribute("aria-sort");
+  });
+}
+function resetSort(id) { sorts[id].by = sorts[id].def; showSort(sorts[id]); }
+// sorted returns the rows in the order chosen for a table. Rows without a
+// value go last, and equal ones keep their order.
+function sorted(id, rows) {
+  const { by, cols } = sorts[id];
+  if (!by) return rows;
+  const sign = by.desc ? -1 : 1, key = cols[by.i].key;
+  return rows.map((r) => [key(r), r]).sort(([a], [b]) => {
+    if (blank(a) || blank(b)) return blank(a) - blank(b);
+    return sign * (typeof a === "number" && typeof b === "number" ? a - b : collator.compare(String(a), String(b)));
+  }).map((x) => x[1]);
+}
+// addSort adds the order of a table that the server sorts to a query.
+function addSort(id, p) {
+  const { by, cols } = sorts[id];
+  if (!by) return;
+  p.set("sort", cols[by.i].key); p.set("order", by.desc ? "desc" : "asc");
+}
+const byTime = (id) => { const { by, def } = sorts[id]; return by.i === def.i && by.desc === def.desc; };
+
+// ------------------------------------------------------- finding in the timeline
+// find marks a part of the page as showing values that can be looked for in the
+// Timeline with a right click. values is a list of [kind, value], or a function
+// that returns one.
+function find(node, values) {
+  node.found = values; node.classList.add("find");
+  return node;
+}
+const findCell = (text, cls, ...values) => { const c = cell(text, cls); return values.some(([, v]) => !blank(v) && v !== 0) ? find(c, values) : c; };
+const findKinds = {
+  pid: ["PID", (v) => ({ pid: v })], comm: ["program", (v) => ({ comm: v })],
+  container: ["container", (v) => ({ container: v })], rule: ["alerts of rule", (v) => ({ kind: "alert", type: v })],
+  type: ["events of type", (v) => ({ type: v })],
+  path: ["path", (v) => ({ q: v })], address: ["address", (v) => ({ q: v })], name: ["name", (v) => ({ q: v })],
+  text: ["text", (v) => ({ q: v })],
+};
+function foundIn(node) {
+  const vs = typeof node.found === "function" ? node.found() : node.found || [];
+  return vs.filter(([, v]) => !blank(v) && v !== 0);
+}
+// ipOf takes the address out of address:port.
+const ipOf = (s) => { const a = (s || "").replace(/:[^:]*$/, "").replace(/^\[|\]$/g, ""); return a === "0.0.0.0" || a === "::" ? "" : a; };
+// pathOf is the program at the start of a command line, if its path is given.
+const pathOf = (s) => (/^\/\S+/.exec(s || "") || [""])[0];
+
+// goTimeline opens the Timeline with only these filters.
+function goTimeline(f) {
+  for (const id of ["q", "type", "pid", "comm", "kind", "sev"]) $(id).value = f[id] || "";
+  const sel = $("container");
+  if (f.container && ![...sel.options].some((o) => o.value === f.container)) {
+    const o = el("option", null, f.container); o.value = f.container; $("containerList").appendChild(o);
+  }
+  sel.value = f.container || "";
+  $("hideExcl").checked = false; $("deep").checked = false;
+  resetSort("tbl");
+  $("closeDetail").click();
+  setView("timeline");
+}
+
+document.addEventListener("contextmenu", (ev) => {
+  if (ev.shiftKey || !ev.target.closest) return; // the menu of the browser
+  const row = ev.target.closest("tr"), items = [], seen = new Set();
+  const add = (node) => {
+    for (const [kind, value, label] of foundIn(node)) {
+      const [what, filter] = findKinds[kind], key = kind + " " + value;
+      if (seen.has(key) || items.length >= 14) continue;
+      seen.add(key);
+      const text = String(label || value);
+      items.push({ label: `Timeline: ${what} ${text.length > 60 ? text.slice(0, 60) + "…" : text}`, fn: () => goTimeline(filter(value)) });
+    }
+  };
+  if (ev.target.closest("input, textarea, select, a")) return;
+  const sel = String(window.getSelection()).trim();
+  if (sel.length > 1 && sel.length < 300 && !sel.includes("\n") && window.getSelection().containsNode(ev.target, true)) {
+    add({ found: [["text", sel]] });
+    items.push({ label: "Copy the selection", fn: () => copyText(sel) });
+  }
+  let first = "";
+  for (let n = ev.target; n && n !== row && n !== document.body; n = n.parentElement) {
+    if (!n.found) continue;
+    if (!first) first = (foundIn(n)[0] || [])[1] || "";
+    add(n);
+  }
+  if (first) items.push({ label: "Copy " + (String(first).length > 60 ? String(first).slice(0, 60) + "…" : first), fn: () => copyText(String(first)) });
+  if (row) {
+    const before = items.length;
+    if (row.menu) items.push(...row.menu());
+    for (const n of row.querySelectorAll(".find")) add(n);
+    if (before && items.length > before) items[before].line = true;
+  }
+  if (!items.length) return;
+  ev.preventDefault();
+  if (row && row.pick) row.pick();
+  showCtxMenu(ev.clientX, ev.clientY, items);
+});
+
 // --------------------------------------------------------- tab switching
 function setView(v) {
   view = v;
@@ -146,9 +279,11 @@ function tlQuery() {
   const sev = $("sev").value; if (sev) p.set("min_severity", sev);
   const type = $("type").value.trim(); if (type) p.set("type", type);
   const pid = $("pid").value.trim(); if (pid) p.set("pid", pid);
+  const comm = $("comm").value.trim(); if (comm) p.set("comm", comm);
   const ct = $("container").value; if (ct) p.set("container", ct);
   if ($("deep").checked) p.set("deep", "1");
   p.set("limit", $("limit").value);
+  addSort("tbl", p);
   return p.toString();
 }
 let tlSeq = 0; // the latest search; answers to older ones are dropped
@@ -161,7 +296,8 @@ async function loadTimeline() {
   data.records = data.records || []; // null when nothing matches
   const rows = $("rows"); rows.textContent = "";
   $("meta").textContent = `${data.matched.toLocaleString()}${data.more ? "+" : ""} match${data.matched === 1 ? "" : "es"} of ${data.total.toLocaleString()} records` +
-    (data.matched > data.records.length ? ` — showing newest ${data.records.length}` : "");
+    (data.matched > data.records.length ? ` — showing ${byTime("tbl") ? "newest" : "the first"} ${data.records.length}` : "") +
+    ($("deep").checked && !byTime("tbl") ? " · archives are only searched newest first" : "");
   if (!data.records.length) {
     const tr = el("tr"), td = el("td", "empty", "no matching records"); td.colSpan = 7; tr.appendChild(td); rows.appendChild(tr);
   }
@@ -177,24 +313,17 @@ async function loadTimeline() {
     tr.appendChild(sevTd);
     const type = cell(r.kind === "alert" && opaqueRule(r.type) ? ruleName(r) : r.type || "");
     if (r.kind === "alert") type.title = ruleName(r) + "\n" + r.type;
-    tr.appendChild(type);
-    tr.appendChild(cell(r.pid ? String(r.pid) : "", "nowrap"));
-    tr.appendChild(cell(r.comm || ""));
-    const sumTd = el("td", "summary");
+    tr.appendChild(find(type, [[r.kind === "alert" ? "rule" : "type", r.type]]));
+    tr.appendChild(findCell(r.pid ? String(r.pid) : "", "nowrap", ["pid", r.pid]));
+    tr.appendChild(findCell(r.comm || "", "", ["comm", r.comm]));
+    const sumTd = find(el("td", "summary"), () => recordValues(r));
     if (r.container) { sumTd.appendChild(containerBadge(r.container)); sumTd.appendChild(document.createTextNode(" ")); }
     sumTd.appendChild(document.createTextNode(r.summary || ""));
     tr.appendChild(sumTd);
     if (r.excluded) tr.classList.add("excluded-row");
     tr.addEventListener("click", () => selectRecord(r, tr));
-    if (r.kind === "alert") {
-      tr.addEventListener("contextmenu", (ev) => {
-        ev.preventDefault();
-        selectRecord(r, tr);
-        showCtxMenu(ev.pageX, ev.pageY, [
-          { label: "Create exclusion from alert…", fn: () => prefillExclusionFromRecord(r) },
-        ]);
-      });
-    }
+    tr.pick = () => selectRecord(r, tr);
+    if (r.kind === "alert") tr.menu = () => [{ label: "Create exclusion from alert…", fn: () => prefillExclusionFromRecord(r) }];
     if (selected === r.seq) tr.classList.add("sel");
     rows.appendChild(tr);
   }
@@ -202,6 +331,14 @@ async function loadTimeline() {
   rows.classList.toggle("hide-excl", hideExcl);
   if (hideExcl && exclN) $("meta").textContent += ` · ${exclN} excluded hidden`;
   loadStats();
+}
+// containerValue is the value of the container filter, and what to call it.
+const containerValue = (c) => ["container", c && (c.id || c.name), c && containerLabel(c)];
+// recordValues lists what a record is about, for the right click.
+function recordValues(r) {
+  const raw = parsedRaw(r) || {}, c = r.container;
+  return [["path", raw.path], ["path", raw.path2], ["path", raw.exe], ["path", raw.filename], ["name", raw.query], ["address", raw.dst],
+    containerValue(c), ["pid", r.ppid]];
 }
 // ruleInfo returns the name and description of a rule, null if unavailable.
 const ruleInfos = new Map();
@@ -301,16 +438,17 @@ function selectRecord(r, tr) {
     body.appendChild(ex);
   }
   const kv = el("div", "kv");
-  const add = (k, v) => { if (v === undefined || v === null || v === "") return;
-    kv.appendChild(el("div", "k", k)); kv.appendChild(el("div", "v", String(v))); };
-  if (r.kind === "alert") add("rule", r.type);
+  const add = (k, v, kind) => { if (v === undefined || v === null || v === "") return;
+    kv.appendChild(el("div", "k", k)); const d = el("div", "v", String(v)); kv.appendChild(kind ? find(d, [[kind, v]]) : d); };
+  if (r.kind === "alert") add("rule", r.type, "rule");
   add("seq", r.seq); add("time", fmtTime(r.time)); add("severity", r.severity);
   if (r.excluded) add("excluded", "yes — " + (r.raw && r.raw.excluded_by ? r.raw.excluded_by : "operator exclusion"));
-  add("pid", r.pid); add("ppid", r.ppid); add("uid", r.uid); add("comm", r.comm);
+  add("pid", r.pid, "pid"); add("ppid", r.ppid, "pid"); add("uid", r.uid); add("comm", r.comm, "comm");
   if (r.container) {
     add("container", containerLabel(r.container));
+    find(kv.lastChild, [containerValue(r.container)]);
     add("image", r.container.image);
-    add("container id", r.container.id);
+    add("container id", r.container.id, "container");
     add("runtime", r.container.runtime + (r.container.verified ? "" : " (not set up by root)"));
     add("container via", r.container.supervisor);
   }
@@ -321,7 +459,7 @@ function selectRecord(r, tr) {
     add("return", call.ret === undefined ? call.status : call.ret + " — " + call.status);
   }
   body.appendChild(kv);
-  body.appendChild(el("div", null, r.summary || ""));
+  body.appendChild(find(el("div", null, r.summary || ""), () => recordValues(r)));
   const mitre = el("div", "mitre");
   renderMitre(mitre, (r.mitre || []).map((id) => ({ id })));
   body.appendChild(mitre);
@@ -350,6 +488,7 @@ function renderAncestry(body, anc) {
   body.appendChild(el("div", "k", "process ancestry"));
   const subj = anc[0];
   const sdiv = el("div", "anc-subject");
+  find(sdiv, [["pid", subj.pid], ["comm", subj.comm], ["path", subj.exe]]);
   sdiv.appendChild(el("span", "anc-proc", procLabel(subj)));
   sdiv.appendChild(el("span", "anc-cmd", subj.cmdline || subj.exe || (subj.comm ? "[" + subj.comm + "]" : "")));
   if (subj.exe) sdiv.title = subj.exe;
@@ -361,20 +500,26 @@ function renderAncestry(body, anc) {
   const btn = el("button", "disclose", "\u25BC hide " + parents.length + " " + noun);
   const wrap = el("div", "anc-parents");
   const tbl = el("table", "ancestry");
-  const head = el("tr");
+  const head = el("tr"), thead = el("thead"), rows = el("tbody");
   for (const h of ["pid", "ppid", "uid", "process", "command line"]) head.appendChild(el("th", null, h));
-  tbl.appendChild(head);
-  for (const p of parents) {
-    const tr = el("tr");
-    tr.appendChild(cell(String(p.pid), "nowrap"));
-    tr.appendChild(cell(p.ppid ? String(p.ppid) : "", "nowrap"));
-    tr.appendChild(cell(p.uid === undefined ? "" : String(p.uid), "nowrap"));
-    const name = cell(p.comm || "", "nowrap");
-    if (p.exe) name.title = p.exe;
-    tr.appendChild(name);
-    tr.appendChild(cell(p.cmdline || p.exe || (p.comm ? "[" + p.comm + "]" : ""), "summary"));
-    tbl.appendChild(tr);
-  }
+  thead.appendChild(head); tbl.appendChild(thead); tbl.appendChild(rows);
+  const command = (p) => p.cmdline || p.exe || (p.comm ? "[" + p.comm + "]" : "");
+  const draw = () => {
+    rows.textContent = "";
+    for (const p of sorted("ancestry", parents)) {
+      const tr = el("tr");
+      tr.appendChild(findCell(String(p.pid), "nowrap", ["pid", p.pid]));
+      tr.appendChild(findCell(p.ppid ? String(p.ppid) : "", "nowrap", ["pid", p.ppid]));
+      tr.appendChild(cell(p.uid === undefined ? "" : String(p.uid), "nowrap"));
+      const name = findCell(p.comm || "", "nowrap", ["comm", p.comm]);
+      if (p.exe) name.title = p.exe;
+      tr.appendChild(name);
+      tr.appendChild(findCell(command(p), "summary", ["path", p.exe]));
+      rows.appendChild(tr);
+    }
+  };
+  sortable("ancestry", [up((p) => p.pid), up((p) => p.ppid), up((p) => p.uid), up((p) => p.comm), up(command)], draw, null, tbl);
+  draw();
   wrap.appendChild(tbl);
   btn.addEventListener("click", () => {
     const hidden = wrap.classList.toggle("hidden");
@@ -394,7 +539,7 @@ function showCtxMenu(x, y, items) {
   hideCtxMenu();
   const m = el("div", "ctxmenu");
   for (const it of items) {
-    const b = el("div", "ctxitem", it.label);
+    const b = el("div", "ctxitem" + (it.line ? " ctxline" : ""), it.label);
     b.addEventListener("click", () => { hideCtxMenu(); it.fn(); });
     m.appendChild(b);
   }
@@ -414,7 +559,9 @@ window.addEventListener("keydown", (e) => { if (e.key === "Escape") hideCtxMenu(
 function copyRecordJSON(r, btn) {
   const payload = parsedRaw(r) || r;
   const text = JSON.stringify(payload, null, 2);
-  const done = () => { const o = btn.textContent; btn.textContent = "Copied ✓"; setTimeout(() => { btn.textContent = o; }, 1200); };
+  copyText(text, () => { const o = btn.textContent; btn.textContent = "Copied ✓"; setTimeout(() => { btn.textContent = o; }, 1200); });
+}
+function copyText(text, done = () => {}) {
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(text).then(done, () => fallbackCopy(text, done));
   } else {
@@ -527,23 +674,16 @@ function renderProcesses() {
   const tb = $("prows"); tb.textContent = "";
   const q = $("pq").value.trim().toLowerCase();
   const onlyAlerts = $("palerts").checked;
-  const sort = $("psort").value;
   const want = (p) => (!onlyAlerts || p.alerts > 0) &&
     (!q || String(p.pid).includes(q) || (p.comm || "").toLowerCase().includes(q) ||
       (p.cmdline || "").toLowerCase().includes(q) || (p.user || "").toLowerCase().includes(q));
 
   let shown = 0;
-  if (sort === "tree" && !q && !onlyAlerts) {
+  $("ptree").classList.toggle("hidden", !sorts.ptbl.by);
+  if (!sorts.ptbl.by && !q && !onlyAlerts) {
     shown = renderTree();
   } else {
-    let list = procData.filter(want);
-    const cmp = {
-      cpu: (a, b) => b.cpu_sec - a.cpu_sec,
-      rss: (a, b) => b.rss_kb - a.rss_kb,
-      pid: (a, b) => a.pid - b.pid,
-      alerts: (a, b) => (b.alerts || 0) - (a.alerts || 0) || b.cpu_sec - a.cpu_sec,
-    }[sort] || ((a, b) => a.pid - b.pid);
-    list.sort(cmp);
+    const list = sorted("ptbl", procData.filter(want).sort((a, b) => a.pid - b.pid));
     for (const p of list) { tb.appendChild(procRow(p, 0)); shown++; }
   }
   $("pmeta").textContent = `${shown} process${shown === 1 ? "" : "es"} of ${procData.length}`;
@@ -573,8 +713,8 @@ function renderTree() {
 function procRow(p, depth) {
   const tr = el("tr");
   if (p.alerts > 0) tr.classList.add("has-alert");
-  tr.appendChild(cell(String(p.pid), "nowrap"));
-  tr.appendChild(cell(String(p.ppid), "nowrap"));
+  tr.appendChild(findCell(String(p.pid), "nowrap", ["pid", p.pid]));
+  tr.appendChild(findCell(String(p.ppid), "nowrap", ["pid", p.ppid]));
   tr.appendChild(cell(p.user || String(p.uid)));
   tr.appendChild(cell(p.state, "state-" + p.state));
   tr.appendChild(cell(String(p.threads), "nowrap"));
@@ -583,7 +723,7 @@ function procRow(p, depth) {
   const al = el("td", "nowrap");
   if (p.alerts > 0) al.appendChild(el("span", "badge sev-high", String(p.alerts)));
   tr.appendChild(al);
-  const cmd = el("td", "summary");
+  const cmd = find(el("td", "summary"), [["comm", p.comm], ["path", pathOf(p.cmdline)]]);
   if (depth > 0) cmd.appendChild(el("span", "tree-indent", "  ".repeat(depth) + "└ "));
   cmd.appendChild(document.createTextNode(p.cmdline || "[" + p.comm + "]"));
   tr.appendChild(cmd);
@@ -613,19 +753,19 @@ function renderConnections() {
     (!q || (c.local || "").toLowerCase().includes(q) || (c.remote || "").toLowerCase().includes(q) ||
       (c.comm || "").toLowerCase().includes(q) || String(c.pid).includes(q) || (c.user || "").toLowerCase().includes(q)));
   list.sort((a, b) => a.proto.localeCompare(b.proto) || (a.local || "").localeCompare(b.local || ""));
-  for (const c of list) {
+  for (const c of sorted("ctbl", list)) {
     const tr = el("tr");
     if (c.state === "LISTEN") tr.classList.add("listen-row");
     tr.appendChild(cell(c.proto, "nowrap"));
     const st = el("td");
     if (c.state) st.appendChild(el("span", "badge st-" + c.state, c.state));
     tr.appendChild(st);
-    tr.appendChild(cell(c.local, "nowrap"));
-    tr.appendChild(cell(c.remote, "nowrap"));
-    tr.appendChild(cell(c.pid ? String(c.pid) : "", "nowrap"));
-    tr.appendChild(cell(c.comm || ""));
+    tr.appendChild(findCell(c.local, "nowrap", ["address", ipOf(c.local)]));
+    tr.appendChild(findCell(c.remote, "nowrap", ["address", ipOf(c.remote)]));
+    tr.appendChild(findCell(c.pid ? String(c.pid) : "", "nowrap", ["pid", c.pid]));
+    tr.appendChild(findCell(c.comm || "", "", ["comm", c.comm]));
     tr.appendChild(cell(c.user || (c.uid >= 0 ? String(c.uid) : "")));
-    tr.appendChild(cell(c.peer_pid ? `${c.peer_comm || "?"} (${c.peer_pid})` : "", "peer"));
+    tr.appendChild(findCell(c.peer_pid ? `${c.peer_comm || "?"} (${c.peer_pid})` : "", "peer", ["pid", c.peer_pid], ["comm", c.peer_comm]));
     tb.appendChild(tr);
     shown++;
   }
@@ -645,23 +785,16 @@ function renderHosts() {
   const tb = $("hrows"); tb.textContent = "";
   const q = $("hq").value.trim().toLowerCase();
   const foreign = $("hforeign").checked;
-  const sort = $("hsort").value;
   const want = (h) => (!foreign || h.foreign) &&
     (!q || (h.ip || "").includes(q) || (h.hostname || "").toLowerCase().includes(q) ||
       (h.ports || []).join(",").includes(q) ||
       (h.protos || []).join(",").includes(q) ||
       (h.procs || []).some((p) => String(p.pid).includes(q) || (p.comm || "").toLowerCase().includes(q)));
-  const list = hostData.filter(want);
-  const cmp = {
-    count: (a, b) => b.count - a.count,
-    ip: (a, b) => (a.ip || "").localeCompare(b.ip || ""),
-    last: (a, b) => new Date(b.last) - new Date(a.last),
-  }[sort] || ((a, b) => new Date(b.last) - new Date(a.last));
-  list.sort(cmp);
+  const list = sorted("htbl", hostData.filter(want).sort((a, b) => when(b.last) - when(a.last)));
   for (const h of list) {
     const tr = el("tr");
     if (h.foreign) tr.classList.add("foreign-row");
-    const hc = el("td", "nowrap");
+    const hc = find(el("td", "nowrap"), [["address", h.ip], ["name", h.hostname]]);
     if (h.hostname) {
       hc.appendChild(el("div", "host-name", h.hostname));
       hc.appendChild(el("div", "host-ip", h.ip));
@@ -675,7 +808,12 @@ function renderHosts() {
     tr.appendChild(cell(String(h.count), "nowrap"));
     tr.appendChild(cell((h.ports || []).join(", "), "summary"));
     tr.appendChild(cell((h.protos || []).join(","), "nowrap"));
-    tr.appendChild(cell((h.procs || []).map((p) => `${p.comm || "?"}(${p.pid})`).join(", "), "summary"));
+    const procs = el("td", "summary");
+    (h.procs || []).forEach((p, i) => {
+      if (i) procs.appendChild(document.createTextNode(", "));
+      procs.appendChild(find(el("span", null, `${p.comm || "?"}(${p.pid})`), [["pid", p.pid], ["comm", p.comm]]));
+    });
+    tr.appendChild(procs);
     tr.appendChild(cell(fmtTime(h.first), "nowrap"));
     tr.appendChild(cell(fmtTime(h.last), "nowrap"));
     tb.appendChild(tr);
@@ -980,6 +1118,7 @@ function openVulnDetail(title, vulns) {
   $("vulnModal").classList.remove("hidden");
 }
 function closeVulnDetail() { $("vulnModal").classList.add("hidden"); }
+let depsVulns = null; // what is known to be vulnerable, for sorting
 function renderDeps() {
   const q = $("dq").value.trim().toLowerCase();
   const kind = $("dkind").value;
@@ -989,13 +1128,13 @@ function renderDeps() {
   $("dpkgwrap").classList.toggle("hidden", !showPkg);
   $("dimgwrap").classList.toggle("hidden", !showImg);
   $("dvulnwrap").classList.toggle("hidden", !showVuln);
-  const vi = vulnIndex();
+  const vi = depsVulns = vulnIndex();
 
   const pkgs = depsData.packages.filter((p) => !q ||
     (p.name || "").toLowerCase().includes(q) || (p.version || "").toLowerCase().includes(q) ||
     (p.manager || "").includes(q) || (p.arch || "").toLowerCase().includes(q));
   const ptb = $("dpkgrows"); ptb.textContent = "";
-  for (const p of pkgs) {
+  for (const p of sorted("dpkgtbl", pkgs)) {
     const tr = el("tr");
     tr.appendChild(cell(p.manager, "nowrap"));
     tr.appendChild(cell(p.name));
@@ -1024,10 +1163,10 @@ function renderDeps() {
     (im.runtime || "").includes(q) || (im.namespace || "").toLowerCase().includes(q) ||
     (im.id || "").includes(q) || (im.digest || "").toLowerCase().includes(q));
   const itb = $("dimgrows"); itb.textContent = "";
-  for (const im of imgs) {
+  for (const im of sorted("dimgtbl", imgs)) {
     const tr = el("tr");
     tr.appendChild(cell(im.runtime + (im.namespace ? " · " + im.namespace : ""), "nowrap"));
-    tr.appendChild(cell(im.repository || "<none>"));
+    tr.appendChild(findCell(im.repository || "<none>", "", ["container", im.repository]));
     tr.appendChild(cell(im.tag || "-", "nowrap"));
     const idc = cell(im.id || "-", "nowrap"); if (im.digest) idc.title = im.digest;
     tr.appendChild(idc);
@@ -1060,7 +1199,7 @@ function renderDeps() {
   findings.sort((a, b) => (SEV_ORDER.indexOf(a.severity) - SEV_ORDER.indexOf(b.severity)) ||
     (a.target || "").localeCompare(b.target || "") || (a.pkg || "").localeCompare(b.pkg || ""));
   const vtb = $("dvulnrows"); vtb.textContent = "";
-  for (const v of findings) {
+  for (const v of sorted("dvulntbl", findings)) {
     const tr = el("tr");
     const sc = el("td", "nowrap"); sc.appendChild(el("span", "badge " + sevClass(v.severity), v.severity)); tr.appendChild(sc);
     if (v.url) {
@@ -1086,6 +1225,7 @@ async function loadDNS() {
   if ($("nrelayed").checked) p.set("relayed", "1");
   if ($("ndeep").checked && !names) p.set("deep", "1");
   p.set("limit", DNS_PAGE); p.set("offset", dnsOffset);
+  addSort(names ? "nnametbl" : "ntbl", p);
   let d;
   try {
     const r = await api("/api/dns?" + p);
@@ -1103,17 +1243,17 @@ async function loadDNS() {
     for (const n of d.names) {
       const tr = el("tr", "clickable");
       tr.title = "show the lookups of this name";
-      tr.appendChild(cell(n.name, "dnsname"));
+      tr.appendChild(findCell(n.name, "dnsname", ["name", n.name]));
       tr.appendChild(cell(n.lookups.toLocaleString(), "nowrap"));
       tr.appendChild(cell(n.failed ? n.failed.toLocaleString() : "-", "nowrap"));
-      tr.appendChild(cell(n.programs.join(", "), "summary"));
+      tr.appendChild(find(cell(n.programs.join(", "), "summary"), n.programs.map((x) => ["comm", x.slice(0, 15)])));
       tr.appendChild(cell(fmtTime(n.first), "nowrap"));
       tr.appendChild(cell(fmtTime(n.last), "nowrap"));
       tr.addEventListener("click", () => { $("nq").value = n.name; $("nview").value = "lookups"; dnsFirstPage(); });
       tb.appendChild(tr);
     }
     if (!d.names.length) empty(tb, 6);
-    $("nmeta").textContent = `${d.more ? "the latest " : ""}${d.names.length.toLocaleString()} name${d.names.length === 1 ? "" : "s"}` + off;
+    $("nmeta").textContent = `${d.more ? "the first " : ""}${d.names.length.toLocaleString()} name${d.names.length === 1 ? "" : "s"}` + off;
     $("npager").classList.add("hidden");
     return;
   }
@@ -1121,28 +1261,33 @@ async function loadDNS() {
   for (const r of recs) {
     const e = parsedRaw(r) || {}, tr = el("tr");
     tr.appendChild(cell(fmtTime(r.time), "nowrap"));
-    const who = el("td");
+    const who = find(el("td"), [["comm", r.comm], containerValue(r.container)]);
     who.appendChild(document.createTextNode(e.program || r.comm || "?"));
     if (r.container) { who.appendChild(document.createTextNode(" ")); who.appendChild(containerBadge(r.container)); }
-    if (e.asked_by) who.appendChild(el("div", "muted", "for " + e.asked_by));
+    if (e.asked_by) {
+      const [, comm, pid] = /^(.*)\((\d+)\)$/.exec(e.asked_by) || [];
+      who.appendChild(find(el("div", "muted", "for " + e.asked_by), [["pid", pid], ["comm", comm]]));
+    }
     tr.appendChild(who);
-    tr.appendChild(cell(String(r.pid), "nowrap"));
+    tr.appendChild(findCell(String(r.pid), "nowrap", ["pid", r.pid]));
     tr.appendChild(cell(e.record_type || "", "nowrap"));
-    const name = cell(e.query || "", "dnsname");
+    const name = findCell(e.query || "", "dnsname", ["name", e.query]);
     if (e.repeats) name.appendChild(el("span", "muted", ` ×${e.repeats + 1}`));
     tr.appendChild(name);
     const answers = e.answers || [];
     const ans = cell(answers.length ? answers.map((a) => a.data).join(", ") : e.status === "NOERROR" ? "no such record" : dnsFailures[e.status] || e.status || "", "summary" + (answers.length ? "" : " muted"));
     ans.title = [e.status].concat(answers.map((a) => `${a.type} ${a.data}` + (a.ttl ? ` (valid for ${a.ttl} s)` : ""))).join("\n");
+    find(ans, answers.map((a) => [a.type === "A" || a.type === "AAAA" ? "address" : "name", a.data]));
     tr.appendChild(ans);
-    const srv = cell(e.server || "system", "nowrap");
+    const srv = findCell(e.server || "system", "nowrap", ["address", e.server]);
     srv.title = e.server ? "asked over " + (e.protocol || "").toUpperCase() : "The program asked the C library, which got the answer from a service of this system or from /etc/hosts, not with a DNS message of its own.";
     tr.appendChild(srv);
     tr.appendChild(cell(e.duration_ms ? (e.duration_ms < 10 ? e.duration_ms.toFixed(1) : Math.round(e.duration_ms)) + " ms" : "-", "nowrap"));
     tb.appendChild(tr);
   }
   if (!recs.length) empty(tb, 8);
-  $("nmeta").textContent = `${d.matched.toLocaleString()}${d.more ? "+" : ""} lookup${d.matched === 1 ? "" : "s"}` + off;
+  const live = $("ndeep").checked && !byTime("ntbl") ? " · archives are only searched newest first" : "";
+  $("nmeta").textContent = `${d.matched.toLocaleString()}${d.more ? "+" : ""} lookup${d.matched === 1 ? "" : "s"}` + live + off;
   $("npager").classList.toggle("hidden", !dnsOffset && d.matched <= DNS_PAGE);
   $("npageinfo").textContent = recs.length ? `${dnsOffset + 1}–${dnsOffset + recs.length}` : "nothing more";
   $("nprev").disabled = !dnsOffset;
@@ -1213,8 +1358,8 @@ function renderBrowser() {
 
   // Build the full filtered list for the active view, then show one page of it.
   const rows = showUrls
-    ? browserData.visits.filter(match)
-    : aggregateDomains(browserData.visits.filter(match)).filter((d) => !q || d.host.toLowerCase().includes(q));
+    ? sorted("burltbl", browserData.visits.filter(match))
+    : sorted("bdomtbl", aggregateDomains(browserData.visits.filter(match)).filter((d) => !q || d.host.toLowerCase().includes(q)));
   const { pageRows, start } = paginateBrowser(rows.length, rows);
 
   if (showUrls) {
@@ -1228,7 +1373,7 @@ function renderBrowser() {
       tr.appendChild(cell(v.title || "-"));
       // The URL is untrusted: render as a link via textContent + href, opened
       // with noreferrer/noopener so the page cannot touch this console.
-      const utd = el("td");
+      const utd = find(el("td"), [["name", v.host]]);
       const a = el("a", "urlcell", v.url);
       a.href = v.url; a.target = "_blank"; a.rel = "noreferrer noopener nofollow";
       a.title = v.url;
@@ -1244,7 +1389,7 @@ function renderBrowser() {
       tr.appendChild(cell(String(d.visits), "nowrap"));
       tr.appendChild(cell(String(d.urls), "nowrap"));
       tr.appendChild(cell(d.last_visit ? fmtTime(d.last_visit) : "-", "nowrap"));
-      tr.appendChild(cell(d.host));
+      tr.appendChild(findCell(d.host, "", ["name", d.host === "(none)" ? "" : d.host]));
       tb.appendChild(tr);
     }
     $("bdomCount").textContent = `(${rows.length})`;
@@ -1318,26 +1463,34 @@ function xMsg(text, ok) {
   const m = $("xMsg"); m.textContent = text; m.className = "excl-msg" + (ok ? " ok" : text ? " err" : "");
 }
 
+let exclList = [];
+const noStars = (vs) => (vs || []).filter((v) => !/[*?[]/.test(v));
 async function loadExclusions() {
   let d;
   try { d = await (await api("/api/exclusions")).json(); }
   catch { $("xCount").textContent = "(unavailable)"; return; }
-  const list = d.exclusions || [];
+  exclList = d.exclusions || [];
+  renderExclusions();
+  loadSuggestions();
+}
+function renderExclusions() {
+  const list = exclList;
   $("xCount").textContent = list.length ? "(" + list.length + ")" : "(none)";
   const tb = $("xrows"); tb.textContent = "";
-  list.forEach((e, i) => {
+  for (const [e, i] of sorted("xtbl", list.map((e, i) => [e, i]))) { // i is the position on the server
     const tr = el("tr", "excl-row");
     tr.title = "click to edit this exclusion";
     tr.appendChild(cell(e.id || "—"));
     const rules = el("td");
     nameRules(rules, e.rules || []);
+    find(rules, noStars(e.rules).map((v) => ["rule", v]));
     tr.appendChild(rules);
-    tr.appendChild(cell((e.comm || []).join(", ")));
-    tr.appendChild(cell((e.exe || []).join(", ")));
+    tr.appendChild(find(cell((e.comm || []).join(", ")), (e.comm || []).map((v) => ["comm", v])));
+    tr.appendChild(find(cell((e.exe || []).join(", ")), noStars(e.exe).map((v) => ["path", v])));
     tr.appendChild(cell((e.cmdline || []).join(", ")));
     tr.appendChild(cell((e.uid || []).join(", "), "nowrap"));
     tr.appendChild(cell((e.parent || []).join(", ")));
-    tr.appendChild(cell((e.container || []).join(", ")));
+    tr.appendChild(find(cell((e.container || []).join(", ")), noStars(e.container).map((v) => ["container", v])));
     tr.appendChild(cell(e.reason || "", "summary"));
     tr.addEventListener("click", () => editExclusion(e, i));
     const td = el("td", "nowrap");
@@ -1351,8 +1504,7 @@ async function loadExclusions() {
     td.appendChild(rm);
     tr.appendChild(td);
     tb.appendChild(tr);
-  });
-  loadSuggestions();
+  }
 }
 
 function readExclForm() {
@@ -1619,7 +1771,7 @@ function renderSignatures() {
   $("gclam").classList.toggle("hidden", !clam);
   $("gruletbl").classList.toggle("hidden", clam || show !== "rules");
   $("gskiptbl").classList.toggle("hidden", clam || show === "rules");
-  $("gshow").disabled = $("gsort").disabled = clam;
+  $("gshow").disabled = clam;
   if (clam) { renderSigClam(q); return; }
   const hit = (...fields) => !q || fields.flat().some((f) => f && f.toLowerCase().includes(q));
   if (show === "rules") {
@@ -1648,11 +1800,7 @@ function sigShown(n, noun) {
 }
 
 function renderSigRules(list) {
-  const sort = $("gsort").value, byName = (a, b) => a.name.localeCompare(b.name);
-  const total = (r) => { const h = sigHits(r.id); return h.alerts + h.excluded; };
-  const sev = (r) => ["critical", "high", "medium", "low", "info"].indexOf(r.severity);
-  list.sort(sort === "hits" ? (a, b) => total(b) - total(a) || byName(a, b)
-    : sort === "severity" ? (a, b) => sev(a) - sev(b) || byName(a, b) : byName);
+  list = sorted("gruletbl", list.sort((a, b) => a.name.localeCompare(b.name)));
   $("gmeta").textContent = sigShown(list.length, "loaded rule") + " · " + sigScope();
   const tb = $("grulerows"); tb.textContent = "";
   if (!list.length) sigEmpty(tb, 7, "no matching rules");
@@ -1665,7 +1813,7 @@ function renderSigRules(list) {
     const name = cell(r.name, "summary");
     if (r.muted) { name.appendChild(document.createTextNode(" ")); name.appendChild(el("span", "badge excluded", "no alerts")); }
     if (r.partial) { name.appendChild(document.createTextNode(" ")); name.appendChild(el("span", "badge excluded", "partial")); }
-    tr.appendChild(name);
+    tr.appendChild(find(name, [["rule", r.id]]));
     tr.appendChild(cell((r.mitre || []).join(" ")));
     tr.appendChild(cell(r.source, "summary"));
     const hits = el("td", "nowrap");
@@ -1710,6 +1858,7 @@ function sigDetail(r) {
 function renderSigSkips(list) {
   $("gmeta").textContent = sigShown(list.length, "skipped item");
   const tb = $("gskiprows"); tb.textContent = "";
+  list = sorted("gskiptbl", list);
   if (!list.length) sigEmpty(tb, 4, "nothing here");
   for (const s of list.slice(0, SIG_MAX_ROWS)) {
     const tr = el("tr");
@@ -1726,7 +1875,7 @@ function renderSigClam(q) {
   $("gmeta").textContent = sigScope();
   const dbs = $("gdbrows"); dbs.textContent = "";
   if (!(e.databases || []).length) sigEmpty(dbs, 5, "no ClamAV databases loaded");
-  for (const d of e.databases || []) {
+  for (const d of sorted("gdbtbl", e.databases || [])) {
     const tr = el("tr");
     tr.appendChild(cell(d.path, "summary"));
     tr.appendChild(cell(d.version ? String(d.version) : ""));
@@ -1740,13 +1889,13 @@ function renderSigClam(q) {
   const hits = $("ghitrows"); hits.textContent = "";
   const list = (sigData.clam_hits || []).filter((h) => !q || (h.signature + " " + h.path).toLowerCase().includes(q));
   if (!list.length) sigEmpty(hits, 3, sigData.hits_error ? "hits are unavailable" : "no matching hits");
-  for (const h of list) {
+  for (const h of sorted("ghittbl", list)) {
     const tr = el("tr"); if (h.excluded) tr.classList.add("excluded-row");
     tr.appendChild(cell(fmtTime(h.time), "nowrap"));
     const sig = cell(h.signature, "summary");
     if (h.excluded) { sig.appendChild(document.createTextNode(" ")); sig.appendChild(el("span", "badge excluded", "excl")); }
     tr.appendChild(sig);
-    tr.appendChild(cell(h.path, "summary"));
+    tr.appendChild(findCell(h.path, "summary", ["path", h.path]));
     tr.title = "show ClamAV alerts on the Timeline";
     tr.addEventListener("click", () => showRuleAlerts("CLAMAV_SIGNATURE_MATCH"));
     hits.appendChild(tr);
@@ -1754,13 +1903,7 @@ function renderSigClam(q) {
 }
 
 // showRuleAlerts opens the Timeline filtered to one rule's alerts.
-function showRuleAlerts(id) {
-  for (const f of ["q", "pid", "sev", "container"]) $(f).value = "";
-  $("kind").value = "alert"; $("type").value = id;
-  $("hideExcl").checked = false;
-  $("deep").checked = false;
-  setView("timeline");
-}
+function showRuleAlerts(id) { goTimeline({ kind: "alert", type: id }); }
 
 // --------------------------------------------------------------- plumbing
 function setLive() {
@@ -1775,13 +1918,42 @@ $("refresh").addEventListener("click", refresh);
 $("live").addEventListener("change", setLive);
 $("interval").addEventListener("change", setLive);
 
+// what each table can be sorted by, column by column
+const sevRank = (s) => { const i = ["critical", "high", "medium", "low", "info", "none", "unknown"].indexOf(s); return i < 0 ? NaN : -i; };
+const joined = (k) => (r) => (r[k] || []).join(", ");
+sortable("tbl", [down("time"), up("kind"), down("severity"), up("type"), up("pid"), up("comm"), up("summary")], loadTimeline, [0, true]);
+sortable("ptbl", [up((p) => p.pid), up((p) => p.ppid), up((p) => p.user || p.uid), up((p) => p.state), down((p) => p.threads), down((p) => p.rss_kb),
+  down((p) => p.cpu_sec), down((p) => p.alerts || 0), up((p) => p.cmdline || p.comm)], renderProcesses);
+sortable("ctbl", [up((c) => c.proto), up((c) => c.state), up((c) => c.local), up((c) => c.remote), up((c) => c.pid || NaN), up((c) => c.comm),
+  up((c) => c.user), up((c) => c.peer_comm)], renderConnections, [0, false]);
+sortable("htbl", [up((h) => h.hostname || h.ip), up((h) => (h.foreign ? "foreign" : "private")), down((h) => h.count), up((h) => (h.ports || [])[0]),
+  up(joined("protos")), down((h) => (h.procs || []).length), down((h) => when(h.first)), down((h) => when(h.last))], renderHosts, [7, true]);
+sortable("ntbl", [down("time"), up("program"), up("pid"), up("type"), up("name"), up("answer"), up("server"), down("took")], () => dnsFirstPage(), [0, true]);
+sortable("nnametbl", [up("name"), down("lookups"), down("failed"), up("programs"), down("first"), down("last")], () => dnsFirstPage(), [5, true]);
+const pkgVulns = (p) => (depsVulns.byPkg[(p.name || "").toLowerCase()] || []).length;
+sortable("dpkgtbl", [up((p) => p.manager), up((p) => p.name), up((p) => p.version), up((p) => p.arch), down(pkgVulns)], renderDeps);
+sortable("dimgtbl", [up((i) => i.runtime), up((i) => i.repository), up((i) => i.tag), up((i) => i.id), down((i) => i.size), down((i) => i.containers || 0),
+  down((i) => (depsVulns.byTarget[imageRefJS(i)] || {}).count || 0)], renderDeps);
+sortable("dvulntbl", [down((v) => sevRank(v.severity)), up((v) => v.id), up((v) => v.target), up((v) => v.pkg), up((v) => v.installed), up((v) => v.fixed)], renderDeps, [0, true]);
+sortable("burltbl", [down((v) => when(v.last_visit)), down((v) => v.visit_count), up((v) => v.browser), up((v) => v.user), up((v) => v.title), up((v) => v.url)],
+  () => renderBrowserFirstPage(), [0, true]);
+sortable("bdomtbl", [down((d) => d.visits), down((d) => d.urls), down((d) => when(d.last_visit)), up((d) => d.host)], () => renderBrowserFirstPage(), [0, true]);
+sortable("gruletbl", [up((r) => sigEngineName(r.engine)), down((r) => sevRank(r.severity)), up((r) => r.name), up(joined("mitre")), up((r) => r.source),
+  down((r) => { const h = sigHits(r.id); return h.alerts + h.excluded; }), down((r) => when(sigHits(r.id).last))], renderSignatures, [2, false]);
+sortable("gskiptbl", [up((s) => sigEngineName(s.engine)), up((s) => s.title), up((s) => s.source), up((s) => s.reason)], renderSignatures);
+sortable("gdbtbl", [up((d) => d.path), down((d) => d.version), down((d) => when(d.built)), down((d) => d.usable), down((d) => d.stats.allow)], renderSignatures);
+sortable("ghittbl", [down((h) => when(h.time)), up((h) => h.signature), up((h) => h.path)], renderSignatures, [0, true]);
+const ofExcl = (k) => up(([e]) => [].concat(e[k] ?? []).join(", "));
+sortable("xtbl", ["id", "rules", "comm", "exe", "cmdline", "uid", "parent", "container", "reason"].map(ofExcl), renderExclusions);
+
 // timeline controls
-for (const id of ["q", "type", "pid"]) $(id).addEventListener("input", () => soon(loadTimeline));
+for (const id of ["q", "type", "pid", "comm"]) $(id).addEventListener("input", () => soon(loadTimeline));
 for (const id of ["kind", "sev", "container", "limit"]) $(id).addEventListener("change", loadTimeline);
 $("hideExcl").addEventListener("change", loadTimeline);
 $("deep").addEventListener("change", loadTimeline);
 $("clear").addEventListener("click", () => {
-  for (const id of ["q", "type", "pid"]) $(id).value = "";
+  for (const id of ["q", "type", "pid", "comm"]) $(id).value = "";
+  resetSort("tbl");
   $("kind").value = ""; $("sev").value = ""; $("container").value = ""; $("limit").value = "200";
   $("hideExcl").checked = false; $("deep").checked = false; loadTimeline();
 });
@@ -1804,7 +1976,8 @@ $("closeDetail").addEventListener("click", () => { $("detail").classList.add("hi
 
 // process controls (filter client-side, no refetch needed)
 $("pq").addEventListener("input", () => soon(renderProcesses));
-for (const id of ["psort", "palerts"]) $(id).addEventListener("change", renderProcesses);
+$("palerts").addEventListener("change", renderProcesses);
+$("ptree").addEventListener("click", () => { resetSort("ptbl"); renderProcesses(); });
 
 // connection controls (filter client-side)
 $("cq").addEventListener("input", () => soon(renderConnections));
@@ -1812,11 +1985,11 @@ for (const id of ["cproto", "cstate", "clisten"]) $(id).addEventListener("change
 
 // host controls (filter client-side)
 $("hq").addEventListener("input", () => soon(renderHosts));
-for (const id of ["hforeign", "hsort"]) $(id).addEventListener("change", renderHosts);
+$("hforeign").addEventListener("change", renderHosts);
 
 // signature controls (filter client-side)
 $("gq").addEventListener("input", () => soon(renderSignatures));
-for (const id of ["gengine", "gshow", "gsort"]) $(id).addEventListener("change", renderSignatures);
+for (const id of ["gengine", "gshow"]) $(id).addEventListener("change", renderSignatures);
 
 // trends control
 $("twindow").addEventListener("change", loadTrends);

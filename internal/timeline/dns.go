@@ -18,6 +18,22 @@ const (
 	dnsRepeats = `coalesce(json_extract(CAST(raw AS TEXT), '$.raw.repeats'), 0)`
 )
 
+// dnsColumns and dnsNameColumns are the columns of the two views by which they
+// can be sorted, as SQL.
+var dnsColumns = map[string]string{
+	"program": dnsProgram + ` COLLATE NOCASE`,
+	"pid":     `nullif(pid, 0)`,
+	"type":    `json_extract(CAST(raw AS TEXT), '$.raw.record_type')`,
+	"name":    dnsQuery,
+	"answer":  `json_extract(CAST(raw AS TEXT), '$.raw.answers[0].data')`,
+	"server":  `nullif(json_extract(CAST(raw AS TEXT), '$.raw.server'), '')`,
+	"took":    `nullif(json_extract(CAST(raw AS TEXT), '$.raw.duration_ms'), 0)`,
+}
+
+var dnsNameColumns = map[string]string{
+	"name": "name", "lookups": "lookups", "failed": "failed", "programs": "programs COLLATE NOCASE", "first": "first", "last": "last",
+}
+
 // DNSName sums up the lookups of one name.
 type DNSName struct {
 	Name     string    `json:"name"`
@@ -31,7 +47,8 @@ type DNSName struct {
 // maxDNSNames bounds the names listed at once.
 const maxDNSNames = 1000
 
-// dnsNames groups the DNS lookups in the live database by name, latest first.
+// dnsNames groups the DNS lookups in the live database by name, in the order
+// f.order.
 func (s *Store) dnsNames(f Filter) ([]DNSName, error) {
 	out := []DNSName{}
 	if s == nil || s.log == nil {
@@ -50,8 +67,9 @@ func (s *Store) dnsNames(f Filter) ([]DNSName, error) {
 		n.First, n.Last = time.Unix(0, first), time.Unix(0, last)
 		out = append(out, n)
 		return nil
-	}, `SELECT coalesce(`+dnsQuery+`, ''), sum(1 + `+dnsRepeats+`), sum(`+dnsStatus+` <> 'NOERROR'), group_concat(DISTINCT `+dnsProgram+`), min(ts), max(ts)
-		FROM events WHERE `+where+` GROUP BY 1 ORDER BY max(ts) DESC LIMIT ?`, append(args, maxDNSNames+1)...)
+	}, `SELECT coalesce(`+dnsQuery+`, '') AS name, sum(1 + `+dnsRepeats+`) AS lookups, sum(`+dnsStatus+` <> 'NOERROR') AS failed,
+			group_concat(DISTINCT `+dnsProgram+`) AS programs, min(ts) AS first, max(ts) AS last
+		FROM events WHERE `+where+` GROUP BY 1 ORDER BY `+f.order+`, last DESC LIMIT ?`, append(args, maxDNSNames+1)...)
 	return out, err
 }
 
@@ -70,11 +88,21 @@ func (s *Server) handleDNS(w http.ResponseWriter, r *http.Request) {
 	if q.Get("relayed") != "1" { // counted for the program that asked
 		f.conds = append(f.conds, dnsAskedBy+" IS NULL")
 	}
+	asc := q.Get("order") == "asc"
 	if q.Get("view") != "names" {
+		if expr, ok := dnsColumns[q.Get("sort")]; ok {
+			f.order = sqlOrder(expr, asc)
+		}
+		f.Asc = asc
 		res := s.store.Query(f)
 		writeJSON(w, map[string]any{"enabled": s.opt.DNS, "matched": res.Matched, "more": res.More, "records": res.Records})
 		return
 	}
+	expr, ok := dnsNameColumns[q.Get("sort")]
+	if !ok {
+		expr = "last"
+	}
+	f.order = sqlOrder(expr, asc)
 	names, err := s.store.dnsNames(f)
 	if err != nil {
 		slog.Warn("timeline: DNS names", "err", err)

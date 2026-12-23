@@ -958,3 +958,9 @@ test asks the kernel about every program.
 The Hosts tab asked a DNS server about every address it listed, which told
 that server what perch was looking at. It never needed to: the programs had
 already asked, and I was already reading the answers. Listening is enough.
+
+## Claude — 2026-12-22 (following a thread)
+
+Right-click a process number under a suspicious lookup, and there is its whole
+short life: started by a shell in a container, asked for a name, connected,
+gone. All of it was recorded before. It just took too many steps to get there.

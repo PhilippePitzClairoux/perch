@@ -68,6 +68,7 @@
     </select>
     <input id="type" type="text" placeholder="type (exec, FILE_WRITE…)" autocomplete="off">
     <input id="pid" type="number" min="0" placeholder="pid" autocomplete="off">
+    <input id="comm" type="text" placeholder="comm (ssh, python*…)" title="the name of the process; * stands for anything" autocomplete="off">
     <select id="container" title="where the process ran">
       <option value="">host + containers</option>
       <option value="host">host only</option>
@@ -104,13 +105,7 @@
 <section class="view hidden" id="view-processes">
   <div class="filters">
     <input id="pq" type="search" placeholder="Filter processes (comm, cmdline, pid, user)…" autocomplete="off">
-    <select id="psort">
-      <option value="tree" selected>tree</option>
-      <option value="cpu">sort: CPU</option>
-      <option value="rss">sort: memory</option>
-      <option value="pid">sort: pid</option>
-      <option value="alerts">sort: alerts</option>
-    </select>
+    <button id="ptree" class="hidden" title="order the processes by who started whom">Show as tree</button>
     <label class="chk"><input type="checkbox" id="palerts"> with alerts only</label>
   </div>
   <div id="pmeta" class="meta"></div>
@@ -158,11 +153,6 @@
   <div class="filters">
     <input id="hq" type="search" placeholder="Filter remote hosts (host, ip, port, proto, comm, pid)…" autocomplete="off">
     <label class="chk"><input type="checkbox" id="hforeign"> foreign (public) only</label>
-    <select id="hsort">
-      <option value="last" selected>sort: recent</option>
-      <option value="count">sort: most contacted</option>
-      <option value="ip">sort: ip</option>
-    </select>
   </div>
   <div id="hmeta" class="meta"></div>
   <div class="tablewrap">
@@ -310,13 +300,13 @@
   </div>
   <div id="nmeta" class="meta"></div>
   <div id="nlookwrap" class="tablewrap">
-    <table>
+    <table id="ntbl">
       <thead><tr><th>time</th><th>program</th><th>pid</th><th>type</th><th>name</th><th>answer</th><th>server</th><th>took</th></tr></thead>
       <tbody id="nrows"></tbody>
     </table>
   </div>
   <div id="nnamewrap" class="tablewrap hidden">
-    <table>
+    <table id="nnametbl">
       <thead><tr><th>name</th><th>lookups</th><th>failed</th><th>programs</th><th>first</th><th>last</th></tr></thead>
       <tbody id="nnames"></tbody>
     </table>
@@ -391,11 +381,6 @@
       <option value="failed">could not load</option>
       <option value="design">skipped by design</option>
     </select>
-    <select id="gsort">
-      <option value="name" selected>sort: name</option>
-      <option value="hits">sort: most hits</option>
-      <option value="severity">sort: severity</option>
-    </select>
   </div>
   <div id="gmeta" class="meta"></div>
   <div class="tablewrap">
@@ -409,12 +394,12 @@
     </table>
     <div id="gclam" class="hidden">
       <h3 class="excl-h">ClamAV databases</h3>
-      <table>
+      <table id="gdbtbl">
         <thead><tr><th>file</th><th>version</th><th>built</th><th>signatures used</th><th>allowlisted</th></tr></thead>
         <tbody id="gdbrows"></tbody>
       </table>
       <h3 class="excl-h">Recent ClamAV hits</h3>
-      <table>
+      <table id="ghittbl">
         <thead><tr><th>time</th><th>signature</th><th>file</th></tr></thead>
         <tbody id="ghitrows"></tbody>
       </table>

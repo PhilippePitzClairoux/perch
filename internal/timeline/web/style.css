@@ -314,3 +314,10 @@ body.locked > :not(#login) { display: none; }
 .chk.hidden { display: none; }
 
 .dnsname { word-break: break-all; min-width: 180px; }
+
+th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
+th.sortable:hover, th[aria-sort] { color: var(--fg); }
+th[aria-sort=ascending]::after { content: " ▲"; font-size: .75em; }
+th[aria-sort=descending]::after { content: " ▼"; font-size: .75em; }
+td.find:hover, .v.find:hover, span.find:hover { text-decoration: underline dotted; text-underline-offset: 3px; }
+.ctxline { border-top: 1px solid var(--border); border-radius: 0 0 4px 4px; margin-top: 4px; }

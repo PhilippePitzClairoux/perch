@@ -21,6 +21,9 @@ type Query struct {
 	Limit     int
 	CountTo   int  // stop counting matches here
 	Archives  bool // continue in the archives
+	// Order is an SQL ordering to use instead of newest first. It covers the
+	// live database only, and must not come from outside.
+	Order string
 }
 
 // Found is a page of records, newest first.
@@ -80,7 +83,7 @@ func (l *Log) Find(q Query) (Found, error) {
 	if err != nil {
 		return f, err
 	}
-	if err := find(db, q, &f); err != nil || !q.Archives {
+	if err := find(db, q, &f); err != nil || !q.Archives || q.Order != "" {
 		return f, err
 	}
 	l.mu.Lock()
@@ -136,6 +139,10 @@ func find(db *sql.DB, q Query, f *Found) error {
 	if len(conds) > 0 {
 		where = " WHERE " + strings.Join(conds, " AND ")
 	}
+	order := "seq DESC"
+	if q.Order != "" {
+		order = q.Order + ", seq DESC"
+	}
 	// One walk both counts and finds the page, as it may have to read
 	// everything.
 	var page []int64
@@ -154,7 +161,7 @@ func find(db *sql.DB, q Query, f *Found) error {
 		}
 		n++
 		return nil
-	}, `SELECT seq FROM events`+where+` ORDER BY seq DESC LIMIT ?`, append(args, q.CountTo-n+1)...)
+	}, `SELECT seq FROM events`+where+` ORDER BY `+order+` LIMIT ?`, append(args, q.CountTo-n+1)...)
 	if err != nil {
 		return err
 	}
