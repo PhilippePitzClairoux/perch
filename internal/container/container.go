@@ -30,6 +30,7 @@ type Resolver struct {
 	mu       sync.Mutex
 	byCgroup map[uint64]*event.Containment // nil for host cgroups
 	byID     map[string]*known
+	users    userEngines
 }
 
 // known is a container seen before.
@@ -174,6 +175,9 @@ func (r *Resolver) fromCgroupID(id uint64, pid uint32) (c *event.Containment, fo
 			return d, true
 		}
 	}
+	if c != nil && c.Owner != 0 {
+		return r.users.describe(*c), true
+	}
 	return c, true
 }
 
@@ -261,8 +265,11 @@ func (r *Resolver) fromCgroupPath(path string) *event.Containment {
 	}
 	var st unix.Stat_t
 	full := r.mount + dir
-	verified := unix.Stat(full, &st) == nil && st.Uid == 0
-	return r.remember(event.Containment{Runtime: runtime, ID: id, Verified: verified}, full)
+	c := event.Containment{Runtime: runtime, ID: id}
+	if unix.Stat(full, &st) == nil {
+		c.Verified, c.Owner = st.Uid == 0, st.Uid
+	}
+	return r.remember(c, full)
 }
 
 // fromTree looks for a container runtime among the ancestors. cgroupSeen
@@ -281,6 +288,9 @@ func (r *Resolver) fromTree(pid uint32, cgroupSeen bool) *event.Containment {
 		// root-owned runtime as root outside a container.
 		c.Verified = a.UID == 0 && a.Container == nil && RootOwned(a.Exe) &&
 			strings.HasPrefix(filepath.Base(a.Exe), c.Supervisor)
+		if a.Container == nil {
+			c.Owner = a.UID // 0, so unknown, for root
+		}
 		if c.ID == "" {
 			return &c
 		}
@@ -299,6 +309,9 @@ func RootOwned(path string) bool {
 // remember records a container and returns what is known about it.
 func (r *Resolver) remember(c event.Containment, dir string) *event.Containment {
 	if !c.Verified {
+		if c.Owner != 0 {
+			return r.users.describe(c)
+		}
 		return &c // a copy of a real ID must not borrow that container's name
 	}
 	r.mu.Lock()

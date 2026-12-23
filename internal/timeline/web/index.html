@@ -505,7 +505,7 @@
         <label>Cmdline<input id="xCmd" type="text" placeholder="--probe"></label>
         <label>UID<input id="xUid" type="text" placeholder="0, 1000"></label>
         <label>Parent process<input id="xParent" type="text" list="xParentList" placeholder="make, /opt/ci/*" title="Name of the process that started it, or its path. Only the direct parent counts."><datalist id="xParentList"></datalist></label>
-        <label>Container<input id="xContainer" type="text" list="xContainerList" placeholder="name, image or ID; * = any" title="Without it, an exclusion with an exe path covers only the host. An image without a tag means every tag."><datalist id="xContainerList"></datalist></label>
+        <label>Container<input id="xContainer" type="text" list="xContainerList" placeholder="name, image or ID; * = any" title="Without it, an exclusion with an exe path covers only the host. An image without a tag means every tag. For a container that a user runs without root, put the user in front: user=1000:image."><datalist id="xContainerList"></datalist></label>
         <label>ID (optional)<input id="xId" type="text" placeholder="short label"></label>
         <div class="excl-actions">
           <button type="submit" id="xAdd">Add exclusion</button>

@@ -617,6 +617,9 @@ func runExclude(args []string) error {
 		}
 		if c := first(e.Container); c != "" {
 			subj.Container = &event.Containment{ID: c, Name: c, Image: c, Verified: true}
+			if uid, rest, ok := exclude.UserContainer(c); ok {
+				subj.Container = &event.Containment{ID: rest, Name: rest, Image: rest, Owner: uid}
+			}
 		}
 		if ok, by := set.Match(subj); ok {
 			fmt.Printf("EXCLUDED by: %s\n", by)

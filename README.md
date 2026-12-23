@@ -300,7 +300,7 @@ Anomalies are ordinary alerts: they print, drive response if configured, land on
 Containers share the host's kernel, so perch sees their commands, files and connections without an agent inside. It must run on the kernel that runs the containers: for Docker Desktop that is its VM, for a remote Docker host that machine.
 
 - **Identity.** Every event carries the container's ID, taken from its cgroup or else from the runtime above it in the process tree. Name and image come from root's Docker or Podman socket, if there is one. Tested with Docker; Podman, containerd, CRI-O, LXC and nspawn are recognised by their usual cgroup names. A container started inside another container counts as the outer one.
-- **Verified containers.** An ordinary user can imitate a container, so only one that root set up is *verified*. Rootless containers are not: they are labelled, without name or image, but nothing below is relaxed for them and a `container` exclusion never matches them.
+- **Verified containers.** An ordinary user can imitate a container, so only one that root set up is *verified*. Rootless containers are not. perch asks the Docker or Podman of the user who runs one for its name and image, which the console shows and an exclusion can use if it names that user (see [exclusions](#exclusions-allowlist)). Nothing else is relaxed for them, and rules do not see that name and image, because the user could make them up.
 - **Severity.** Alerts about files (credentials, persistence) drop to LOW when the file belongs to the container itself. They keep their severity if the file is mounted from the host, or if that cannot be checked, for example when the whole container is already gone. Execution and malware alerts are never lowered.
 - **Scans.** Images and scripts are read from the container's own file system. The package checks (`BINARY_MODIFIED`, `UNPACKAGED_SYSTEM_BINARY`) are skipped there, since they compare with the host's packages; a tampered system binary in a container is only caught by YARA, ClamAV and hash indicators.
 - **Baselines** are learned per image, and not at all if the image is unknown.
@@ -335,7 +335,7 @@ Each exclusion ANDs its set matchers: `rules` **and** `comm` **and** `exe` **and
 sudo ./bin/perch exclude add -reason "nightly backup" -comm curl -parent backup.sh
 ```
 
-`container` (`-container` on the command line) takes container IDs, names or images, with globs; `*` means any container. **An exclusion on `exe` or a parent path without it covers only the host**, because the same path is a different file in every container.
+`container` (`-container` on the command line) takes container IDs, names or images, with globs; `*` means any container. **An exclusion on `exe` or a parent path without it covers only the host**, because the same path is a different file in every container. For a container that a user runs without root, put the user's ID in front: `user=1000:ghcr.io/example/game`. It matches only containers of that user, who could give any container that image, so use it for users you trust.
 
 The file (`-exclusions`, default `<state-dir>/exclusions.yml`) is plain YAML:
 

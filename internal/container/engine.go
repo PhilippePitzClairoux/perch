@@ -28,7 +28,7 @@ const engineTimeout = 300 * time.Millisecond
 
 var errNoEngine = errors.New("no container engine knows it")
 
-// lookup is not safe for concurrent use.
+// lookup asks root's engines. It is not safe for concurrent use.
 func (e *engines) lookup(id string) (name, image string, err error) {
 	if time.Now().Before(e.pause) {
 		return "", "", errNoEngine
@@ -54,12 +54,22 @@ func (e *engines) lookup(id string) (name, image string, err error) {
 }
 
 func inspect(sock, id string) (name, image string, err error) {
-	ctx, cancel := context.WithTimeout(context.Background(), engineTimeout)
+	return inspectAs(sock, id, -1, engineTimeout)
+}
+
+// inspectAs refuses an engine that is not run by uid, unless uid is negative.
+func inspectAs(sock, id string, uid int, timeout time.Duration) (name, image string, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cl := &http.Client{Transport: &http.Transport{
 		DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+			c, err := (&net.Dialer{}).DialContext(ctx, "unix", sock)
+			if err == nil && uid >= 0 && peerUID(c) != uid {
+				c.Close()
+				return nil, errNoEngine
+			}
+			return c, err
 		},
 	}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://engine/containers/"+id+"/json", nil)

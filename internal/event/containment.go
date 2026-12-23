@@ -12,6 +12,10 @@ type Containment struct {
 	// Verified means only root could have set this container up. An ordinary
 	// user can fake the others, so they must never relax a detection.
 	Verified bool `json:"verified,omitempty"`
+	// Owner is the user who set an unverified container up, if known. Name and
+	// Image are then only what that user's own engine says, and that user can
+	// make them up. Other users cannot: the kernel tells whose container it is.
+	Owner uint32 `json:"owner,omitempty"`
 }
 
 // Matches reports whether pat selects this container: by ID (12 or more

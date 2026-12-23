@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -35,6 +36,7 @@ type Exclusion struct {
 	// path if the value has a slash (glob). Only the direct parent counts.
 	Parent []string `yaml:"parent,omitempty" json:"parent,omitempty"`
 	// Container limits the exclusion to containers, by ID, name or image (glob).
+	// See UserContainer for those that were not set up by root.
 	// Without it, an exclusion on exe or the path of a parent covers only the host: a path means a
 	// different file in every container.
 	Container []string `yaml:"container,omitempty" json:"container,omitempty"`
@@ -81,7 +83,34 @@ func (e *Exclusion) KeepSuggestions() {
 func (e Exclusion) empty() bool {
 	return len(e.Rules) == 0 && len(e.Comm) == 0 && len(e.Exe) == 0 &&
 		len(e.Cmdline) == 0 && len(e.UID) == 0 && len(e.Parent) == 0 &&
-		(len(e.Container) == 0 || slices.Contains(e.Container, "*"))
+		(len(e.Container) == 0 || slices.ContainsFunc(e.Container, func(pat string) bool {
+			if _, rest, ok := UserContainer(pat); ok {
+				pat = rest
+			}
+			return pat == "*"
+		}))
+}
+
+// UserContainer splits "user=1000:nginx:*", which selects among the containers
+// that this user set up without root, into the user and the rest.
+func UserContainer(pat string) (uid uint32, rest string, ok bool) {
+	s, ok := strings.CutPrefix(pat, "user=")
+	if !ok {
+		return 0, "", false
+	}
+	u, rest, ok := strings.Cut(s, ":")
+	n, err := strconv.ParseUint(u, 10, 32)
+	return uint32(n), rest, ok && err == nil && n != 0
+}
+
+// fitsContainer reports whether a container fits pat. A user can make up the
+// name and image of the containers they set up, so those only count for a
+// pattern that names the user.
+func fitsContainer(pat string, c *event.Containment) bool {
+	if uid, rest, ok := UserContainer(pat); ok {
+		return !c.Verified && c.Owner == uid && c.Matches(rest)
+	}
+	return c.Verified && c.Matches(pat)
 }
 
 // Validate rejects an exclusion that would match everything.
@@ -132,7 +161,7 @@ func (e Exclusion) matches(a Subject) bool {
 		return false
 	}
 	if len(e.Container) > 0 {
-		if a.Container == nil || !a.Container.Verified || !slices.ContainsFunc(e.Container, a.Container.Matches) {
+		if a.Container == nil || !slices.ContainsFunc(e.Container, func(pat string) bool { return fitsContainer(pat, a.Container) }) {
 			return false
 		}
 	} else if a.Container != nil && (len(e.Exe) > 0 || slices.ContainsFunc(e.Parent, isPath)) {

@@ -187,6 +187,9 @@ func (r *resolver) lookup(f string) (any, bool) {
 		if c == nil {
 			return nil, false
 		}
+		if !c.Verified && f != "container_id" {
+			return nil, false // whoever set it up can choose these, and so slip through a rule
+		}
 		v := map[string]string{"container_id": c.ID, "container_name": c.Name, "container_image": c.Image}[f]
 		return v, v != ""
 	case "exe", "name", "cmdline", "args", "argc":

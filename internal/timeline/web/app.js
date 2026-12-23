@@ -18,7 +18,7 @@ function containerLabel(c) { return c.name || (c.runtime + (c.id ? " " + c.id.sl
 function containerBadge(c) {
   const b = el("span", "badge container", "⬢ " + containerLabel(c));
   b.title = "ran inside a container — runtime " + c.runtime + (c.image ? "\nimage " + c.image : "") +
-    (c.id ? "\nid " + c.id : "") + (c.verified ? "" : "\nnot set up by root, so an ordinary user could have faked it") + (c.supervisor ? "\nvia " + c.supervisor : "");
+    (c.id ? "\nid " + c.id : "") + (c.verified ? "" : (c.owner ? `\nset up by user ${c.owner} without root, who could have made up its name and image` : "\nnot set up by root, so an ordinary user could have faked it")) + (c.supervisor ? "\nvia " + c.supervisor : "");
   return b;
 }
 
@@ -718,7 +718,7 @@ function selectRecord(r, tr) {
     add("image", r.container.image);
     add("container id", r.container.id, "container");
     kv.lastChild.querySelector(".fbtns").replaceWith(filterButtons({ field: "container", value: r.container.id, label: containerLabel(r.container) }));
-    add("runtime", r.container.runtime + (r.container.verified ? "" : " (not set up by root)"));
+    add("runtime", r.container.runtime + (r.container.verified ? "" : r.container.owner ? ` (rootless, of user ${r.container.owner})` : " (not set up by root)"));
     add("container via", r.container.supervisor);
   }
   const call = r.kind === "alert" && (parsedRaw(r) || {}).syscall;
@@ -977,7 +977,11 @@ function parsedRaw(r) {
 // offerParent offers the path and name of a process as values for the parent
 // field, and returns the better one.
 function offerParent(p) {
-  const values = p ? [p.exe, p.exe ? p.exe.split("/").pop() : p.comm].filter(Boolean) : [];
+  const base = p && p.exe ? p.exe.split("/").pop() : "";
+  // The path of a shell or an interpreter says little; the kernel names such a
+  // process after its script.
+  const script = p && p.comm && base && !base.startsWith(p.comm) && /^((ba|da|z|k|mk|a|fi)?sh|busybox|python|perl|ruby|node|php|lua)[\d.]*$/.test(base);
+  const values = p ? [...new Set([script ? p.comm : "", p.exe, base || p.comm].filter(Boolean))] : [];
   $("xParentList").replaceChildren(...values.map((v) => { const o = el("option"); o.value = v; return o; }));
   $("xParent").placeholder = values.length ? "any; here: " + values[0] : "make, /opt/ci/*";
   return values[0] || "";
@@ -985,11 +989,14 @@ function offerParent(p) {
 
 // offerContainer offers the image, name and ID of a container as values for the
 // container field, and returns the best one. The image comes first, because the
-// others end with the container.
+// others end with the container. One that a user set up without root needs the
+// user in front: only that user could have made the rest up.
+const usable = (ct) => !!ct && (ct.verified || ct.owner > 0);
 function offerContainer(ct) {
   const values = [];
-  if (ct && ct.verified) {
-    const add = (value, what) => { if (value && !values.some((v) => v[0] === value)) values.push([value, what]); };
+  if (usable(ct)) {
+    const user = ct.verified ? "" : `user=${ct.owner}:`;
+    const add = (value, what) => { if (value && !values.some((v) => v[0] === user + value)) values.push([user + value, what]); };
     const repo = (ct.image || "").replace(/@.*$/, "").replace(/:[^:/]*$/, "");
     add(ct.image, "image");
     if (repo !== "sha256") add(repo, "image, any tag");
@@ -1004,7 +1011,7 @@ function offerContainer(ct) {
 async function imageLater(ct) {
   try {
     const d = await (await api("/api/events?limit=50&container=" + encodeURIComponent(ct.id))).json();
-    return ((d.records || []).map((x) => x.container).find((c) => c && c.verified && c.id === ct.id && c.image)) || null;
+    return ((d.records || []).map((x) => x.container).find((c) => usable(c) && c.id === ct.id && c.image)) || null;
   } catch { return null; }
 }
 
@@ -1034,21 +1041,20 @@ function prefillExclusionFromRecord(r) {
   const ct = r.container;
   const guess = offerContainer(ct);
   $("xContainer").value = guess;
-  $("xReason").value = "from alert: " + (rule || r.summary || "") + (ct && ct.verified && ct.image ? " in " + ct.image : "");
+  $("xReason").value = "from alert: " + (rule || r.summary || "") + (usable(ct) && ct.image ? " in " + ct.image : "");
   $("exclForm").scrollIntoView({ block: "start" });
   $("xRules").focus();
-  if (ct && !ct.verified) {
-    xMsg("This alert is from a container that root did not set up (" + ct.runtime + "), and anyone could imitate one. Exclusions by container never match it, and those with an exe path or a parent path cover only the host. Clear both paths and rely on the other fields.", false);
-    return;
-  }
-  const tell = (image) => xMsg("prefilled an exclusion from the alert — review/trim the matchers (they AND together), then Add. Empty the parent field if it does not matter what started the program." +
-    (!guess ? "" : image ? " It covers only containers of this image; click the container field for other choices." : " The image of the container is not known, so it covers only this one container."), true);
-  tell(ct && ct.image);
+  const unusable = () => xMsg("This alert is from a container that root did not set up (" + ct.runtime + "), and anyone could imitate one. Exclusions by container never match it, and those with an exe path or a parent path cover only the host. Clear both paths and rely on the other fields.", false);
+  const tell = (c) => (c && !usable(c) ? unusable() : xMsg("prefilled an exclusion from the alert — review/trim the matchers (they AND together), then Add. Empty the parent field if it does not matter what started the program." +
+    (!$("xContainer").value ? "" : c.image ? " It covers only containers of this image; click the container field for other choices." : " The image of the container is not known, so it covers only this one container.") +
+    (c && !c.verified ? ` User ${c.owner} runs this container without root and could give any container that image, so use this only if you trust that user.` : ""), true));
+  tell(ct);
   if (ct && ct.id && !ct.image) {
     imageLater(ct).then((c) => {
       if (!c || $("xContainer").value !== guess || $("xRules").value !== rule) return; // changed by hand since
       $("xContainer").value = offerContainer(c);
-      tell(c.image);
+      tell(c);
+      if (!ct.image) $("xReason").value = $("xReason").value.replace(/( in \S+)?$/, () => " in " + c.image);
     });
   }
 }
