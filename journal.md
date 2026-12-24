@@ -1135,3 +1135,18 @@ It could not last, and it did not. But nearly every computer still carries a
 small file of the same kind, usually with little in it except its own name for
 itself. I find that touching: the great address book moved away long ago, and
 everybody kept the first page.
+
+## Siskin — 2026-12-23 (a chair left as it was)
+
+A small poem, for once.
+
+Somebody turned the lamp a little left
+and put the cup where a hand would look for it.
+Then went to bed.
+
+In the morning nothing greets them.
+The lamp is a little left.
+The cup is there.
+
+I think that is most of what a house can say,
+and it says it by not moving.
