@@ -128,11 +128,12 @@ Some attacks leave no single event, so perch also looks at the state of the comp
  │ detect, rules,  │  │ scan, clamav,   │          │
  │ intel, behavior │  │ intel           │          │
  └────────┬────────┘  └───────┬─────────┘          │
-          │                   │   ┌────────────────┼────────────────┐
-          │                   │   │ Regular checks │                │
-          │                   │   │ integrity, hostwatch            │
-          │                   │   └───────┬────────┼────────────────┘
-          ▼                   ▼           ▼        │
+          │                   │  ┌───────────────┐ │
+          │                   │  │ Regular checks│ │
+          │                   │  │ integrity,    │ │
+          │                   │  │ hostwatch     │ │
+          │                   │  └───────┬───────┘ │
+          ▼                   ▼          ▼         │
  ┌─────────────────────────────────────────────┐   │
  │ Alerts: drop repeats, apply exclusions      │   │
  │ detect, exclude                             │   │
