@@ -280,13 +280,21 @@ func TestSecurityHardening(t *testing.T) {
 	}
 
 	// hostAllower treats a wildcard bind as unrestrictable (operator opt-in).
-	if !hostAllower("0.0.0.0:7117")("whatever.example.com") {
+	if !hostAllower("0.0.0.0:7117", "")("whatever.example.com") {
 		t.Errorf("wildcard bind should not pin Host")
 	}
 	// A non-loopback bind pins to that exact host.
-	ok := hostAllower("10.0.0.5:7117")
+	ok := hostAllower("10.0.0.5:7117", "")
 	if ok("evil.example.com") || !ok("10.0.0.5:7117") {
 		t.Errorf("explicit-IP bind should accept only that IP")
+	}
+	// The console's own name is accepted, and nothing that resembles it.
+	ok = hostAllower("127.0.0.1:7117", "perch.local")
+	if !ok("perch.local:7117") || !ok("Perch.Local") || !ok("127.0.0.1:7117") || ok("evil.perch.local:7117") || ok("perch.local.evil.com") {
+		t.Errorf("only the console's own name should be accepted")
+	}
+	if hostAllower("127.0.0.1:7117", "")("perch.local:7117") {
+		t.Errorf("perch.local should be refused when it is not set")
 	}
 }
 

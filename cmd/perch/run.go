@@ -36,6 +36,7 @@ import (
 	"github.com/perch/perch/internal/integrity"
 	"github.com/perch/perch/internal/intel"
 	"github.com/perch/perch/internal/localauth"
+	"github.com/perch/perch/internal/localname"
 	"github.com/perch/perch/internal/netmon"
 	"github.com/perch/perch/internal/output"
 	"github.com/perch/perch/internal/perfmon"
@@ -659,7 +660,9 @@ func runMonitor(args []string) error {
 			} else {
 				slog.Warn("web console authentication is off (-gui-auth=false): any local user can read it and change exclusions")
 			}
+			name := consoleName(*tf.addr, *tf.guiName)
 			srv := timeline.NewServer(tlStore, *tf.addr, timeline.Options{
+				Name:           name,
 				ExclusionsPath: exclPath, TimelinePath: file, DismissedPath: dismissedPath,
 				SuggestMin: *bf.suggestAfter, Net: hostReg,
 				DepsPath:            filepath.Join(*cf.stateDir, "db", "docs", "deps.json.gz"),
@@ -686,6 +689,9 @@ func runMonitor(args []string) error {
 				slog.Warn("timeline web GUI", "err", e)
 			} else {
 				slog.Info("timeline web GUI", "url", "http://"+addr)
+				if _, port, e := net.SplitHostPort(addr); e == nil && name != "" {
+					slog.Info("timeline web GUI, by name", "url", "http://"+strings.TrimSuffix(net.JoinHostPort(name, port), ":80"))
+				}
 			}
 		}
 		slog.Info("timeline recording", "to", recordInfo, "memory", *tf.max)
@@ -1081,4 +1087,22 @@ var dnsMetas = []detect.Meta{
 		Severity: detect.SevMedium, MITRE: []string{"T1568.001"}},
 	dnsnames.Tunnel: {ID: "DNS_TUNNEL", Name: "Data hidden in DNS lookups",
 		Severity: detect.SevHigh, MITRE: []string{"T1071.004", "T1572", "T1048.003"}},
+}
+
+// consoleName makes name lead to the web console at addr on this computer, and
+// returns it, or "" if the console has to do without.
+func consoleName(addr, name string) string {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return ""
+	}
+	ip := localname.Address(host)
+	if ip == nil && name != "" {
+		return "" // bound to a name already
+	}
+	if err := localname.Set(localname.HostsFile, name, ip); err != nil {
+		slog.Warn("could not set the name of the web console in "+localname.HostsFile+"; use its address instead", "name", name, "err", err)
+		return ""
+	}
+	return name
 }

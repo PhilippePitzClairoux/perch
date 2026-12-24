@@ -2762,7 +2762,7 @@ function settingButtons() {
   $("setRestart").classList.toggle("hidden", !!n || !setData.writable || !setData.settings.pending);
 }
 
-const CONSOLE_SETTINGS = ["gui", "gui-auth", "gui-user", "timeline-addr"];
+const CONSOLE_SETTINGS = ["gui", "gui-auth", "gui-user", "gui-name", "timeline-addr"];
 $("setSave").addEventListener("click", async () => {
   const touched = CONSOLE_SETTINGS.filter((n) => setEdits.has(n));
   if (touched.length && !confirm("You are changing how this console is reached (" + touched.join(", ") +

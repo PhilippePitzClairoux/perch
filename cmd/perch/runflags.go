@@ -203,6 +203,7 @@ type timelineFlags struct {
 	gui         *bool
 	guiAuth     *bool
 	guiUser     *string
+	guiName     *string
 	addr        *string
 	dir         *string
 	file        *string
@@ -221,6 +222,7 @@ func addTimelineFlags(fs *flag.FlagSet) *timelineFlags {
 		gui:         fs.Bool("gui", false, "serve the local web console (implies -timeline recording); in GUI mode stdout carries application logs, and the live detection feed goes to the console instead of the terminal"),
 		guiAuth:     fs.Bool("gui-auth", true, "require the system password of the user who started perch to use the web console"),
 		guiUser:     fs.String("gui-user", "", "the one account that can sign in to the web console (default: the user who started perch, also through sudo; root for a system service)"),
+		guiName:     fs.String("gui-name", "perch.local", "name of the web console on this computer, as in http://perch.local:7117; perch adds it to /etc/hosts ('' = no name, and take it out again)"),
 		addr:        fs.String("timeline-addr", "127.0.0.1:7117", "web console bind address (requires -gui; '' = do not serve); bind to loopback only"),
 		dir:         fs.String("timeline-dir", "", "embedded database directory for the timeline (default <state-dir>/db/timeline); segments are gzip-compressed and rotated"),
 		file:        fs.String("timeline-file", "", "legacy single-file NDJSON path instead of the database ('-' disables disk persistence); overrides -timeline-dir"),

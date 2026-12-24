@@ -68,7 +68,7 @@ func TestLoadSettings(t *testing.T) {
 
 	for content, want := range map[string]string{
 		"gui: maybe\n": "gui", "nonsense: 1\n": "nonsense", "validate: true\n": "validate",
-		"integrity-interval: 0s\n": "integrity-interval", "respond: [explode]\n": "explode", "gui-user: no such user\n": "gui-user",
+		"integrity-interval: 0s\n": "integrity-interval", "respond: [explode]\n": "explode", "gui-user: no such user\n": "gui-user", "gui-name: a b\n": "gui-name",
 	} {
 		os.WriteFile(path, []byte(content), 0o600)
 		if _, _, err := load(t, "-config", path); err == nil || !strings.Contains(err.Error(), want) {

@@ -105,7 +105,8 @@ fi
 
 say
 say "Done. Start it with: sudo perch"
-say "Settings: $config, or the Settings tab of the web console at http://127.0.0.1:7117"
+say "Settings: $config, or the Settings tab of the web console at http://perch.local:7117"
+say "(perch adds that name to /etc/hosts when it starts; http://127.0.0.1:7117 works too)"
 if [ "$clamav" = 0 ] && [ -z "$(ls -A "$state/clamav")" ]; then
 	say "No ClamAV signatures yet. To download them: sudo perch clamav update"
 fi

@@ -36,6 +36,7 @@ var webFS embed.FS
 
 // Options configures optional, write-capable features of the server.
 type Options struct {
+	Name           string           // host name that leads to this server, besides its address (optional)
 	ExclusionsPath string           // enables the exclusion-management API when non-empty
 	TimelinePath   string           // timeline NDJSON path, mined for exclusion suggestions
 	DismissedPath  string           // cleared-suggestions store (default <exclusions-dir>/suggest-dismissed.json)
@@ -167,7 +168,7 @@ func NewServer(store *Store, addr string, opt Options) *Server {
 		handler = gate.require(mux)
 	}
 	s := &Server{store: store, addr: addr, opt: opt, gate: gate, startedAt: time.Now(), srv: &http.Server{
-		Handler:           secure(handler, hostAllower(addr)),
+		Handler:           secure(handler, hostAllower(addr, opt.Name)),
 		ReadHeaderTimeout: 10 * time.Second,
 	}}
 	// Show the last inventory immediately after a restart; it refreshes on the
@@ -264,9 +265,11 @@ func secure(h http.Handler, hostOK func(string) bool) http.Handler {
 
 // hostAllower returns a predicate that accepts a request Host only when it
 // names the loopback interface we serve (or the exact host we were explicitly
-// bound to, for an operator who opted out of loopback). This is the anti-DNS-
-// rebinding check: a rebound request arrives with the attacker's domain in Host.
-func hostAllower(addr string) func(string) bool {
+// bound to, for an operator who opted out of loopback), or is ownName, if set.
+// This is the anti-DNS-rebinding check: a rebound request arrives with the
+// attacker's domain in Host. ownName must be fixed in the hosts file, or an
+// attacker on the network could answer for it.
+func hostAllower(addr, ownName string) func(string) bool {
 	bindHost, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		bindHost = addr
@@ -286,6 +289,9 @@ func hostAllower(addr string) func(string) bool {
 			name = hh
 		}
 		if name == "" { // HTTP/1.0 request without a Host header
+			return true
+		}
+		if ownName != "" && strings.EqualFold(name, ownName) {
 			return true
 		}
 		if bindLoopback {

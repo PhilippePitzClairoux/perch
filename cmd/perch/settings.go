@@ -20,6 +20,7 @@ import (
 
 	"github.com/perch/perch/internal/config"
 	"github.com/perch/perch/internal/detect"
+	"github.com/perch/perch/internal/localname"
 	"github.com/perch/perch/internal/syscalls"
 )
 
@@ -39,7 +40,7 @@ var settingGroups = []struct {
 	{"Threat intelligence", []string{"intel", "intel-url", "intel-refresh", "otx-key-file", "otx-days"}},
 	{"Vulnerabilities", []string{"vuln-scan", "vuln-scan-host", "vuln-interval", "vuln-native", "vuln-allow-pull", "vuln-compose-root", "trivy-path"}},
 	{"Behaviour baselines", []string{"behavior", "behavior-min-obs", "behavior-min-age", "behavior-stall-span", "behavior-state"}},
-	{"Web console", []string{"gui", "gui-auth", "gui-user", "timeline-addr"}},
+	{"Web console", []string{"gui", "gui-auth", "gui-user", "gui-name", "timeline-addr"}},
 	{"Timeline storage", []string{"timeline", "timeline-max", "timeline-keep-bytes", "timeline-segment-size", "timeline-max-age", "timeline-archive",
 		"timeline-dir", "timeline-file", "timeline-compress", "timeline-max-size"}},
 	{"Heartbeat", []string{"attest", "attest-interval", "attest-seed-file", "attest-syslog", "attest-syslog-insecure"}},
@@ -167,6 +168,11 @@ func (o *runFlags) check() error {
 	if u := *o.timeline.guiUser; u != "" {
 		if _, err := user.Lookup(u); err != nil {
 			bad("gui-user", "there is no account %q", u)
+		}
+	}
+	if n := *o.timeline.guiName; n != "" {
+		if err := localname.Check(n); err != nil {
+			bad("gui-name", "%v", err)
 		}
 	}
 	for name, f := range map[string]string{"rules-pubkey": *o.rules.rulesPubkey, "attest-seed-file": *o.attest.seedFile,

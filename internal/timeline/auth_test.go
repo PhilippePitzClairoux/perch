@@ -36,7 +36,7 @@ func TestConsoleAuth(t *testing.T) {
 	mux.HandleFunc("/api/login", g.handleLogin)
 	mux.HandleFunc("/api/logout", g.handleLogout)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
-	gate := secure(g.require(mux), hostAllower("127.0.0.1:0"))
+	gate := secure(g.require(mux), hostAllower("127.0.0.1:0", ""))
 
 	do := func(h http.Handler, method, path, token, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, "http://127.0.0.1"+path, strings.NewReader(body))
