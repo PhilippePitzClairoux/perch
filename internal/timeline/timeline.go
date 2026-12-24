@@ -460,6 +460,7 @@ type Filter struct {
 	Limit       int
 	Offset      int
 	Archives    bool // also search the database's archives
+	NoExcluded  bool // leave out alerts that an exclusion matched
 
 	exprs []*expr // queries, which must all match
 
@@ -498,6 +499,9 @@ func (f *Filter) match(r *Record) bool {
 		if sevRank[r.Severity] < sevRank[f.MinSeverity] || r.Severity == "" {
 			return false
 		}
+	}
+	if f.NoExcluded && r.Excluded {
+		return false
 	}
 	if f.HasPID && r.PID != f.PID {
 		return false

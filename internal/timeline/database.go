@@ -48,6 +48,9 @@ func (f *Filter) where() (string, []any) {
 		}
 		in("severity", sevs)
 	}
+	if f.NoExcluded {
+		add("ifnull(excluded, 0) = 0")
+	}
 	if f.HasPID {
 		add("pid = ?", f.PID)
 	}

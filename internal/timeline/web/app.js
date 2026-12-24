@@ -519,6 +519,7 @@ function tlQuery() {
   const sev = $("sev").value; if (sev) p.set("min_severity", sev);
   const ct = $("container").value; if (ct) p.set("container", ct);
   if ($("deep").checked) p.set("deep", "1");
+  if ($("hideExcl").checked) p.set("excluded", "0");
   p.set("limit", $("limit").value);
   addSort("tbl", p);
   return p.toString();
@@ -539,13 +540,12 @@ async function loadTimeline(whileTyping) {
   const rows = $("rows"); rows.textContent = "";
   $("meta").textContent = `${data.matched.toLocaleString()}${data.more ? "+" : ""} match${data.matched === 1 ? "" : "es"} of ${data.total.toLocaleString()} records` +
     (data.matched > data.records.length ? ` — showing ${byTime("tbl") ? "newest" : "the first"} ${data.records.length}` : "") +
-    ($("deep").checked && !byTime("tbl") ? " · archives are only searched newest first" : "");
+    ($("deep").checked && !byTime("tbl") ? " · archives are only searched newest first" : "") +
+    ($("hideExcl").checked ? " · excluded alerts hidden" : "");
   if (!data.records.length) {
-    const tr = el("tr"), td = el("td", "empty", "no matching records"); td.colSpan = 7; tr.appendChild(td); rows.appendChild(tr);
+    const tr = el("tr"), td = el("td", "empty", "no matching records" + ($("hideExcl").checked ? " — untick “hide excluded” to look among the excluded ones too" : "")); td.colSpan = 7; tr.appendChild(td); rows.appendChild(tr);
   }
-  let exclN = 0;
   for (const r of data.records) {
-    if (r.excluded) exclN++;
     const tr = el("tr");
     tr.appendChild(cell(fmtTime(r.time), "nowrap"));
     tr.appendChild(withFilter(cell(r.kind, "kind-" + r.kind), "kind", r.kind));
@@ -570,12 +570,6 @@ async function loadTimeline(whileTyping) {
     if (r.kind === "alert") tr.menu = () => [{ label: "Create exclusion from alert…", fn: () => prefillExclusionFromRecord(r) }];
     if (selected === r.seq) tr.classList.add("sel");
     rows.appendChild(tr);
-  }
-  const hideExcl = $("hideExcl").checked;
-  rows.classList.toggle("hide-excl", hideExcl);
-  if (hideExcl && exclN) $("meta").textContent += ` · ${exclN} excluded hidden`;
-  if (hideExcl && exclN && exclN === data.records.length) {
-    const tr = el("tr"), td = el("td", "empty", "everything found is excluded — untick “hide excluded” to see it"); td.colSpan = 7; tr.appendChild(td); rows.appendChild(tr);
   }
   loadStats();
 }

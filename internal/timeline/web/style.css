@@ -136,7 +136,6 @@ button.disclose:hover { color: var(--accent); border: none; }
 .anc-parents.hidden { display: none; }
 pre.raw.hidden { display: none; }
 
-#rows.hide-excl tr.excluded-row { display: none; }
 
 #xCancel.hidden, #xRemove.hidden { display: none; }
 tr.excl-row { cursor: pointer; }

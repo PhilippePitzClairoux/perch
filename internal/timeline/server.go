@@ -501,6 +501,7 @@ func filterFromQuery(q url.Values, defLimit int) Filter {
 		}
 	}
 	f.Archives = q.Get("deep") == "1" || q.Get("deep") == "true"
+	f.NoExcluded = q.Get("excluded") == "0"
 	f.Limit = atoiDefault(q.Get("limit"), defLimit)
 	f.Offset = atoiDefault(q.Get("offset"), 0)
 	return f
