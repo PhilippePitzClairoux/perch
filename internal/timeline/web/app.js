@@ -547,7 +547,16 @@ async function loadTimeline(whileTyping) {
   }
   for (const r of data.records) {
     const tr = el("tr");
-    tr.appendChild(cell(fmtTime(r.time), "nowrap"));
+    const timeTd = cell("", "nowrap");
+    if (r.kind === "alert") {
+      const box = tr.pickBox = el("input", "pick"); box.type = "checkbox"; tr.seq = r.seq;
+      box.title = "select this alert to make one exclusion for several; Shift selects all in between";
+      box.setAttribute("aria-label", "select this alert");
+      box.addEventListener("click", (ev) => { ev.stopPropagation(); pickAlert(r, box.checked, ev.shiftKey); });
+      timeTd.appendChild(box);
+    }
+    timeTd.appendChild(document.createTextNode(fmtTime(r.time)));
+    tr.appendChild(timeTd);
     tr.appendChild(withFilter(cell(r.kind, "kind-" + r.kind), "kind", r.kind));
     const sevTd = withFilter(el("td"), "severity", r.severity);
     if (r.severity) find(sevTd, [["severity", r.severity]]);
@@ -565,13 +574,42 @@ async function loadTimeline(whileTyping) {
     sumTd.appendChild(document.createTextNode(r.summary || ""));
     tr.appendChild(sumTd);
     if (r.excluded) tr.classList.add("excluded-row");
-    tr.addEventListener("click", () => selectRecord(r, tr));
+    tr.addEventListener("click", (ev) => { if ((ev.ctrlKey || ev.metaKey) && tr.pickBox) pickAlert(r, !picked.has(r.seq)); else selectRecord(r, tr); });
     tr.pick = () => selectRecord(r, tr);
-    if (r.kind === "alert") tr.menu = () => [{ label: "Create exclusion from alert…", fn: () => prefillExclusionFromRecord(r) }];
+    if (r.kind === "alert") tr.menu = () => [{ label: "Create exclusion from alert…", fn: () => prefillExclusionFromRecord(r) },
+      ...(picked.size > 1 ? [{ label: `Create one exclusion for the ${picked.size} selected alerts…`, fn: () => prefillFromPicked() }] : [])];
     if (selected === r.seq) tr.classList.add("sel");
     rows.appendChild(tr);
   }
+  shownAlerts = data.records.filter((r) => r.kind === "alert");
+  showPicked();
   loadStats();
+}
+// --- picking several alerts for one exclusion. They stay picked while the
+// search changes, so that they can come from different ones.
+const picked = new Map(); // by seq
+let shownAlerts = [], lastPick = null;
+function pickAlert(r, on, range) {
+  const at = shownAlerts.findIndex((x) => x.seq === r.seq), from = range ? shownAlerts.findIndex((x) => x.seq === lastPick) : -1;
+  const list = from >= 0 && at >= 0 ? shownAlerts.slice(Math.min(from, at), Math.max(from, at) + 1) : [r];
+  for (const x of list) if (on) picked.set(x.seq, x); else picked.delete(x.seq);
+  lastPick = r.seq;
+  showPicked();
+}
+function showPicked() {
+  for (const tr of $("rows").children) {
+    if (!tr.pickBox) continue;
+    tr.pickBox.checked = picked.has(tr.seq); tr.classList.toggle("picked-row", tr.pickBox.checked);
+  }
+  const bar = $("picked"), n = picked.size;
+  bar.textContent = ""; bar.classList.toggle("hidden", !n);
+  if (!n) return;
+  const button = (text, fn) => { const b = el("button", null, text); b.type = "button"; b.addEventListener("click", fn); bar.appendChild(b); };
+  const elsewhere = [...picked.keys()].filter((s) => !shownAlerts.some((r) => r.seq === s)).length;
+  bar.appendChild(el("span", null, n + (n === 1 ? " alert" : " alerts") + " selected" + (elsewhere ? ` (${elsewhere} not in the list below)` : "")));
+  button(n === 1 ? "Create exclusion…" : `Create one exclusion for all ${n}…`, () => prefillFromPicked());
+  if (shownAlerts.some((r) => !picked.has(r.seq))) button(`Select all ${shownAlerts.length} shown`, () => { for (const r of shownAlerts) picked.set(r.seq, r); showPicked(); });
+  button("Clear selection", () => { picked.clear(); showPicked(); });
 }
 // containerValue is the value of the container filter, and what to call it.
 const containerValue = (c) => ["container", c && (c.id || c.name), c && containerLabel(c)];
@@ -973,12 +1011,15 @@ function parsedRaw(r) {
 
 // offerParent offers the path and name of a process as values for the parent
 // field, and returns the better one.
-function offerParent(p) {
+function parentValues(p) {
   const base = p && p.exe ? p.exe.split("/").pop() : "";
   // The path of a shell or an interpreter says little; the kernel names such a
   // process after its script.
   const script = p && p.comm && base && !base.startsWith(p.comm) && /^((ba|da|z|k|mk|a|fi)?sh|busybox|python|perl|ruby|node|php|lua)[\d.]*$/.test(base);
-  const values = p ? [...new Set([script ? p.comm : "", p.exe, base || p.comm].filter(Boolean))] : [];
+  return p ? [...new Set([script ? p.comm : "", p.exe, base || p.comm].filter(Boolean))] : [];
+}
+function offerParent(p) {
+  const values = parentValues(p);
   $("xParentList").replaceChildren(...values.map((v) => { const o = el("option"); o.value = v; return o; }));
   $("xParent").placeholder = values.length ? "any; here: " + values[0] : "make, /opt/ci/*";
   return values[0] || "";
@@ -989,7 +1030,7 @@ function offerParent(p) {
 // others end with the container. One that a user set up without root needs the
 // user in front: only that user could have made the rest up.
 const usable = (ct) => !!ct && (ct.verified || ct.owner > 0);
-function offerContainer(ct) {
+function containerValues(ct) {
   const values = [];
   if (usable(ct)) {
     const user = ct.verified ? "" : `user=${ct.owner}:`;
@@ -1000,6 +1041,10 @@ function offerContainer(ct) {
     add(ct.name, "this container, by name");
     add((ct.id || "").slice(0, ct.id && ct.id.length === 64 ? 12 : undefined), "only this container, by ID");
   }
+  return values;
+}
+function offerContainer(ct) {
+  const values = containerValues(ct);
   $("xContainerList").replaceChildren(...values.map(([v, what]) => { const o = el("option", null, what); o.value = v; return o; }));
   return values.length ? values[0][0] : "";
 }
@@ -1033,8 +1078,7 @@ function prefillExclusionFromRecord(r) {
   $("xExe").value = exe;
   $("xCmd").value = cmdline;
   $("xUid").value = uid === "" ? "" : String(uid);
-  const anc = (raw && raw.ancestry_info) || [];
-  $("xParent").value = offerParent(anc.length > 1 && anc[0].pid === r.pid ? anc[1] : null);
+  $("xParent").value = offerParent(parentOf(r, raw));
   const ct = r.container;
   const guess = offerContainer(ct);
   $("xContainer").value = guess;
@@ -1055,6 +1099,54 @@ function prefillExclusionFromRecord(r) {
     });
   }
 }
+
+const parentOf = (r, raw) => { const anc = (raw && raw.ancestry_info) || []; return anc.length > 1 && anc[0].pid === r.pid ? anc[1] : null; };
+
+// prefillFromPicked fills the form with one exclusion for all picked alerts:
+// their rules, and what they have in common. The server works it out.
+async function prefillFromPicked() {
+  const list = [...picked.values()];
+  if (list.length === 1) return prefillExclusionFromRecord(list[0]);
+  setView("exclusions");
+  clearExclForm(); setExclEditMode(null);
+  xMsg("comparing the " + list.length + " alerts…", true);
+  const run = commonRun = {};
+  const images = new Map(); // of containers whose image was not known yet
+  for (const r of list) if (r.container && r.container.id && !r.container.image) images.set(r.container.id, r.container);
+  await Promise.all([...images].map(async ([id, ct]) => images.set(id, await imageLater(ct) || ct)));
+  const alerts = new Map(); // many differ in nothing that matters here
+  for (const r of list) {
+    const raw = parsedRaw(r) || {}, p = parentOf(r, raw), ct = r.container ? images.get(r.container.id) || r.container : null;
+    const a = { rule: (raw.rule && raw.rule.id) || r.type || "", comm: raw.comm || r.comm || "", exe: raw.exe || "", cmdline: raw.cmdline || "",
+      uid: raw.uid ?? r.uid ?? 0, parent_comm: (p && p.comm) || "", parent_exe: (p && p.exe) || "", parents: parentValues(p),
+      container: ct && { runtime: ct.runtime, id: ct.id, name: ct.name, image: ct.image, verified: ct.verified, owner: ct.owner },
+      containers: containerValues(ct).map((v) => v[0]) };
+    alerts.set(JSON.stringify(a), a);
+  }
+  let d;
+  try {
+    const r = await api("/api/exclusions/common", { method: "POST", headers: { "Content-Type": "application/json", "X-Perch": "1" }, body: JSON.stringify({ alerts: [...alerts.values()] }) });
+    if (!r.ok) throw new Error((await r.text()).trim());
+    d = await r.json();
+  } catch (e) { if (run === commonRun) xMsg("the alerts could not be compared: " + e.message, false); return; }
+  if (run !== commonRun || editIndex !== null || $("xRules").value) return; // the form is in use for something else by now
+  for (const [id, k] of [["xRules", "rules"], ["xComm", "comm"], ["xExe", "exe"], ["xCmd", "cmdline"], ["xUid", "uid"], ["xParent", "parent"], ["xContainer", "container"]])
+    $(id).value = (d[k] || []).join(", ");
+  const names = [...new Set(list.map(detType))];
+  $("xReason").value = `from ${list.length} alerts: ` + names.slice(0, 3).join(" ") + (names.length > 3 ? ` and ${names.length - 3} more` : "");
+  $("exclForm").scrollIntoView({ block: "start" });
+  $("xReason").focus();
+  const labels = { comm: "comm", exe: "exe path", cmdline: "cmdline", uid: "UID", parent: "parent process", container: "container" };
+  const vague = !["comm", "exe", "cmdline"].some((k) => (d[k] || []).length);
+  xMsg(`filled in one exclusion for ${list.length} alerts, with ` + (names.length === 1 ? "their rule" : `their ${names.length} rules`) + " and what they have in common." +
+    (d.differ && d.differ.length ? " Left open because the alerts differ: " + d.differ.map((k) => labels[k]).join(", ") + "." : "") +
+    (names.length > 1 ? " It covers every listed rule for everything that fits the other fields." : "") +
+    (vague ? " Careful: it says nothing about the program, so it may hide alerts about others. Consider making separate exclusions." : "") +
+    (d.missed ? " Careful: some of the selected alerts would still not be covered." : "") +
+    ((d.container || []).some((v) => v.startsWith("user=")) ? " A user runs these containers without root and could give any container such an image, so use this only if you trust that user." : "") +
+    " Review it, then Add.", !vague && !d.missed);
+}
+let commonRun = null; // the latest comparison
 
 async function loadStats() {
   let s; try { s = await (await api("/api/stats")).json(); } catch { return; }
@@ -2631,7 +2723,7 @@ $("exclForm").addEventListener("submit", async (ev) => {
   $("xAdd").disabled = true;
   const [ok, msg] = await post("/api/exclusions", e);
   $("xAdd").disabled = false;
-  if (ok) { xMsg(updating ? "exclusion updated" : "exclusion added", true); clearExclForm(); loadExclusions(); }
+  if (ok) { xMsg(updating ? "exclusion updated" : "exclusion added", true); if (!updating) picked.clear(); clearExclForm(); loadExclusions(); }
   else xMsg(msg, false);
 });
 $("xCancel").addEventListener("click", () => { clearExclForm(); xMsg("", true); });

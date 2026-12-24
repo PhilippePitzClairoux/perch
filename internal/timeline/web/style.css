@@ -369,6 +369,10 @@ td.find:hover, .v.find:hover, span.find:hover { text-decoration: underline dotte
 .pill .pill-x:hover { color: #fff; background: var(--high); }
 .pill.not { border-color: var(--high); } .pill.not b { color: var(--high); }
 .pill.off { border-style: dashed; opacity: .6; } .pill.off .pill-text { text-decoration: line-through; }
+.picked { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 16px 0; padding: 6px 10px; border: 1px solid var(--accent); border-radius: 6px; }
+.picked.hidden { display: none; }
+.pick { margin: 0 6px 0 0; vertical-align: middle; cursor: pointer; }
+tbody tr.picked-row { background: #1c2a3a; }
 .pill-all { background: none; border: 0; color: var(--muted); padding: 3px 6px; }
 #rows td { position: relative; }
 .fbtns { white-space: nowrap; }

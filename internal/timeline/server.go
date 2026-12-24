@@ -195,6 +195,7 @@ func NewServer(store *Store, addr string, opt Options) *Server {
 	mux.HandleFunc("/api/connections", s.handleConnections)
 	mux.HandleFunc("/api/exclusions", s.handleExclusions)
 	mux.HandleFunc("/api/exclusions/delete", s.handleExclusionDelete)
+	mux.HandleFunc("/api/exclusions/common", s.handleCommon)
 	mux.HandleFunc("/api/exclusions/bundles", s.handleBundles)
 	mux.HandleFunc("/api/exclusions/bundle", s.handleBundleApply)
 	mux.HandleFunc("/api/suggestions", s.handleSuggestions)
@@ -919,6 +920,27 @@ func (s *Server) handleExclusions(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// handleCommon proposes one exclusion for several alerts (POST). It changes
+// nothing.
+func (s *Server) handleCommon(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var in struct {
+		Alerts []suggest.Alert `json:"alerts"`
+	}
+	if err := decodeLargeJSON(w, r, &in, 8<<20); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if n := len(in.Alerts); n == 0 || n > 5000 {
+		http.Error(w, "between 1 and 5000 alerts are needed", http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, suggest.Common(in.Alerts))
+}
+
 // handleExclusionDelete removes exclusions by id or list index (POST).
 func (s *Server) handleExclusionDelete(w http.ResponseWriter, r *http.Request) {
 	if s.opt.ExclusionsPath == "" {
@@ -1158,7 +1180,11 @@ func (s *Server) handleSuggestionDismiss(w http.ResponseWriter, r *http.Request)
 
 // decodeJSON reads a small JSON body into v, rejecting oversize or junk input.
 func decodeJSON(w http.ResponseWriter, r *http.Request, v any) error {
-	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
+	return decodeLargeJSON(w, r, v, 64*1024)
+}
+
+func decodeLargeJSON(w http.ResponseWriter, r *http.Request, v any, limit int64) error {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
