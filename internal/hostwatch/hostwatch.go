@@ -50,11 +50,14 @@ type Monitor struct {
 
 	usb      map[string]bool
 	gateways map[string]gateway // by interface
+	compared map[string]bool    // interfaces whose router was compared with earlier runs
 	cookies  int64
 	busy     map[uint32]*usage
 	library  map[string]bool // reported "pid|path"
 	traffic  []sample
 	uploaded time.Time
+
+	past memory
 }
 
 type gateway struct {
@@ -79,7 +82,7 @@ type sample struct {
 // New returns a monitor. Processes for which skip returns true are ignored.
 func New(procs *proc.Table, skip func(proc.Process) bool, raise Raise) *Monitor {
 	return &Monitor{procs: procs, raise: raise, skip: skip, busy: map[uint32]*usage{},
-		gateways: map[string]gateway{}, library: map[string]bool{}, cookies: -1}
+		gateways: map[string]gateway{}, compared: map[string]bool{}, library: map[string]bool{}, cookies: -1}
 }
 
 func (m *Monitor) path(p string) string { return m.root + p }
@@ -128,6 +131,7 @@ func (m *Monitor) checkUSB() {
 		return
 	}
 	first := m.usb == nil
+	compare := first && m.past.restored()
 	now := map[string]bool{}
 	for _, e := range ents {
 		base := filepath.Join(dir, e.Name())
@@ -137,7 +141,8 @@ func (m *Monitor) checkUSB() {
 		}
 		id := e.Name() + "|" + vendor + ":" + m.read(base+"/idProduct") + "|" + m.read(base+"/devnum")
 		now[id] = true
-		if first || m.usb[id] {
+		seen := m.past.note(kindUSB, vendor+":"+m.read(base+"/idProduct")+"|"+m.read(base+"/serial"))
+		if m.usb[id] || first && (seen || !compare) {
 			continue
 		}
 		name := strings.TrimSpace(m.read(base+"/manufacturer") + " " + m.read(base+"/product"))
@@ -174,6 +179,9 @@ func (m *Monitor) checkUSB() {
 			kinds = append(kinds, "remote control")
 		}
 		msg := fmt.Sprintf("%s (%s:%s) was plugged in", name, vendor, m.read(base+"/idProduct"))
+		if first {
+			msg += " while perch was not running"
+		}
 		if len(kinds) > 0 {
 			msg += " and works as: " + strings.Join(kinds, ", ")
 		}
@@ -210,17 +218,50 @@ func (m *Monitor) checkGateway() {
 		old, known := m.gateways[f[0]]
 		switch {
 		case !known:
+			m.compareRouter(f[0], gw)
 		case old.addr != gw.addr:
+			m.compared[f[0]] = true
 			m.raise(MetaGateway, &detect.Finding{Key: f[0] + "|" + gw.addr.String(),
 				Message: fmt.Sprintf("%s now sends its traffic through %s, before it was %s", f[0], gw.addr, old.addr)}, 0)
 		case gw.mac == "":
 			gw.mac = old.mac // not in use at the moment
-		case old.mac != "" && old.mac != gw.mac:
+		case old.mac == "":
+			m.compareRouter(f[0], gw)
+		case old.mac != gw.mac:
 			m.raise(MetaGatewayMAC, &detect.Finding{Key: f[0] + "|" + gw.mac,
 				Message: fmt.Sprintf("the router %s on %s changed from %s to %s", gw.addr, f[0], old.mac, gw.mac)}, 0)
 		}
 		m.gateways[f[0]] = gw
+		m.past.note(kindRouter, f[0]+"|"+gw.addr.String())
+		if gw.mac != "" {
+			m.past.note(kindRouterMAC, f[0]+"|"+gw.addr.String()+"|"+gw.mac)
+		}
 	})
+}
+
+// compareRouter compares the first router seen on an interface with those of
+// earlier runs. Its hardware address is often known only later; then this is
+// called again.
+func (m *Monitor) compareRouter(intf string, gw gateway) {
+	if m.compared[intf] {
+		return
+	}
+	was := m.past.under(kindRouter, intf+"|")
+	if len(was) > 0 && !slices.Contains(was, gw.addr.String()) {
+		m.compared[intf] = true
+		m.raise(MetaGateway, &detect.Finding{Key: intf + "|" + gw.addr.String(),
+			Message: fmt.Sprintf("%s sends its traffic through %s, which it never did when perch ran before", intf, gw.addr)}, 0)
+		return
+	}
+	if gw.mac == "" {
+		return
+	}
+	m.compared[intf] = true
+	macs := m.past.under(kindRouterMAC, intf+"|"+gw.addr.String()+"|")
+	if len(macs) > 0 && !slices.Contains(macs, gw.mac) {
+		m.raise(MetaGatewayMAC, &detect.Finding{Key: intf + "|" + gw.mac,
+			Message: fmt.Sprintf("the router %s on %s has the hardware address %s, which it never had when perch ran before", gw.addr, intf, gw.mac)}, 0)
+	}
 }
 
 // table calls fn with the fields of each line of a file but the first.

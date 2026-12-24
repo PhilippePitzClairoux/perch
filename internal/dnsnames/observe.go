@@ -2,13 +2,16 @@ package dnsnames
 
 import (
 	"fmt"
+	"maps"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
 	"golang.org/x/net/publicsuffix"
 
 	"github.com/perch/perch/internal/event"
+	"github.com/perch/perch/internal/state"
 )
 
 // Kind is a suspicious way of using DNS.
@@ -144,6 +147,69 @@ func (w *Watcher) Add(e *event.DNS, who string, now time.Time) []Observation {
 		}
 	}
 	return out
+}
+
+type savedSet struct {
+	Start time.Time `json:"start,omitzero"`
+	Items []string  `json:"items,omitempty"`
+	Fired time.Time `json:"fired,omitzero"`
+}
+
+type savedWatcher struct {
+	Generated map[string]savedSet `json:"generated"`
+	Flux      map[string]savedSet `json:"flux"`
+	Tunnel    map[string]savedSet `json:"tunnel"`
+}
+
+// StateName implements state.Part.
+func (w *Watcher) StateName() string { return "dns" }
+
+// SaveState implements state.Part. What was seen in the current window is kept
+// for Flux only; the windows of the others are too short to outlast a restart.
+func (w *Watcher) SaveState() any {
+	now := time.Now()
+	save := func(m map[string]*seenSet, items bool) map[string]savedSet {
+		out := map[string]savedSet{}
+		for k, s := range m {
+			var v savedSet
+			if !s.fired.IsZero() && now.Sub(s.fired) < repeatWithin {
+				v.Fired = s.fired
+			}
+			// One network is what nearly every name leads to.
+			if items && len(s.items) > 1 && now.Sub(s.start) <= fluxWindow {
+				v.Start, v.Items = s.start, slices.Sorted(maps.Keys(s.items))
+			}
+			if !v.Fired.IsZero() || v.Items != nil {
+				out[k] = v
+			}
+		}
+		return out
+	}
+	return savedWatcher{save(w.generated, false), save(w.flux, true), save(w.tunnel, false)}
+}
+
+// LoadState implements state.Part.
+func (w *Watcher) LoadState(read func(any) error, g state.Gap) error {
+	var in savedWatcher
+	if err := read(&in); err != nil {
+		return err
+	}
+	load := func(m map[string]*seenSet, saved map[string]savedSet) {
+		for k, v := range saved {
+			s := &seenSet{fired: g.Past(v.Fired)}
+			if len(v.Items) > 0 && !v.Start.After(g.Now) {
+				s.start, s.items = v.Start, map[string]struct{}{}
+				for _, i := range v.Items {
+					s.items[i] = struct{}{}
+				}
+			}
+			m[k] = s
+		}
+	}
+	load(w.generated, in.Generated)
+	load(w.flux, in.Flux)
+	load(w.tunnel, in.Tunnel)
+	return nil
 }
 
 // randomLabel reports whether a domain label looks generated: long, and hard

@@ -2,6 +2,7 @@ package rules
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"github.com/perch/perch/internal/detect"
 	"github.com/perch/perch/internal/event"
 	"github.com/perch/perch/internal/mitre"
+	"github.com/perch/perch/internal/state"
 	"github.com/perch/perch/internal/syscalls"
 )
 
@@ -383,6 +385,82 @@ func (r *Rule) GC(now time.Time) {
 			delete(r.threshold.buckets, k)
 		}
 	}
+}
+
+const (
+	// minSavedWindow is the shortest threshold window worth keeping: perch is
+	// away for longer than that when the computer restarts.
+	minSavedWindow  = time.Minute
+	maxSavedBuckets = 4096
+)
+
+type savedThreshold struct {
+	// Rule describes the threshold, whose counts are void once it is edited.
+	Rule    string                 `json:"rule"`
+	Buckets map[string]savedBucket `json:"buckets"`
+}
+
+type savedBucket struct {
+	Start    time.Time `json:"start"`
+	N        int       `json:"n"`
+	Distinct []string  `json:"distinct,omitempty"`
+	Fired    bool      `json:"fired,omitempty"`
+}
+
+func (t *threshold) String() string {
+	return fmt.Sprintf("%d in %s by %q distinct %q", t.count, t.window, t.groupBy, t.distinct)
+}
+
+// StateName implements state.Part.
+func (r *Rule) StateName() string { return "rule/" + r.meta.ID }
+
+// SaveState implements state.Part: it returns the counts of the threshold.
+func (r *Rule) SaveState() any {
+	t := r.threshold
+	if t == nil || t.window < minSavedWindow || len(t.buckets) == 0 {
+		return nil
+	}
+	out := savedThreshold{Rule: t.String(), Buckets: map[string]savedBucket{}}
+	for k, b := range t.buckets {
+		if len(out.Buckets) >= maxSavedBuckets {
+			break
+		}
+		out.Buckets[k] = savedBucket{b.start, b.n, slices.Sorted(maps.Keys(b.distinct)), b.fired}
+	}
+	return out
+}
+
+// LoadState implements state.Part. Windows keep running while perch is away.
+func (r *Rule) LoadState(read func(any) error, g state.Gap) error {
+	t := r.threshold
+	var in savedThreshold
+	if err := read(&in); err != nil {
+		return err
+	}
+	if t == nil || in.Rule != t.String() {
+		return nil
+	}
+	if !g.SameBoot && slices.ContainsFunc(t.groupBy, isProcessID) {
+		return nil // those processes are gone, and others have their ids
+	}
+	for k, b := range in.Buckets {
+		if b.Start.After(g.Now) || g.Now.Sub(b.Start) > t.window {
+			continue
+		}
+		nb := &bucket{start: b.Start, n: b.N, fired: b.Fired}
+		if t.distinct != "" {
+			nb.distinct = map[string]struct{}{}
+			for _, d := range b.Distinct {
+				nb.distinct[d] = struct{}{}
+			}
+		}
+		t.buckets[k] = nb
+	}
+	return nil
+}
+
+func isProcessID(field string) bool {
+	return field == "pid" || field == "tid" || field == "ppid" || field == "parent.pid" || field == "cgroup_id"
 }
 
 func expand(tmpl string, res *resolver, count int) string {

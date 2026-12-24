@@ -296,6 +296,17 @@ The model is deliberately simple and **explainable** — frequency/rarity counti
 
 Anomalies are ordinary alerts: they print, drive response if configured, land on the timeline, and honour exclusions.
 
+## Restarts and reboots
+
+Some detections need hours or days of history. perch saves what they noted to `<state-dir>/db/docs/detections.json.gz` every 5 minutes and when it stops, and continues from there after a restart or reboot. A crash or power failure loses at most the last 5 minutes of it.
+
+- **Beacons:** the intervals before and after a restart count together. The time in between does not, so a beacon is still found on a computer that is switched off every night.
+- **Thresholds of YAML rules:** counts continue if the window is at least a minute long. The window keeps running while perch is stopped. Counts start over if the threshold is edited, or after a reboot if they are grouped by process or cgroup ID.
+- **DNS:** the addresses seen for each name (`DNS_FAST_FLUX`), and which DNS alerts were already raised.
+- **Changes while perch was not running:** a USB device that was never seen before, a router with another address or network card, and new kernel taint flags, for example from a module that loads before perch. The first start only takes notes.
+
+Baselines and the contacted hosts are kept as well, in files of their own. Detections about a running process, or about what happens within seconds (`PORT_SCAN`, `DISCOVERY_BURST`, `SUSTAINED_CPU_USE`, …), start over. Changes to perch's own files while it is stopped are not reported, since every update makes some.
+
 ## Containers
 
 Containers share the host's kernel, so perch sees their commands, files and connections without an agent inside. It must run on the kernel that runs the containers: for Docker Desktop that is its VM, for a remote Docker host that machine.
@@ -490,7 +501,7 @@ sudo perch -rules rules/
 | `SUSPICIOUS_LISTENER` | var | shell (CRIT), netcat/socat (HIGH) or ad-hoc `http.server` (LOW) listening | T1571 |
 | `SUSPICIOUS_PORT` | MED | connect to 4444, 1337, 31337, IRC, Tor or stratum ports | T1571 |
 | `PORT_SCAN` | MED | ≥ 40 distinct destinations from one process in 10s | T1046 |
-| `BEACONING` | LOW–MED | 8 connections to the same public address at nearly even intervals (5 s to 6 h) | T1071, T1029 |
+| `BEACONING` | LOW–MED | 8 connections to the same public address at nearly even intervals (5 s to 6 h), [also across reboots](#restarts-and-reboots) | T1071, T1029 |
 | `RENAMED_UTILITY` | HIGH | a copy of an installed tool (shell, curl, …) runs under another name | T1036.003 |
 | `DNS_GENERATED_DOMAINS`, `DNS_FAST_FLUX`, `DNS_TUNNEL` | | many random names that do not exist, one name with ever-changing addresses, many long names below one domain. Raised for the program that asked; PID 0 if that was no process of this host, such as a virtual machine | T1568, T1071.004 |
 | `USB_DEVICE_CONNECTED`, `GATEWAY_MAC_CHANGED`, `DEFAULT_GATEWAY_CHANGED`, `SYN_FLOOD`, `LARGE_UPLOAD` | | checks of the whole host (`internal/hostwatch`); shown with PID 0 | T1200, T1557, T1499, T1048 |
@@ -546,6 +557,7 @@ internal/pathclass        allocation-free path classifier (SYSTEM/HOME/TMP/… +
 internal/response         kill, quarantine, blocklist
 internal/exclude          operator exclusions (allowlist): YAML store + matcher
 internal/behavior         behavioural analytics: per-executable statistical baselines + anomaly rules
+internal/state            what detections remember across restarts and reboots
 internal/sigstatus        what signatures the running monitor loaded, their health, and source-file drift (GUI Signatures tab)
 internal/config           the configuration file (YAML, edited in place)
 internal/suggest          automatic exclusion suggestions (offline timeline analysis + live tracker)

@@ -46,6 +46,7 @@ import (
 	"github.com/perch/perch/internal/rules"
 	"github.com/perch/perch/internal/scan"
 	"github.com/perch/perch/internal/sigstatus"
+	"github.com/perch/perch/internal/state"
 	"github.com/perch/perch/internal/store"
 	"github.com/perch/perch/internal/suggest"
 	"github.com/perch/perch/internal/timeline"
@@ -765,6 +766,32 @@ func runMonitor(args []string) error {
 			}
 			engine.Raise(m, f, h)
 		})
+	dnsWatch := dnsnames.NewWatcher()
+
+	// ---- what detections remember from before the restart (see also behavior.json)
+	memoryPath := filepath.Join(*cf.stateDir, "db", "docs", "detections.json.gz")
+	var remembered state.Doc
+	if _, err := store.ReadJSONGz(memoryPath, &remembered); err != nil {
+		slog.Warn("detections start over: their saved state is unreadable", "file", memoryPath, "err", err)
+		remembered = state.Doc{}
+	}
+	memory := state.New(remembered)
+	for _, r := range engine.Rules() {
+		if p, ok := r.(state.Part); ok {
+			memory.Add(p)
+		}
+	}
+	memory.Add(dnsWatch)
+	memory.Add(watch)
+	if integMon != nil {
+		memory.Add(integMon)
+	}
+	saveMemory := func(d state.Doc) {
+		if err := store.WriteJSONGz(memoryPath, d, 0); err != nil {
+			slog.Warn("saving the state of detections", "err", err)
+		}
+	}
+
 	integWG.Add(1)
 	go func() { defer integWG.Done(); watch.Run(ctx) }()
 	if integMon != nil {
@@ -823,7 +850,10 @@ func runMonitor(args []string) error {
 	rates := detect.NewRateMonitor(engine, *cf.rateLimit)
 	prevGlobal, _ := p.SyscallCounts()
 
-	dnsWatch := dnsnames.NewWatcher()
+	// A crash or power failure loses what detections noted since the last save.
+	memoryTick := time.NewTicker(5 * time.Minute)
+	defer memoryTick.Stop()
+	var memoryWG sync.WaitGroup
 loop:
 	for {
 		select {
@@ -907,6 +937,11 @@ loop:
 				}
 			}
 
+		case <-memoryTick.C:
+			memoryWG.Wait()
+			d := memory.Doc()
+			memoryWG.Go(func() { saveMemory(d) })
+
 		case req := <-ctlReqs:
 			if req.cmd != "stop" {
 				req.reply("error: unknown command " + strconv.Quote(req.cmd))
@@ -942,6 +977,8 @@ loop:
 	if scanner != nil {
 		scanner.Wait()
 	}
+	memoryWG.Wait()
+	saveMemory(memory.Doc())
 	engine.Close()
 	alertWG.Wait()
 	if restarting {

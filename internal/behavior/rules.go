@@ -2,7 +2,9 @@ package behavior
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -10,6 +12,7 @@ import (
 	"github.com/perch/perch/internal/detect"
 	"github.com/perch/perch/internal/event"
 	"github.com/perch/perch/internal/proc"
+	"github.com/perch/perch/internal/state"
 )
 
 // Rule metadata for the behavioural detectors.
@@ -160,6 +163,30 @@ func (r *evasionRule) once(key string, dim Dim) bool {
 	}
 	r.alerted[k] = true
 	return true
+}
+
+// StateName implements state.Part.
+func (*evasionRule) StateName() string { return "baseline-evasion" }
+
+// SaveState implements state.Part: what was reported is not reported again.
+func (r *evasionRule) SaveState() any {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Sorted(maps.Keys(r.alerted))
+}
+
+// LoadState implements state.Part.
+func (r *evasionRule) LoadState(read func(any) error, _ state.Gap) error {
+	var in []string
+	if err := read(&in); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, k := range in {
+		r.alerted[k] = true
+	}
+	return nil
 }
 
 func (r *evasionRule) finding(s Stalled, what string) *detect.Finding {

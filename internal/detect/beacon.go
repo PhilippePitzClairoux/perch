@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/perch/perch/internal/event"
+	"github.com/perch/perch/internal/state"
 )
 
 // beaconRule: a program that connects to the same public address again and
@@ -25,8 +26,13 @@ type beaconKey struct {
 }
 
 type beaconState struct {
-	times []time.Time // the last beaconCount connections
+	last  time.Time
+	gaps  []time.Duration // between the last beaconCount connections
 	fired time.Time
+	// resumed is set until the first connection after perch was restarted. The
+	// time since the one before says nothing, as perch may have missed some and
+	// the program may have been restarted too.
+	resumed bool
 }
 
 const (
@@ -63,17 +69,23 @@ func (r *beaconRule) OnNet(c *Ctx, e *event.Net) *Finding {
 		s = &beaconState{}
 		r.state[k] = s
 	}
-	if n := len(s.times); n > 0 && e.Time.Sub(s.times[n-1]) < time.Second {
-		return nil // parallel connections are one visit
-	}
-	if len(s.times) == beaconCount {
-		s.times = append(s.times[:0], s.times[1:]...)
-	}
-	s.times = append(s.times, e.Time)
-	if len(s.times) < beaconCount || !s.fired.IsZero() && e.Time.Sub(s.fired) < beaconRepeat {
+	d := e.Time.Sub(s.last)
+	if s.last.IsZero() || s.resumed || d < -time.Second { // the last: the clock was set back
+		s.last, s.resumed = e.Time, false
 		return nil
 	}
-	mean, dev := intervals(s.times)
+	if d < time.Second {
+		return nil // parallel connections are one visit
+	}
+	s.last = e.Time
+	if len(s.gaps) == beaconCount-1 {
+		s.gaps = append(s.gaps[:0], s.gaps[1:]...)
+	}
+	s.gaps = append(s.gaps, d)
+	if len(s.gaps) < beaconCount-1 || !s.fired.IsZero() && e.Time.Sub(s.fired) < beaconRepeat {
+		return nil
+	}
+	mean, dev := spread(s.gaps)
 	if mean < beaconMin || mean > beaconMax || float64(dev) > beaconJitter*float64(mean) {
 		return nil
 	}
@@ -91,23 +103,68 @@ func (r *beaconRule) OnNet(c *Ctx, e *event.Net) *Finding {
 	}
 }
 
-func intervals(t []time.Time) (mean, dev time.Duration) {
-	n := float64(len(t) - 1)
-	m := float64(t[len(t)-1].Sub(t[0])) / n
+func spread(gaps []time.Duration) (mean, dev time.Duration) {
+	n := float64(len(gaps))
+	var total time.Duration
+	for _, g := range gaps {
+		total += g
+	}
+	m := float64(total) / n
 	var sum float64
-	for i := 1; i < len(t); i++ {
-		d := float64(t[i].Sub(t[i-1])) - m
-		sum += d * d
+	for _, g := range gaps {
+		sum += (float64(g) - m) * (float64(g) - m)
 	}
 	return time.Duration(m), time.Duration(math.Sqrt(sum / n))
 }
 
 func (r *beaconRule) GC(now time.Time) {
 	for k, s := range r.state {
-		idle := now.Sub(s.times[len(s.times)-1])
+		idle := now.Sub(s.last)
 		// Forget one-off connections soon; most are.
-		if idle > beaconRepeat || len(s.times) < 3 && idle > 2*beaconMax || len(r.state) > beaconKeys/2 && idle > time.Hour {
+		if idle > beaconRepeat || len(s.gaps) < 2 && idle > 2*beaconMax || len(r.state) > beaconKeys/2 && idle > time.Hour {
 			delete(r.state, k)
 		}
 	}
+}
+
+type savedBeacon struct {
+	Exe   string          `json:"exe"`
+	UID   uint32          `json:"uid"`
+	Dst   netip.AddrPort  `json:"dst"`
+	Last  time.Time       `json:"last"`
+	Gaps  []time.Duration `json:"gaps"`
+	Fired time.Time       `json:"fired,omitzero"`
+}
+
+func (*beaconRule) StateName() string { return "beacons" }
+
+func (r *beaconRule) SaveState() any {
+	out := []savedBeacon{}
+	for k, s := range r.state {
+		// A single connection is of no use later: see resumed.
+		if len(s.gaps) > 0 {
+			out = append(out, savedBeacon{k.exe, k.uid, k.dst, s.last, s.gaps, s.fired})
+		}
+	}
+	return out
+}
+
+func (r *beaconRule) LoadState(read func(any) error, g state.Gap) error {
+	var in []savedBeacon
+	if err := read(&in); err != nil {
+		return err
+	}
+	for _, b := range in {
+		if len(r.state) >= beaconKeys {
+			break
+		}
+		if len(b.Gaps) == 0 || len(b.Gaps) >= beaconCount {
+			continue
+		}
+		r.state[beaconKey{b.Exe, b.UID, b.Dst}] = &beaconState{
+			// The time perch was away does not count as silence (see GC).
+			last: b.Last.Add(g.Away()), gaps: b.Gaps, fired: g.Past(b.Fired), resumed: true,
+		}
+	}
+	return nil
 }

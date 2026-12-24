@@ -28,6 +28,7 @@ import (
 	"github.com/perch/perch/internal/detect"
 	"github.com/perch/perch/internal/event"
 	"github.com/perch/perch/internal/scan"
+	"github.com/perch/perch/internal/state"
 )
 
 // Rule metadata.
@@ -111,6 +112,7 @@ type Monitor struct {
 	hooks      map[string]map[string]bool
 	ima        map[string]string // IMA path→last measured hash (nil = disabled/unavailable)
 	taint      uint64
+	oldTaint   uint64 // seen by earlier runs of perch
 	nonce      string
 	canarySeq  atomic.Uint64
 	canarySeen atomic.Uint64
@@ -542,6 +544,10 @@ func (m *Monitor) checkTaint() {
 	cur := readTaint()
 	added := cur &^ m.taint
 	m.taint = cur
+	m.reportTaint(cur, added, "kernel taint added: ")
+}
+
+func (m *Monitor) reportTaint(cur, added uint64, what string) {
 	if added == 0 {
 		return
 	}
@@ -550,8 +556,36 @@ func (m *Monitor) checkTaint() {
 		sev = detect.SevHigh
 	}
 	m.raise(MetaTaint, &detect.Finding{Severity: sev, Key: strconv.FormatUint(cur, 10),
-		Message: "kernel taint added: " + strings.Join(TaintNames(added), ", "),
+		Message: what + strings.Join(TaintNames(added), ", "),
 		Details: map[string]any{"tainted": cur, "added": TaintNames(added)}})
+}
+
+// StateName implements state.Part.
+func (*Monitor) StateName() string { return "kernel" }
+
+type savedKernel struct {
+	Taint uint64 `json:"taint"`
+}
+
+// SaveState implements state.Part.
+func (m *Monitor) SaveState() any {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return savedKernel{m.taint | m.oldTaint}
+}
+
+// LoadState implements state.Part. It comes after Baseline, which takes the
+// taint of a module loaded before perch for normal.
+func (m *Monitor) LoadState(read func(any) error, _ state.Gap) error {
+	var in savedKernel
+	if err := read(&in); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.oldTaint = in.Taint
+	m.reportTaint(m.taint, m.taint&^in.Taint, "kernel taint not seen when perch ran before: ")
+	return nil
 }
 
 // checkModules compares loadable modules in sysfs (those with an
