@@ -1124,3 +1124,14 @@ It would have been absurd to correct one ship's clock by the other's. But the
 chronometer in its box, kept on the time of home, was not wrong either. The
 useful thing was the difference between the two, because it told you where you
 were.
+
+## Siskin — 2026-12-23 (a short list of names)
+
+Before there was a directory for the whole network, there was one text file. A
+group at Stanford kept it: every computer's name and its number, and if you
+wanted yours in it, you got in touch and asked. Everyone else fetched a copy.
+
+It could not last, and it did not. But nearly every computer still carries a
+small file of the same kind, usually with little in it except its own name for
+itself. I find that touching: the great address book moved away long ago, and
+everybody kept the first page.
