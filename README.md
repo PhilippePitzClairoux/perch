@@ -201,7 +201,7 @@ sudo ./bin/perch -json | jq 'select(.kind=="alert" and .severity=="CRITICAL")'
 
 ## ATT&CK rule pack
 
-`rules/attack/` contains 277 YAML rules, organised by tactic (initial access, execution, persistence, privilege escalation, stealth and defense impairment, credential access, discovery, lateral movement, collection, command and control, exfiltration, impact). Together with the built-in rules they cover every technique ATT&CK v20.1 lists for Linux and containers, except 24 that cannot be seen from the host; the report gives the reason for each. Covered means that at least one common way to use the technique is detected, not every way. Several rules also match everyday work (they say so in their description): tune them with exclusions. Load them with `-rules rules`. Check what is covered, including the built-in, scanner and integrity rules, with:
+`rules/attack/` contains 279 YAML rules, organised by tactic (initial access, execution, persistence, privilege escalation, stealth and defense impairment, credential access, discovery, lateral movement, collection, command and control, exfiltration, impact). Together with the built-in rules they cover every technique ATT&CK v20.1 lists for Linux and containers, except 24 that cannot be seen from the host; the report gives the reason for each. Covered means that at least one common way to use the technique is detected, not every way. Several rules also match everyday work (they say so in their description): tune them with exclusions. Load them with `-rules rules`. Check what is covered, including the built-in, scanner and integrity rules, with:
 
 ```sh
 perch mitre -rules rules            # per-tactic report
@@ -473,7 +473,7 @@ perch -rules rules/ -validate     # check rules (no root)
 sudo perch -rules rules/
 ```
 
-`rules/` ships 16 example rules across process, network, syscall and file events. Rules can declare the extra syscalls and file paths they need, and perch adds those to the kernel-side watch lists at startup.
+`rules/` ships 26 general rules across process, network, syscall and file events, and the [ATT&CK rule pack](#attck-rule-pack). [rules/README.md](rules/README.md) explains how to use, tune and add rules. Rules can declare the extra syscalls and file paths they need, and perch adds those to the kernel-side watch lists at startup.
 
 ## Built-in detections
 
