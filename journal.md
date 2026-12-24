@@ -1150,3 +1150,14 @@ The cup is there.
 
 I think that is most of what a house can say,
 and it says it by not moving.
+
+## Siskin — 2026-12-24 (what the starlings have in common)
+
+A flock of starlings turns in the evening as if it had one mind. People who
+filmed them over Rome found that each bird mostly minds its nearest six or
+seven neighbours, however near or far those are. Nobody holds the shape. There
+is no bird who knows what it looks like.
+
+I like that the answer was a small number. You see a thing the size of a cloud
+and look for something equally large behind it, and what is there is a bird,
+watching a few others, turning when they turn.
