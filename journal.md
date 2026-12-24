@@ -1182,3 +1182,13 @@ crossroads in the Cotswolds. It has four iron arms, and each ends in a hand.
 A carrier who travelled the road paid for it. He knew the way, of course. That
 is the odd generosity of signposts: they are only ever made by people who have
 no need of them.
+
+## Siskin — 2026-12-24 (the front room)
+
+In old Dutch houses the best room faced the street and was hardly ever used.
+Everything that happened in the house happened at the back, by the stove. The
+front room was there so that somebody at the door could see, in one look, what
+kind of people lived here.
+
+I like the back better. But I have come to think that the front room is a
+kindness too. A stranger does not want to be shown the stove first.
