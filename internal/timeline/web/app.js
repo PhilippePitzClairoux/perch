@@ -198,7 +198,7 @@ function goTimeline(...filters) {
 function resetTimeline() {
   tlFilters = []; showFilters(); showQueryError(null); closeSuggestions();
   for (const id of ["q", "kind", "sev", "container"]) $(id).value = "";
-  $("hideExcl").checked = false; $("deep").checked = false;
+  $("deep").checked = false;
   resetSort("tbl");
 }
 
@@ -574,6 +574,9 @@ async function loadTimeline(whileTyping) {
   const hideExcl = $("hideExcl").checked;
   rows.classList.toggle("hide-excl", hideExcl);
   if (hideExcl && exclN) $("meta").textContent += ` · ${exclN} excluded hidden`;
+  if (hideExcl && exclN && exclN === data.records.length) {
+    const tr = el("tr"), td = el("td", "empty", "everything found is excluded — untick “hide excluded” to see it"); td.colSpan = 7; tr.appendChild(td); rows.appendChild(tr);
+  }
   loadStats();
 }
 // containerValue is the value of the container filter, and what to call it.
@@ -2524,7 +2527,7 @@ for (const id of ["kind", "sev", "container", "limit"]) $(id).addEventListener("
 $("hideExcl").addEventListener("change", loadTimeline);
 $("deep").addEventListener("change", loadTimeline);
 $("clear").addEventListener("click", () => {
-  resetTimeline(); $("limit").value = "200"; loadTimeline();
+  resetTimeline(); $("hideExcl").checked = false; $("limit").value = "200"; loadTimeline();
 });
 // Export the current (filtered) view. The server streams a file download.
 async function exportView(format) {
@@ -2800,5 +2803,72 @@ $("setRestart").addEventListener("click", async () => {
 
 $("sMin").addEventListener("change", loadSuggestions);
 $("bMin").addEventListener("change", loadBundles);
+
+// --------------------------------------------------------------- remembering
+// The filters, the order of the tables and live refresh are kept in this
+// browser for the next visit. Only what differs from the default is stored.
+const PREFS = "perch-prefs";
+const prefFields = [...document.querySelectorAll(".filters input[id], .filters select[id], #live, #interval, #sMin, #bMin, #bpagesize, #setChanged")];
+const isCheck = (e) => e.type === "checkbox";
+const prefDefault = (e) => (isCheck(e) ? e.defaultChecked : e.options ? ([...e.options].find((o) => o.defaultSelected) || e.options[0]).value : e.defaultValue);
+const madeOptions = { container: "containerList", buser: "buser", bbrowser: "bbrowser" }; // choices that are only known once data arrives
+function readPrefs() {
+  const p = {};
+  for (const e of prefFields) {
+    const v = isCheck(e) ? e.checked : e.value;
+    if (v !== prefDefault(e)) p[e.id] = v;
+  }
+  const chosen = $("container").selectedOptions[0];
+  if (p.container && chosen) p.containerLabel = chosen.textContent;
+  if (tlFilters.length) p.filters = tlFilters;
+  for (const [id, { by, def, ths }] of Object.entries(sorts))
+    if (by && !(def && by.i === def.i && by.desc === def.desc)) p["sort " + id] = [ths[by.i].textContent, by.desc];
+  return p;
+}
+function storedPrefs() {
+  try { const p = JSON.parse(localStorage.getItem(PREFS)); return p && typeof p === "object" ? p : {}; } catch { return {}; }
+}
+let lastPrefs = {};
+// savePrefs stores only what changed here, so that two tabs do not undo each
+// other's choices.
+function savePrefs() {
+  const now = JSON.parse(JSON.stringify(readPrefs())), all = storedPrefs();
+  let changed = false;
+  for (const k of new Set([...Object.keys(now), ...Object.keys(lastPrefs)])) {
+    if (JSON.stringify(now[k]) === JSON.stringify(lastPrefs[k])) continue;
+    changed = true;
+    if (k in now) all[k] = now[k]; else delete all[k];
+  }
+  lastPrefs = now;
+  if (changed) try { localStorage.setItem(PREFS, JSON.stringify(all)); } catch { /* it lasts until the page closes */ }
+}
+function restorePrefs() {
+  const p = storedPrefs();
+  for (const e of prefFields) {
+    const v = p[e.id];
+    if (isCheck(e)) { e.checked = typeof v === "boolean" ? v : prefDefault(e); continue; }
+    e.value = prefDefault(e);
+    if (typeof v !== "string") continue;
+    if (e.options && ![...e.options].some((o) => o.value === v)) {
+      if (!madeOptions[e.id]) continue; // a choice that no longer exists
+      const o = el("option", null, e.id === "container" ? String(p.containerLabel || v) : v); o.value = v;
+      $(madeOptions[e.id]).appendChild(o);
+    }
+    e.value = v;
+  }
+  if (Array.isArray(p.filters)) tlFilters = p.filters.filter((f) => f && (f.query || !blank(f.value)));
+  showFilters();
+  for (const [id, s] of Object.entries(sorts)) {
+    const [name, desc] = Array.isArray(p["sort " + id]) ? p["sort " + id] : [];
+    const i = s.ths.findIndex((th) => th.textContent === name);
+    if (i >= 0 && s.cols[i]) { s.by = { i, desc: !!desc }; showSort(s); }
+  }
+  setLive();
+  lastPrefs = JSON.parse(JSON.stringify(readPrefs()));
+}
+restorePrefs();
+// Everything that changes them starts with one of these; look once it is done.
+for (const ev of ["input", "change", "click", "keydown", "mousedown"]) window.addEventListener(ev, () => setTimeout(savePrefs), true);
+window.addEventListener("pagehide", savePrefs);
 
 Promise.resolve(setView(pageOfAddress(), true)).then(loadAttention);
