@@ -238,8 +238,11 @@ type handler struct {
 
 // bind returns r's handler for events of type t: the typed method if r has
 // one, falling back to OnEvent when that returns nil. fn is nil if r does
-// not handle t at all.
+// not handle t at all, which a rule with OnEvent can tell with Handles.
 func bind(r Rule, t event.Type) handler {
+	if h, ok := r.(interface{ Handles(event.Type) bool }); ok && !h.Handles(t) {
+		return handler{}
+	}
 	var typed func(*Ctx, event.Event) *Finding
 	switch t {
 	case event.TypeExec:

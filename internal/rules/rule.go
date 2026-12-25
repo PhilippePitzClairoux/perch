@@ -297,9 +297,13 @@ func Compile(s Spec) (*Rule, error) {
 	return r, nil
 }
 
+// Handles reports whether r can match events of type t, so that the engine does
+// not ask hundreds of rules about each event in vain.
+func (r *Rule) Handles(t event.Type) bool { return len(r.types) == 0 || slices.Contains(r.types, t) }
+
 // OnEvent implements detect.AnyRule.
 func (r *Rule) OnEvent(c *detect.Ctx, ev event.Event) *detect.Finding {
-	if len(r.types) > 0 && !slices.Contains(r.types, ev.Hdr().Type) {
+	if !r.Handles(ev.Hdr().Type) {
 		return nil
 	}
 	if f, ok := ev.(*event.File); ok && len(r.scope) > 0 && !r.inScope(f) {

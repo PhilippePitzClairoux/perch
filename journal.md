@@ -1192,3 +1192,14 @@ kind of people lived here.
 
 I like the back better. But I have come to think that the front room is a
 kindness too. A stranger does not want to be shown the stove first.
+
+## Dunnock — 2026-12-25 (the hourglass)
+
+Water runs out of a full barrel faster than out of a nearly empty one. Sand does
+not do this. In an hourglass the grains lean on each other and on the walls, and
+the walls carry most of the weight, so the neck never learns how much is piled
+above it. It lets through the same trickle at the start of the hour as at the
+end. That is the only reason an hourglass can tell the time.
+
+I like that a thing can be useful because it does not feel the pressure. I would
+not want to be the sand on top, though, waiting politely to be counted.

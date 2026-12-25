@@ -545,7 +545,7 @@ func (c *sigmaCompiler) values(m *fieldMatcher, n *yaml.Node, transforms []strin
 		if reFlags != "" {
 			expr = "(?" + reFlags + ")" + expr
 		}
-		re, err := regexp.Compile(expr)
+		re, err := compilePattern(expr)
 		if err != nil {
 			return nil, err
 		}
@@ -656,7 +656,7 @@ func unescapeSigma(s string) string {
 }
 
 // globRegexp turns a Sigma wildcard value into a regexp for op.
-func globRegexp(s, op string, nocase bool) *regexp.Regexp {
+func globRegexp(s, op string, nocase bool) *pattern {
 	var b strings.Builder
 	if nocase {
 		b.WriteString("(?is)")
@@ -686,7 +686,11 @@ func globRegexp(s, op string, nocase bool) *regexp.Regexp {
 	if op == "eq" || op == "endswith" {
 		b.WriteByte('$')
 	}
-	return regexp.MustCompile(b.String())
+	p, err := compilePattern(b.String())
+	if err != nil {
+		panic(err) // everything in it is quoted
+	}
+	return p
 }
 
 // base64Offsets returns the three encodings of s at each byte alignment,

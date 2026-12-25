@@ -44,9 +44,49 @@ func TestBatch(t *testing.T) {
 	if n := onDisk(t, l); n != 4 {
 		t.Errorf("%d saved, want 4 until the batch is full", n)
 	}
-	appendN(t, l, 1, false)
-	if n := onDisk(t, l); n != 4+maxBatch {
-		t.Errorf("%d saved, want %d", n, 4+maxBatch)
+	appendN(t, l, 1, false) // saved in the background, long before the delay is over
+	waitOnDisk(t, l, 4+maxBatch)
+}
+
+func waitOnDisk(t *testing.T, l *Log, want int) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); onDisk(t, l) != want; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("%d saved, want %d", onDisk(t, l), want)
+		}
+	}
+}
+
+// While the database is busy, records are taken without waiting, until the queue
+// is full. Then Append waits, and nothing is lost or reordered.
+func TestBatchBusy(t *testing.T) {
+	l := openTestLog(t, LogConfig{BatchDelay: time.Hour})
+	l.mu.Lock() // as evictLocked does, for long
+	added := make(chan struct{})
+	go func() {
+		appendN(t, l, maxPending-1, false)
+		close(added)
+	}()
+	select {
+	case <-added:
+	case <-time.After(10 * time.Second):
+		l.mu.Unlock()
+		t.Fatal("Append waits for the database")
+	}
+	full := make(chan struct{})
+	go func() {
+		appendN(t, l, 1, false)
+		close(full)
+	}()
+	select {
+	case <-full:
+		t.Error("a full queue took one more without waiting")
+	case <-time.After(50 * time.Millisecond):
+	}
+	l.mu.Unlock()
+	<-full
+	if err := l.Flush(); err != nil || l.Live() != maxPending || l.MaxSeq() != maxPending {
+		t.Errorf("%v, %d saved up to %d, want %d", err, l.Live(), l.MaxSeq(), maxPending)
 	}
 }
 
@@ -54,11 +94,7 @@ func TestBatchDelay(t *testing.T) {
 	l := openTestLog(t, LogConfig{BatchDelay: 20 * time.Millisecond})
 	for want := 2; want <= 4; want += 2 { // the timer has to work again
 		appendN(t, l, 2, false)
-		for end := time.Now().Add(5 * time.Second); onDisk(t, l) != want; time.Sleep(5 * time.Millisecond) {
-			if time.Now().After(end) {
-				t.Fatalf("%d saved, want %d", onDisk(t, l), want)
-			}
-		}
+		waitOnDisk(t, l, want)
 	}
 }
 
@@ -111,7 +147,7 @@ func TestBatchFailure(t *testing.T) {
 	for range maxPending - 1 {
 		l.Append(ev)
 	}
-	if n := len(l.pending); n != maxPending {
+	if n := len(l.queue.pending); n != maxPending {
 		t.Errorf("%d kept, want %d", n, maxPending)
 	}
 	if err := l.Append(ev); err == nil {

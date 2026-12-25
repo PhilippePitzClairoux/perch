@@ -144,6 +144,11 @@ type Probe struct {
 	LSMHooks, TraceHooks int
 }
 
+// ringSize is the size of the ring buffer in bytes, a power of two. It has to hold
+// what happens while perch is busy, such as thousands of program starts in a
+// build: each takes about 1.4 KiB.
+const ringSize = 64 << 20
+
 // Load loads and attaches all eBPF programs.
 func Load(cfg Config) (*Probe, error) {
 	if err := rlimit.RemoveMemlock(); err != nil {
@@ -158,6 +163,8 @@ func Load(cfg Config) (*Probe, error) {
 	if err := setCommon(spec, true); err != nil {
 		return nil, err
 	}
+
+	spec.Maps["events"].MaxEntries = ringSize
 
 	p := &Probe{bootTime: BootTime(), dns: dnsnames.NewTracker()}
 	core := spec.Copy()

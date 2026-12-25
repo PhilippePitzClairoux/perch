@@ -3,7 +3,6 @@ package rules
 import (
 	"fmt"
 	"net/netip"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,11 +33,11 @@ type value struct {
 	isNum bool
 	b     bool
 	isB   bool
-	re    *regexp.Regexp
+	re    *pattern
 	pfx   netip.Prefix
 	// glob, when set, replaces the string comparison of eq/contains/
 	// startswith/endswith (Sigma values with * and ? wildcards).
-	glob *regexp.Regexp
+	glob *pattern
 }
 
 // selection is an OR of AND-groups: a mapping is one group, a list of
@@ -200,7 +199,7 @@ func compileValue(m *fieldMatcher, n *yaml.Node) (value, error) {
 		if m.nocase {
 			expr = "(?i)" + expr
 		}
-		re, err := regexp.Compile(expr)
+		re, err := compilePattern(expr)
 		if err != nil {
 			return v, err
 		}

@@ -145,18 +145,12 @@ type Log struct {
 	con     *sql.DB // lazily-opened read-only handle for the SQL console (value-size clamped)
 	conErr  error
 
-	pending []Event   // not saved yet, see batch.go
-	waiting bool      // a timer will save them
-	retryAt time.Time // no more tries before this, after a failure
-	failed  error     // from the timer, for the next Append to return
+	queue queue // not saved yet, see batch.go
 
 	sinceEvict int
 	lastEvict  time.Time
 	counts     map[Group]int64 // of the live rows
 	archived   int64           // rows moved to archives (for Records total)
-
-	autoSeq  uint64 // next seq for callers that pass Seq==0 (e.g. attest)
-	autoInit bool
 }
 
 // writeDSN opens the live database for writing, in WAL mode with incremental
@@ -211,6 +205,10 @@ func openLog(dir string, cfg LogConfig) (*Log, error) {
 		db.Close()
 		return nil, err
 	}
+	var m sql.NullInt64
+	l.db.QueryRow(`SELECT max(seq) FROM events`).Scan(&m)
+	// archived rows may hold higher seqs; keep the counter ahead
+	l.queue.autoSeq = uint64(m.Int64) + uint64(max(l.archived, 0))
 	return l, nil
 }
 
@@ -279,28 +277,7 @@ func (l *Log) Append(e Event) error {
 	if l == nil {
 		return nil
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.db == nil {
-		return nil
-	}
-	if !l.autoInit {
-		var m sql.NullInt64
-		l.db.QueryRow(`SELECT max(seq) FROM events`).Scan(&m)
-		l.autoSeq = uint64(m.Int64)
-		if l.archived > 0 {
-			// archived rows may hold higher seqs; keep the counter ahead
-			l.autoSeq += uint64(l.archived)
-		}
-		l.autoInit = true
-	}
-	if e.Seq == 0 {
-		l.autoSeq++
-		e.Seq = l.autoSeq
-	} else if e.Seq > l.autoSeq {
-		l.autoSeq = e.Seq
-	}
-	return l.addLocked(e)
+	return l.add(e)
 }
 
 // Scan yields every record's raw bytes, newest-first or oldest-first, walking
@@ -433,6 +410,9 @@ func (l *Log) Close() error {
 	if l.db == nil {
 		return nil
 	}
+	l.queue.mu.Lock()
+	l.queue.closed = true
+	l.queue.mu.Unlock()
 	unsaved := l.flushLocked()
 	l.saveCounts()
 	l.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)

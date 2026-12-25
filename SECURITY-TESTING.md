@@ -103,11 +103,28 @@ monitor raises `SENSOR_EVENTS_DROPPED` (HIGH) when it grows between intervals.
 Code: `bpf/common.h`, `bpf/perch.bpf.c`, `bpf/enforce.bpf.c`,
 `internal/probe/drops.go`, `internal/integrity/integrity.go` (`checkDrops`).
 
-**Verification.** The counter is wired and readable (two `ringbuf_drops` maps
-visible via `bpftool`). A ~960k-exec flood produced **0** drops — the 16 MB
-buffer and fast userspace drain absorbed it, i.e. no false positives under
-realistic load. The alert path itself is covered by `TestCheckDrops`
-(baseline → growth fires once → no re-fire without new growth).
+**Verification.** `TestCheckDrops` covers the alert path (baseline → growth
+fires once → no re-fire without new growth). An earlier version of this section
+reported 0 drops in a ~960k-exec flood. That did not hold: with the full rule
+pack and recording on, floods of short-lived programs did overflow the buffer.
+
+**Follow-up (2026-12-25).** All events pass through one goroutine, which was too
+slow for two reasons: it ran hundreds of regular expressions per event, and it
+waited for the database, up to 1.4 s while old records were deleted. Now
+expressions are skipped when the literal text they need is absent
+(`internal/rules/pattern.go`), rules only see event types they can match,
+records are saved in the background (`internal/store/batch.go`), and the ring
+buffer holds 64 MiB instead of 16. Lost events with 12 processes starting
+`/bin/true` in a loop, on 12 CPUs, with the shipped rules, a 100 MB database
+limit and no Sigma rules:
+
+| flood | before | after |
+|---|---|---|
+| 36,000 starts (108,000 events) in 3.3 s | 42,038 | 0 |
+| 144,000 starts (432,000 events) in 13 s | 279,966 | 99,967 |
+
+A long enough flood still overflows the buffer, and `SENSOR_EVENTS_DROPPED`
+then reports it.
 
 ### 2.4 Unbounded intel-feed ingestion / SSRF on redirects — **FIXED**
 
@@ -169,9 +186,6 @@ go generate ./internal/probe/...   # BPF objects regenerated
   booted without the BPF LSM, and one with SELinux or AppArmor active.
 - A process that execs and exits before its image scan completes evades an
   active kill, but is still logged (inherent to async response).
-- Forcing a real ring-buffer overflow to observe `SENSOR_EVENTS_DROPPED` in the
-  wild requires an event rate above the userspace drain rate; the alert path is
-  therefore validated by unit test rather than a live overflow.
 
 ## 5. Web-GUI pentest (OWASP Top 10, 2026-12-21)
 
