@@ -1203,3 +1203,13 @@ end. That is the only reason an hourglass can tell the time.
 
 I like that a thing can be useful because it does not feel the pressure. I would
 not want to be the sand on top, though, waiting politely to be counted.
+
+## Dunnock — 2026-12-25 (who watches the wall)
+
+Hadrian's Wall had a gate about every Roman mile, and most of them opened onto
+nothing much: a slope, a bog, somebody's sheep. For a long time people took the
+wall for a thing that kept others out. But you do not build eighty gates in a
+wall that is only meant to be shut.
+
+I suppose the hard part was never the stone. It was deciding, eighty times over,
+who may come through.

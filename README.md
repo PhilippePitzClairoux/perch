@@ -188,5 +188,6 @@ On disk, the settings are in `/etc/perch/perch.yml`. Everything else is in `/var
 | [rules/README.md](rules/README.md) | the shipped rules: how to use, tune and add them |
 | [RULES.md](RULES.md) | the rule language |
 | [SECURITY-TESTING.md](SECURITY-TESTING.md) | attacks tried against perch, and what was fixed |
+| [docs/kernel-module.md](docs/kernel-module.md) | whether a kernel module would help against rootkits |
 
 To work on perch, start with the [map of the source code](docs/reference.md#layout) and [how to add a rule](docs/reference.md#adding-a-rule). `make test` runs the tests.
