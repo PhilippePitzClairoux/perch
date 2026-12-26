@@ -33,11 +33,18 @@ No tracefs or debugfs is needed: tracepoints are attached as BTF raw tracepoints
 ```sh
 make vmlinux     # once per kernel (CO-RE makes the binary portable afterwards)
 make build       # go generate (clang → BPF object + Go bindings) + go build
-sudo ./scripts/install.sh   # or: make install
-sudo perch
+sudo ./scripts/install.sh   # or: make install; also starts perch as a service
 ```
 
-`scripts/install.sh` installs the binary to `/usr/local/bin/perch`, creates `/var/lib/perch` with its directories, copies the shipped rules, the YARA rules and the SigmaHQ Linux rules there (from `sigma/sigma`, or downloaded if that clone is absent), and creates `/etc/perch/perch.yml`. Add `--clamav` to download the ClamAV signatures too, `--no-sigma` to leave Sigma out. To upgrade, stop perch (`sudo perch stop`) and run it again: your configuration, data and own rules stay, and a shipped rule you edited is kept as `FILE.bak`.
+`scripts/install.sh` installs the binary to `/usr/local/bin/perch`, creates `/var/lib/perch` with its directories, copies the shipped rules, the YARA rules and the SigmaHQ Linux rules there (from `sigma/sigma`, or downloaded if that clone is absent), and creates `/etc/perch/perch.yml`. Add `--clamav` to download the ClamAV signatures too, `--no-sigma` to leave Sigma out. To upgrade, run it again: your configuration, data and own rules stay, and a shipped rule you edited is kept as `FILE.bak`.
+
+**Service.** On a computer with systemd the script also installs `/etc/systemd/system/perch.service`, enables it and starts it. If perch does not keep running for a few seconds, the script shows its last messages and fails.
+
+- An upgrade stops the service, replaces the unit, and starts it again, also when the upgrade fails halfway. If you disabled the service and it is not running, it stays off. A perch you started by hand has to be stopped first (`sudo perch stop`).
+- systemd restarts perch 5 seconds after a crash or a kill, as often as needed. It does not after `perch stop` or `systemctl stop`; use `sudo systemctl start perch` to start it again.
+- Your own changes belong in a drop-in (`sudo systemctl edit perch`), because the unit file is replaced on upgrades.
+- The web console accepts the password of whoever ran the script with `sudo`, noted in `perch.service.d/console.conf`. `gui-user` in `perch.yml` takes precedence.
+- `--no-start` installs without starting, `--no-service` leaves systemd alone. With `DESTDIR`, the unit is only copied.
 
 To run without installing: `sudo ./bin/perch run -config '' -rules rules`.
 
@@ -531,7 +538,7 @@ internal/event            Go event types
 internal/localauth        sign-in to the web console for the user who started perch, through PAM (libpam loaded at run time)
 internal/proc             process table (ancestry, per-process correlation state, PID-reuse-safe)
 internal/container        which container a process runs in (cgroup, then ancestry; names from the engine), and files as it sees them
-internal/detect           engine, built-in Go rules, syscall-rate monitor
+internal/detect           engine (YAML and Sigma rules on several goroutines, alerts in event order), built-in Go rules, syscall-rate monitor
 internal/rules            YAML rule loader, matcher, condition parser, thresholds, Sigma import
 internal/mitre            ATT&CK Linux technique catalog, coverage report, Navigator layers
 internal/intel            IoC store, STIX/MISP/OTX/text parsers, OTX client, feed manager, intel rules

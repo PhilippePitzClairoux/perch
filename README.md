@@ -72,13 +72,14 @@ You need Linux 5.8 or later on x86_64, with BTF (the file `/sys/kernel/btf/vmlin
 ```sh
 sudo apt install golang clang llvm libbpf-dev bpftool libyara-dev pkg-config   # Go 1.25 or later
 make vmlinux build
-make install     # asks for your password
-sudo perch
+make install     # asks for your password, installs perch as a service and starts it
 ```
 
 Then open <http://perch.local:7117> on the same computer and sign in with your system password.
 
-The first start creates `/etc/perch/perch.yml` with recommended settings. **They include reading the browsing history of the computer's users**; set `browser: false` if you don't want that. `sudo perch stop` stops perch.
+This creates `/etc/perch/perch.yml` with recommended settings. **They include reading the browsing history of the computer's users.** If you don't want that, install with `sudo scripts/install.sh --no-start`, set `browser: false` in that file, and then run `sudo systemctl start perch`.
+
+perch now starts with the computer. `sudo systemctl stop perch` stops it until the next start, `sudo systemctl disable --now perch` for good, and `journalctl -u perch` shows its messages. To upgrade, run `make build install` again. Without systemd, start it yourself with `sudo perch`.
 
 To try it without installing, with alerts in the terminal:
 
@@ -97,7 +98,7 @@ An event takes this path:
 2. **Transfer.** What remains goes to the perch program through a ring buffer, a fast queue shared by kernel and program. If it ever overflows, perch reports the gap.
 3. **Context.** perch adds what the kernel event lacks: the parent processes, the container, and the names an address was looked up by.
 4. **Recording.** The event is written to the timeline.
-5. **Rules.** Built-in, YAML, Sigma, threat intelligence and baseline rules all look at the event. Some match it alone; others count or compare over time.
+5. **Rules.** Built-in, YAML, Sigma, threat intelligence and baseline rules all look at the event. Some match it alone; others count or compare over time. The YAML and Sigma rules, which are by far the most, are compared on several processor cores at once, but results are counted and reported in the order of the events.
 6. **Scan.** If a program was started, its file is scanned in the background. The result can raise alerts too.
 7. **Alert.** Repeats within a minute are dropped. An alert that matches an exclusion is recorded and marked, and goes no further.
 8. **Response.** If enabled, perch acts on what is left. Blocking is done by a second set of eBPF programs, which make the kernel itself refuse to run the file.

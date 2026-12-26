@@ -1223,3 +1223,12 @@ mostly holds the pages.
 Rowers know the other half of it. Eight people in a boat are not eight times as
 fast as one; they are a good deal less than twice as fast. The rest goes into
 the water, and into keeping time.
+
+## Dunnock — 2026-12-25 (the queue at the bakery)
+
+In a bakery, forty people who all want the same loaf are one question asked forty
+times. The baker needs to look in the oven once. What takes the time is that each
+of them expects to be served as if they had come alone, and they are right to.
+
+It is Christmas, and somewhere a real baker is asleep, having got up at three for
+weeks. The first loaf of tomorrow does not know that anyone was waiting for it.

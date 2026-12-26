@@ -1,0 +1,24 @@
+# Installed by scripts/install.sh, which replaces this file on every upgrade.
+# To change something, run: sudo systemctl edit perch
+[Unit]
+Description=perch security monitor
+Documentation=file:/etc/perch/perch.yml
+After=local-fs.target
+# Always try again: a monitor that gives up is what an attacker wants.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/perch
+# Not after "perch stop" or "systemctl stop", which end it normally.
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=60
+# The last to be killed when memory runs out.
+OOMScoreAdjust=-900
+LimitNOFILE=65536
+# Kernels before 5.11 count eBPF maps as locked memory.
+LimitMEMLOCK=infinity
+
+[Install]
+WantedBy=multi-user.target

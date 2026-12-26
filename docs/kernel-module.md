@@ -73,8 +73,8 @@ Therefore:
    signing. *Largest gain, since it acts before the attacker is in ring 0.*
 2. **Outlive the process.** Pin the enforcement programs, protect the pins, and
    take them over at the next start. `perch stop` has to remove them, and there
-   must be a way out if perch no longer starts. Add a systemd unit with automatic
-   restart, and optional watchdog support.
+   must be a way out if perch no longer starts. Add optional watchdog support to
+   the systemd unit, which already restarts perch after a crash or a kill.
 3. **Look past `/proc`.** Compare processes and modules using eBPF iterators, and
    check kernel code and hooks against a baseline. Kernel features that patch code
    while running (ftrace, static keys, live patches) need care to avoid false
