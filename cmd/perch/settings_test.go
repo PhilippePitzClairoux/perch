@@ -66,6 +66,13 @@ func TestLoadSettings(t *testing.T) {
 		t.Errorf("missing rule path: rules=%q notices=%q", *o.rules.ruleFiles, s.notices)
 	}
 
+	os.WriteFile(path, []byte("timeline-addr: 0.0.0.0:99\n"), 0o600)
+	if s, o, err := load(t, "-config", path); err != nil || *o.timeline.addr != "127.0.0.1:99" || len(s.notices) != 1 {
+		t.Errorf("an address of all networks: %v", err)
+	} else if s.checkFile([]byte("timeline-addr: 0.0.0.0:99\n")) == nil {
+		t.Error("it can be set again")
+	}
+
 	for content, want := range map[string]string{
 		"gui: maybe\n": "gui", "nonsense: 1\n": "nonsense", "validate: true\n": "validate",
 		"integrity-interval: 0s\n": "integrity-interval", "respond: [explode]\n": "explode", "gui-user: no such user\n": "gui-user", "gui-name: a b\n": "gui-name",

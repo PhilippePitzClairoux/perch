@@ -40,7 +40,7 @@ var settingGroups = []struct {
 	{"Threat intelligence", []string{"intel", "intel-url", "intel-refresh", "otx-key-file", "otx-days"}},
 	{"Vulnerabilities", []string{"vuln-scan", "vuln-scan-host", "vuln-interval", "vuln-native", "vuln-allow-pull", "vuln-compose-root", "trivy-path"}},
 	{"Behaviour baselines", []string{"behavior", "behavior-min-obs", "behavior-min-age", "behavior-stall-span", "behavior-state"}},
-	{"Web console", []string{"gui", "gui-auth", "gui-user", "gui-name", "timeline-addr"}},
+	{"Web console", []string{"gui", "gui-auth", "gui-user", "gui-name", "gui-tls", "gui-trust", "timeline-addr"}},
 	{"Timeline storage", []string{"timeline", "timeline-max", "timeline-keep-bytes", "timeline-segment-size", "timeline-max-age", "timeline-archive",
 		"timeline-dir", "timeline-file", "timeline-compress", "timeline-max-size"}},
 	{"Heartbeat", []string{"attest", "attest-interval", "attest-seed-file", "attest-syslog", "attest-syslog-insecure"}},
@@ -172,9 +172,11 @@ func (o *runFlags) check() error {
 		}
 	}
 	if a := *o.timeline.addr; a != "" {
-		_, port, err := net.SplitHostPort(a)
+		host, port, err := net.SplitHostPort(a)
 		if n, e := strconv.Atoi(port); err != nil || e != nil || n < 0 || n > 65535 {
 			bad("timeline-addr", "expected host:port, such as 127.0.0.1:7117")
+		} else if host != "127.0.0.1" && host != "localhost" {
+			bad("timeline-addr", "the web console can only be on 127.0.0.1, not on %q", host)
 		}
 	}
 	if u := *o.timeline.guiUser; u != "" {
@@ -258,7 +260,19 @@ func loadSettings(fset *flag.FlagSet, o *runFlags) (*settings, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := s.checkFile(raw); err != nil {
+	checked := raw
+	// Earlier versions could be reached from other computers. A setting for that
+	// must not keep the monitor from starting after an upgrade.
+	if host, port, err := net.SplitHostPort(values["timeline-addr"]); err == nil && host != "127.0.0.1" && host != "localhost" && !s.explicit["timeline-addr"] {
+		here := "127.0.0.1:" + port
+		s.notices = append(s.notices, "timeline-addr: the web console can only be on 127.0.0.1; using "+here+" instead of "+values["timeline-addr"])
+		values["timeline-addr"] = here
+		doc.Set("timeline-addr", here, config.String)
+		if checked, err = doc.Bytes(); err != nil {
+			return nil, err
+		}
+	}
+	if err := s.checkFile(checked); err != nil {
 		return nil, fmt.Errorf("configuration %s:\n%w", path, err)
 	}
 	if err := applyValues(fset, values, s.explicit); err != nil {

@@ -1277,3 +1277,14 @@ counting, before you are any use as a judge of knocking.
 
 And even then: first call out what you would do, and only later start doing it.
 It is surprising how often the sentence sounds wrong once it is said aloud.
+
+## Dunnock — 2026-12-25 (a letter to the neighbours)
+
+There are two ways to be believed at the door. You can bring a letter from
+somebody important, or the people inside can already know your face.
+
+The first is grander. But a person who can write such letters can write them for
+anyone, and then you have to guard the pen for the rest of your life.
+
+The second only ever works at one door. I have come to think of that as the good
+part. If somebody steals my face, all they get is my kitchen.

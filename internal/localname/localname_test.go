@@ -58,12 +58,3 @@ func TestCheck(t *testing.T) {
 		}
 	}
 }
-
-func TestAddress(t *testing.T) {
-	for host, want := range map[string]string{"": "127.0.0.1", "localhost": "127.0.0.1", "0.0.0.0": "127.0.0.1", "::": "127.0.0.1",
-		"::1": "::1", "10.0.0.5": "10.0.0.5", "some.host": "<nil>"} {
-		if got := Address(host).String(); got != want {
-			t.Errorf("%q: %s, want %s", host, got, want)
-		}
-	}
-}

@@ -36,16 +36,6 @@ func Check(name string) error {
 	return nil
 }
 
-// Address returns the IP address at which this computer reaches a server bound
-// to host, or nil if host is itself a name.
-func Address(host string) net.IP {
-	ip := net.ParseIP(host)
-	if host == "" || strings.EqualFold(host, "localhost") || ip != nil && ip.IsUnspecified() {
-		return net.IPv4(127, 0, 0, 1)
-	}
-	return ip
-}
-
 // Set makes name lead to ip in the hosts file, replacing the name set before.
 // An empty name only removes that one. A name that somebody else gave to
 // another address is left alone and is an error.

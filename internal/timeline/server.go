@@ -3,6 +3,7 @@ package timeline
 import (
 	"cmp"
 	"context"
+	"crypto/tls"
 	"embed"
 	"encoding/csv"
 	"encoding/json"
@@ -37,6 +38,7 @@ var webFS embed.FS
 // Options configures optional, write-capable features of the server.
 type Options struct {
 	Name           string           // host name that leads to this server, besides its address (optional)
+	Cert           *tls.Certificate // serve HTTPS with it; nil means HTTP
 	ExclusionsPath string           // enables the exclusion-management API when non-empty
 	TimelinePath   string           // timeline NDJSON path, mined for exclusion suggestions
 	DismissedPath  string           // cleared-suggestions store (default <exclusions-dir>/suggest-dismissed.json)
@@ -168,7 +170,7 @@ func NewServer(store *Store, addr string, opt Options) *Server {
 		handler = gate.require(mux)
 	}
 	s := &Server{store: store, addr: addr, opt: opt, gate: gate, startedAt: time.Now(), srv: &http.Server{
-		Handler:           secure(handler, hostAllower(addr, opt.Name)),
+		Handler:           secure(handler, hostAllower(opt.Name)),
 		ReadHeaderTimeout: 10 * time.Second,
 	}}
 	// Show the last inventory immediately after a restart; it refreshes on the
@@ -265,44 +267,21 @@ func secure(h http.Handler, hostOK func(string) bool) http.Handler {
 }
 
 // hostAllower returns a predicate that accepts a request Host only when it
-// names the loopback interface we serve (or the exact host we were explicitly
-// bound to, for an operator who opted out of loopback), or is ownName, if set.
-// This is the anti-DNS-rebinding check: a rebound request arrives with the
-// attacker's domain in Host. ownName must be fixed in the hosts file, or an
-// attacker on the network could answer for it.
-func hostAllower(addr, ownName string) func(string) bool {
-	bindHost, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		bindHost = addr
-	}
-	// A wildcard bind cannot be pinned to one name; the operator was already
-	// warned that such a bind is unauthenticated, so do not also break it.
-	if ip := net.ParseIP(bindHost); ip != nil && ip.IsUnspecified() {
-		return func(string) bool { return true }
-	}
-	bindLoopback := bindHost == "" || bindHost == "localhost"
-	if ip := net.ParseIP(bindHost); ip != nil && ip.IsLoopback() {
-		bindLoopback = true
-	}
+// names this computer, or is ownName, if set. This is the anti-DNS-rebinding
+// check: a rebound request arrives with the attacker's domain in Host. ownName
+// must be fixed in the hosts file, or an attacker on the network could answer
+// for it.
+func hostAllower(ownName string) func(string) bool {
 	return func(h string) bool {
 		name := h
 		if hh, _, e := net.SplitHostPort(h); e == nil {
 			name = hh
 		}
-		if name == "" { // HTTP/1.0 request without a Host header
-			return true
+		if name == "" || strings.EqualFold(name, "localhost") || ownName != "" && strings.EqualFold(name, ownName) {
+			return true // empty: a HTTP/1.0 request without a Host header
 		}
-		if ownName != "" && strings.EqualFold(name, ownName) {
-			return true
-		}
-		if bindLoopback {
-			if strings.EqualFold(name, "localhost") {
-				return true
-			}
-			ip := net.ParseIP(name)
-			return ip != nil && ip.IsLoopback()
-		}
-		return strings.EqualFold(name, bindHost)
+		ip := net.ParseIP(name)
+		return ip != nil && ip.IsLoopback()
 	}
 }
 
@@ -318,7 +297,7 @@ func sameOrigin(origin, host string) bool {
 // Start begins serving in a goroutine and stops when ctx is cancelled.
 // It returns the resolved address (useful when addr uses :0).
 func (s *Server) Start(ctx context.Context) (string, error) {
-	ln, err := net.Listen("tcp", s.addr)
+	ln, err := listen(s.addr)
 	if err != nil {
 		return "", err
 	}
@@ -329,9 +308,14 @@ func (s *Server) Start(ctx context.Context) (string, error) {
 		s.srv.Shutdown(sh)
 	}()
 	go func() {
-		if err := s.srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			// Serve errors are non-fatal to the monitor.
-			_ = err
+		var err error
+		if s.opt.Cert != nil {
+			err = serveTLS(s.srv, ln, s.opt.Cert, hostAllower(s.opt.Name))
+		} else {
+			err = s.srv.Serve(ln)
+		}
+		if !errors.Is(err, http.ErrServerClosed) && ctx.Err() == nil {
+			slog.Error("the web console stopped", "err", err)
 		}
 	}()
 	if s.opt.VulnScan {

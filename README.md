@@ -76,7 +76,7 @@ make vmlinux build
 make install     # asks for your password, installs perch as a service and starts it
 ```
 
-Then open <http://perch.local:7117> on the same computer and sign in with your system password.
+Then open <https://perch.local:7117> on the same computer and sign in with your system password. perch makes its own certificate and adds it to the trust store of the system. Browsers on Linux have a list of their own and warn until you [add it there once](docs/reference.md#timeline-and-web-gui).
 
 This creates `/etc/perch/perch.yml` with recommended settings. **They include reading the browsing history of the computer's users.** If you don't want that, install with `sudo scripts/install.sh --no-start`, set `browser: false` in that file, and then run `sudo systemctl start perch`.
 

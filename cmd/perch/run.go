@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"flag"
 	"fmt"
@@ -38,6 +39,7 @@ import (
 	"github.com/perch/perch/internal/integrity"
 	"github.com/perch/perch/internal/intel"
 	"github.com/perch/perch/internal/localauth"
+	"github.com/perch/perch/internal/localcert"
 	"github.com/perch/perch/internal/localname"
 	"github.com/perch/perch/internal/netmon"
 	"github.com/perch/perch/internal/output"
@@ -671,15 +673,6 @@ func runMonitor(args []string) error {
 			file = cfg.Dir
 		}
 		if guiOn && *tf.addr != "" {
-			if host, _, e := net.SplitHostPort(*tf.addr); e == nil {
-				if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
-					msg := "web console is not bound to loopback: your system password and host telemetry cross the network unencrypted"
-					if !*tf.guiAuth {
-						msg = "web console is not bound to loopback; it exposes sensitive host telemetry with no authentication"
-					}
-					slog.Warn(msg, "addr", *tf.addr)
-				}
-			}
 			var auth timeline.Authenticator
 			if *tf.guiAuth {
 				owner, err := localauth.Starter()
@@ -698,9 +691,24 @@ func runMonitor(args []string) error {
 			} else {
 				slog.Warn("web console authentication is off (-gui-auth=false): any local user can read it and change exclusions")
 			}
-			name := consoleName(*tf.addr, *tf.guiName)
+			name := consoleName(*tf.guiName)
+			var cert *tls.Certificate
+			scheme := "http"
+			if *tf.guiTLS {
+				var err error
+				if cert, err = localcert.Load(filepath.Join(*cf.stateDir, "tls"), name); err != nil {
+					return fmt.Errorf("certificate of the web console: %w", err)
+				}
+				scheme = "https"
+			}
+			if *tf.guiTrust {
+				go trustConsole(ctx, cert)
+			} else {
+				go trustConsole(ctx, nil)
+			}
 			srv := timeline.NewServer(tlStore, *tf.addr, timeline.Options{
 				Name:           name,
+				Cert:           cert,
 				ExclusionsPath: exclPath, TimelinePath: file, DismissedPath: dismissedPath,
 				SuggestMin: *bf.suggestAfter, Net: hostReg,
 				DepsPath:            filepath.Join(*cf.stateDir, "db", "docs", "deps.json.gz"),
@@ -726,9 +734,9 @@ func runMonitor(args []string) error {
 			} else if e != nil {
 				slog.Warn("timeline web GUI", "err", e)
 			} else {
-				slog.Info("timeline web GUI", "url", "http://"+addr)
+				slog.Info("timeline web GUI", "url", scheme+"://"+addr)
 				if _, port, e := net.SplitHostPort(addr); e == nil && name != "" {
-					slog.Info("timeline web GUI, by name", "url", "http://"+strings.TrimSuffix(net.JoinHostPort(name, port), ":80"))
+					slog.Info("timeline web GUI, by name", "url", scheme+"://"+strings.TrimSuffix(net.JoinHostPort(name, port), map[string]string{"http": ":80", "https": ":443"}[scheme]))
 				}
 			}
 		}
@@ -1224,20 +1232,30 @@ var dnsMetas = []detect.Meta{
 		Severity: detect.SevHigh, MITRE: []string{"T1071.004", "T1572", "T1048.003"}},
 }
 
-// consoleName makes name lead to the web console at addr on this computer, and
+// consoleName makes name lead to the web console on this computer, and
 // returns it, or "" if the console has to do without.
-func consoleName(addr, name string) string {
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		return ""
-	}
-	ip := localname.Address(host)
-	if ip == nil && name != "" {
-		return "" // bound to a name already
-	}
-	if err := localname.Set(localname.HostsFile, name, ip); err != nil {
+func consoleName(name string) string {
+	if err := localname.Set(localname.HostsFile, name, net.IPv4(127, 0, 0, 1)); err != nil {
 		slog.Warn("could not set the name of the web console in "+localname.HostsFile+"; use its address instead", "name", name, "err", err)
 		return ""
 	}
 	return name
+}
+
+// trustConsole has this computer trust the certificate of the web console, or
+// no longer, if cert is nil.
+func trustConsole(ctx context.Context, cert *tls.Certificate) {
+	if cert == nil {
+		if changed, err := localcert.Distrust(ctx); err != nil {
+			slog.Warn("could not take the certificate of the web console out of the trust store", "err", err)
+		} else if changed {
+			slog.Info("took the certificate of the web console out of the trust store")
+		}
+		return
+	}
+	if file, changed, err := localcert.Trust(ctx, cert); err != nil {
+		slog.Warn("could not add the certificate of the web console to the trust store; browsers and other programs will warn about it", "err", err)
+	} else if changed {
+		slog.Info("added the certificate of the web console to the trust store", "file", file)
+	}
 }

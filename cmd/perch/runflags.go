@@ -216,6 +216,8 @@ type timelineFlags struct {
 	guiAuth     *bool
 	guiUser     *string
 	guiName     *string
+	guiTLS      *bool
+	guiTrust    *bool
 	addr        *string
 	dir         *string
 	file        *string
@@ -234,8 +236,10 @@ func addTimelineFlags(fs *flag.FlagSet) *timelineFlags {
 		gui:         fs.Bool("gui", false, "serve the local web console (implies -timeline recording); in GUI mode stdout carries application logs, and the live detection feed goes to the console instead of the terminal"),
 		guiAuth:     fs.Bool("gui-auth", true, "require the system password of the user who started perch to use the web console"),
 		guiUser:     fs.String("gui-user", "", "the one account that can sign in to the web console (default: the user who started perch, also through sudo; root for a system service)"),
-		guiName:     fs.String("gui-name", "perch.local", "name of the web console on this computer, as in http://perch.local:7117; perch adds it to /etc/hosts ('' = no name, and take it out again)"),
-		addr:        fs.String("timeline-addr", "127.0.0.1:7117", "web console bind address (requires -gui; '' = do not serve); bind to loopback only"),
+		guiName:     fs.String("gui-name", "perch.local", "name of the web console on this computer, as in https://perch.local:7117; perch adds it to /etc/hosts ('' = no name, and take it out again)"),
+		guiTLS:      fs.Bool("gui-tls", true, "serve the web console over HTTPS, with a certificate and key that perch makes for this computer in <state-dir>/tls"),
+		guiTrust:    fs.Bool("gui-trust", true, "add the certificate of the web console (never its key) to the trust store of the operating system; false takes it out again"),
+		addr:        fs.String("timeline-addr", "127.0.0.1:7117", "address and port of the web console (requires -gui; '' = do not serve). Only the port can be changed: the console is never reachable from other computers"),
 		dir:         fs.String("timeline-dir", "", "embedded database directory for the timeline (default <state-dir>/db/timeline); segments are gzip-compressed and rotated"),
 		file:        fs.String("timeline-file", "", "legacy single-file NDJSON path instead of the database ('-' disables disk persistence); overrides -timeline-dir"),
 		compress:    fs.Bool("timeline-compress", false, "gzip the on-disk timeline (legacy file mode; also implied when -timeline-file ends in .gz)"),
