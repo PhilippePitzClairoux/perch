@@ -24,7 +24,7 @@ func TestContainerFileAlerts(t *testing.T) {
 	fire := func(c *event.Containment, key string, ev event.Event) (Alert, bool) {
 		h := ev.Hdr()
 		h.PID, h.Container = 10, c
-		e.fire(m, &Finding{Message: "x", Key: key}, h, ev)
+		e.fire(m, &Finding{Message: "x", Key: key}, h, ev, &proc.Snapshot{})
 		select {
 		case a := <-e.alerts:
 			return a, true

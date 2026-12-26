@@ -2,8 +2,11 @@ package rules
 
 import (
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -74,20 +77,28 @@ func TestPatternAgrees(t *testing.T) {
 	}
 	slices.Sort(texts)
 	texts = slices.Compact(texts)
-	matches, skipped := 0, 0
-	for _, p := range all {
-		for _, s := range texts {
-			want := p.re.MatchString(s)
-			if want {
-				matches++
-			}
-			if !p.possible(s) {
-				skipped++
-				if want {
-					t.Fatalf("%q matches %q, but %q are not found", p.re, s, p.needles)
+	var matches, skipped, next atomic.Int64
+	var wg sync.WaitGroup
+	for range runtime.GOMAXPROCS(0) {
+		wg.Go(func() {
+			for i := next.Add(1) - 1; i < int64(len(all)); i = next.Add(1) - 1 {
+				p := all[i]
+				for _, s := range texts {
+					want := p.re.MatchString(s)
+					if want {
+						matches.Add(1)
+					}
+					if !p.possible(s) {
+						skipped.Add(1)
+						if want {
+							t.Errorf("%q matches %q, but %q are not found", p.re, s, p.needles)
+							return
+						}
+					}
 				}
 			}
-		}
+		})
 	}
-	t.Logf("%d expressions, %d texts: %d matches, %d skipped", len(all), len(texts), matches, skipped)
+	wg.Wait()
+	t.Logf("%d expressions, %d texts: %d matches, %d skipped", len(all), len(texts), matches.Load(), skipped.Load())
 }

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -154,6 +155,7 @@ func (r *Rule) inScope(e *event.File) bool {
 }
 
 type threshold struct {
+	mu       sync.Mutex // guards buckets
 	count    int
 	window   time.Duration
 	groupBy  []string
@@ -303,19 +305,32 @@ func (r *Rule) Handles(t event.Type) bool { return len(r.types) == 0 || slices.C
 
 // OnEvent implements detect.AnyRule.
 func (r *Rule) OnEvent(c *detect.Ctx, ev event.Event) *detect.Finding {
-	if !r.Handles(ev.Hdr().Type) {
+	if !r.Match(c, ev) {
 		return nil
 	}
-	if f, ok := ev.(*event.File); ok && len(r.scope) > 0 && !r.inScope(f) {
-		return nil
-	}
+	return r.Found(c, ev)
+}
+
+func resolverOf(c *detect.Ctx, ev event.Event) *resolver {
 	res, ok := c.Fields.(*resolver)
 	if !ok || res.ev != ev {
 		res = &resolver{ev: ev, ctx: c}
 		c.Fields = res
 	}
+	return res
+}
+
+// Match implements detect.Matcher. It changes nothing but c.
+func (r *Rule) Match(c *detect.Ctx, ev event.Event) bool {
+	if !r.Handles(ev.Hdr().Type) {
+		return false
+	}
+	if f, ok := ev.(*event.File); ok && len(r.scope) > 0 && !r.inScope(f) {
+		return false
+	}
+	res := resolverOf(c, ev)
 	var done, val uint64 // per-selection cache, bit i = selection i
-	matched := r.cond.eval(func(i int) bool {
+	return r.cond.eval(func(i int) bool {
 		bit := uint64(1) << i
 		if done&bit == 0 {
 			done |= bit
@@ -325,13 +340,17 @@ func (r *Rule) OnEvent(c *detect.Ctx, ev event.Event) *detect.Finding {
 		}
 		return val&bit != 0
 	})
-	if !matched {
-		return nil
-	}
+}
 
+// Found implements detect.Matcher: it counts a matching event and describes it,
+// or returns nil while there are too few.
+func (r *Rule) Found(c *detect.Ctx, ev event.Event) *detect.Finding {
+	res := resolverOf(c, ev)
 	f := &detect.Finding{}
 	count := 1
 	if t := r.threshold; t != nil {
+		t.mu.Lock()
+		defer t.mu.Unlock()
 		var key strings.Builder
 		for _, g := range t.groupBy {
 			v, _ := res.get(g)
@@ -384,6 +403,8 @@ func (r *Rule) GC(now time.Time) {
 	if r.threshold == nil {
 		return
 	}
+	r.threshold.mu.Lock()
+	defer r.threshold.mu.Unlock()
 	for k, b := range r.threshold.buckets {
 		if now.Sub(b.start) > 2*r.threshold.window {
 			delete(r.threshold.buckets, k)
@@ -421,7 +442,12 @@ func (r *Rule) StateName() string { return "rule/" + r.meta.ID }
 // SaveState implements state.Part: it returns the counts of the threshold.
 func (r *Rule) SaveState() any {
 	t := r.threshold
-	if t == nil || t.window < minSavedWindow || len(t.buckets) == 0 {
+	if t == nil || t.window < minSavedWindow {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.buckets) == 0 {
 		return nil
 	}
 	out := savedThreshold{Rule: t.String(), Buckets: map[string]savedBucket{}}
@@ -447,6 +473,8 @@ func (r *Rule) LoadState(read func(any) error, g state.Gap) error {
 	if !g.SameBoot && slices.ContainsFunc(t.groupBy, isProcessID) {
 		return nil // those processes are gone, and others have their ids
 	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	for k, b := range in.Buckets {
 		if b.Start.After(g.Now) || g.Now.Sub(b.Start) > t.window {
 			continue

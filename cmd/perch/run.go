@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -142,7 +143,7 @@ func runMonitor(args []string) error {
 	self, _ := os.Executable()
 	protectedFiles := integrity.ExpandFiles(append(append([]string{self}, rf.paths()...),
 		append(append(splitList(*sf.yara), splitList(*sf.clamav)...), icfg.Files...)...))
-	protectedPrefixes := slices.Clone(protectedFiles)
+	protectedPrefixes := append(slices.Clone(protectedFiles), serviceUnit) // and its .d directory
 	if settings.path != "" {
 		// Watched but not locked, since it may be edited while perch runs.
 		protectedPrefixes = append(protectedPrefixes, settings.path)
@@ -854,6 +855,7 @@ func runMonitor(args []string) error {
 	memoryTick := time.NewTicker(5 * time.Minute)
 	defer memoryTick.Stop()
 	var memoryWG sync.WaitGroup
+	engine.Start(ruleWorkers())
 loop:
 	for {
 		select {
@@ -977,15 +979,23 @@ loop:
 	if scanner != nil {
 		scanner.Wait()
 	}
+	engine.Close() // also finishes the last events, which the memory includes
 	memoryWG.Wait()
 	saveMemory(memory.Doc())
-	engine.Close()
 	alertWG.Wait()
 	if restarting {
 		return errRestart
 	}
 	return nil
 }
+
+// serviceUnit is the systemd unit that scripts/install.sh installs.
+const serviceUnit = "/etc/systemd/system/perch.service"
+
+// ruleWorkers returns how many goroutines compare events with the YAML and
+// Sigma rules. The main loop and the sensors' reader need a core as well, and the
+// computer has other work to do.
+func ruleWorkers() int { return min(max(runtime.GOMAXPROCS(0)/2, 1), 4) }
 
 // newPerfMonitor measures what perch and its eBPF programs cost.
 func newPerfMonitor(p *probe.Probe, enf *probe.Enforcer, sc *scan.Scanner, events chan event.Event, dns bool) *perfmon.Monitor {

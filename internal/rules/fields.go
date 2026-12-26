@@ -70,15 +70,11 @@ func validField(kind, f string) bool {
 	return false
 }
 
-// resolver looks up fields for one event, caching table lookups.
+// resolver looks up fields for one event, caching the results.
 type resolver struct {
-	ev  event.Event
-	ctx *detect.Ctx
-
-	self, parent      *proc.Process
-	selfDone, parDone bool
-	ancestors         []proc.Process
-	ancDone           bool
+	ev   event.Event
+	ctx  *detect.Ctx
+	snap *proc.Snapshot
 
 	values map[string]field // results of get
 }
@@ -88,33 +84,15 @@ type field struct {
 	ok    bool
 }
 
-func (r *resolver) process() *proc.Process {
-	if !r.selfDone {
-		r.selfDone = true
-		if p, ok := r.ctx.Procs.Get(r.ev.Hdr().PID); ok {
-			r.self = &p
-		}
+func (r *resolver) procs() *proc.Snapshot {
+	if r.snap == nil {
+		r.snap = r.ctx.Snapshot(r.ev.Hdr())
 	}
-	return r.self
+	return r.snap
 }
 
-func (r *resolver) parentProc() *proc.Process {
-	if !r.parDone {
-		r.parDone = true
-		if p, ok := r.ctx.Procs.Get(r.ev.Hdr().PPID); ok {
-			r.parent = &p
-		}
-	}
-	return r.parent
-}
-
-func (r *resolver) ancestorList() []proc.Process {
-	if !r.ancDone {
-		r.ancDone = true
-		r.ancestors = r.ctx.Procs.Ancestors(r.ev.Hdr().PID, 16)
-	}
-	return r.ancestors
-}
+// maxAncestors is how many ancestors the ancestors.* fields cover.
+const maxAncestors = 16
 
 func procField(p *proc.Process, f string) (any, bool) {
 	if p == nil {
@@ -207,10 +185,11 @@ func (r *resolver) lookup(f string) (any, bool) {
 				return int64(len(e.Args)), true
 			}
 		}
-		return procField(r.process(), f)
+		return procField(r.procs().Self, f)
 	case "ancestors.name", "ancestors.exe", "ancestors.cmdline":
 		var out []string
-		for _, a := range r.ancestorList() {
+		all := r.procs().Ancestors
+		for _, a := range all[:min(len(all), maxAncestors)] {
 			switch f {
 			case "ancestors.name":
 				out = append(out, a.Name())
@@ -223,7 +202,7 @@ func (r *resolver) lookup(f string) (any, bool) {
 		return out, len(out) > 0
 	}
 	if rest, ok := strings.CutPrefix(f, "parent."); ok {
-		return procField(r.parentProc(), rest)
+		return procField(r.procs().Parent, rest)
 	}
 
 	switch e := r.ev.(type) {

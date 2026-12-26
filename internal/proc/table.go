@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -54,7 +55,9 @@ func (p *Process) Name() string {
 
 // Table is a concurrency-safe process table.
 type Table struct {
-	mu    sync.RWMutex
+	mu sync.RWMutex
+	// procs holds processes that never change: an update puts a changed copy in
+	// their place. So a Snapshot can share them.
 	procs map[uint32]*Process
 	// how long exited processes are kept for late lookups (e.g. orphans).
 	retain time.Duration
@@ -138,30 +141,67 @@ func (t *Table) Get(pid uint32) (Process, bool) {
 	return *p, true
 }
 
-// Update mutates the process under lock. It is a no-op for unknown pids.
+// Update changes the process under lock. It is a no-op for unknown pids.
 func (t *Table) Update(pid uint32, fn func(*Process)) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if p, ok := t.procs[pid]; ok {
-		fn(p)
+		fn(t.replace(p))
 	}
+}
+
+// replace puts a copy of p in the table, to be changed before t.mu is unlocked.
+func (t *Table) replace(p *Process) *Process {
+	c := *p
+	t.procs[p.PID] = &c
+	return &c
+}
+
+// Snapshot is a process and its ancestors as they were at one moment, whatever
+// happens to them later. The processes must not be changed.
+type Snapshot struct {
+	Self      *Process   // nil if unknown
+	Parent    *Process   // nil if unknown
+	Ancestors []*Process // nearest first
+}
+
+// Snapshot returns pid, up to max of its ancestors, and ppid, which is the
+// parent according to the event and nearly always the first ancestor.
+func (t *Table) Snapshot(pid, ppid uint32, max int) Snapshot {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	s := Snapshot{Self: t.procs[pid], Parent: t.procs[ppid]}
+	if s.Self != nil {
+		s.Ancestors = t.ancestors(s.Self, max)
+	}
+	return s
+}
+
+func (t *Table) ancestors(p *Process, max int) []*Process {
+	out := make([]*Process, 0, 8)
+	self := p.PID
+	for len(out) < max {
+		parent, ok := t.procs[p.PPID]
+		if !ok || parent.PID == self || slices.Contains(out, parent) {
+			break
+		}
+		out = append(out, parent)
+		p = parent
+	}
+	return out
 }
 
 // Ancestors returns up to max ancestors of pid, nearest first.
 func (t *Table) Ancestors(pid uint32, max int) []Process {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
+	p, ok := t.procs[pid]
+	if !ok {
+		return nil
+	}
 	var out []Process
-	seen := map[uint32]bool{pid: true}
-	cur, ok := t.procs[pid]
-	for ok && len(out) < max {
-		parent, found := t.procs[cur.PPID]
-		if !found || seen[parent.PID] {
-			break
-		}
-		seen[parent.PID] = true
-		out = append(out, *parent)
-		cur, ok = parent, true
+	for _, a := range t.ancestors(p, max) {
+		out = append(out, *a)
 	}
 	return out
 }
@@ -207,6 +247,8 @@ func (t *Table) Observe(ev event.Event) (prev Process, known bool) {
 		if !known {
 			p = &Process{PID: h.PID, Start: h.Time}
 			t.procs[h.PID] = p
+		} else {
+			p = t.replace(p)
 		}
 		// After exec the saved set-user-ID is the new effective UID.
 		p.PPID, p.UID, p.EUID, p.SUID, p.Comm = h.PPID, h.UID, h.EUID, h.EUID, h.Comm
@@ -215,6 +257,7 @@ func (t *Table) Observe(ev event.Event) (prev Process, known bool) {
 		p.Exited = false
 	case *event.Exit:
 		if known {
+			p = t.replace(p)
 			p.Exited, p.ExitAt = true, h.Time
 		}
 	default:
@@ -222,7 +265,8 @@ func (t *Table) Observe(ev event.Event) (prev Process, known bool) {
 			// First sighting of a process we missed (e.g. started before
 			// seeding raced). Record the basics.
 			t.procs[h.PID] = &Process{PID: h.PID, PPID: h.PPID, UID: h.UID, EUID: h.EUID, SUID: h.EUID, Comm: h.Comm, Start: h.Time, Container: h.Container}
-		} else {
+		} else if p.EUID != h.EUID || p.UID != h.UID || h.Comm != "" && p.Comm != h.Comm {
+			p = t.replace(p)
 			p.EUID, p.UID = h.EUID, h.UID
 			if h.Comm != "" {
 				p.Comm = h.Comm
