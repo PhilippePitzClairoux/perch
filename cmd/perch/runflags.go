@@ -102,6 +102,8 @@ type scanFlags struct {
 	yara       *string
 	clamav     *string
 	clamUpdate *time.Duration
+	memory     *bool
+	memoryIntv *time.Duration
 	workers    *int
 	maxSize    *int64
 	exclude    *string
@@ -115,6 +117,8 @@ func addScanFlags(fs *flag.FlagSet) *scanFlags {
 		yara:       fs.String("yara", "", "YARA rule files or directories (comma separated; needs a -tags yara build)"),
 		clamav:     fs.String("clamav", "", "ClamAV signature databases: .cvd/.cld, .hdb/.hsb, .ndb, .ldb (comma-separated files or dirs)"),
 		clamUpdate: fs.Duration("clamav-update", 6*time.Hour, "how often to look for new versions of the ClamAV databases in <state-dir>/clamav, which are then used at once (0 = never)"),
+		memory:     fs.Bool("memory-scan", true, "look for YARA and ClamAV signatures in code that running programs have only in memory (unpacked, decrypted or injected); =false turns it off"),
+		memoryIntv: fs.Duration("memory-scan-interval", 10*time.Minute, "how often to check the memory of all programs (0 = only of those that raised an alert)"),
 		workers:    fs.Int("scan-workers", 2, "concurrent file scanners"),
 		maxSize:    fs.Int64("scan-max-size", 128<<20, "largest file (bytes) to hash/YARA-scan"),
 		exclude:    fs.String("scan-exclude", "", "path prefixes not to scan (comma separated)"),

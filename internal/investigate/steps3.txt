@@ -112,6 +112,14 @@ INTEL_NETWORK INTEL_CMDLINE:
 - An address shared by many websites, or an old entry, is a frequent false alarm. An unknown program that contacts it is not.
 @isolate
 
+MEMORY_MATCH:
+- Do not end the program yet: what was found may be nowhere but in its memory. Search the web for the name of the signature first.
+- See which program it is and who started it: `sudo ls -l /proc/{pid}/exe; ps -o pid,ppid,user,lstart,args -p {pid}`.
+- Save its memory for examination, if gdb is installed: `sudo gcore -o /root/perch-memory {pid}`.
+- See whether another program put the code there: `search type: security and pid: {pid}`, or the search "around this time" above.
+- See what it is connected to: `sudo ss -tnp | grep "pid={pid},"`.
+- Then end it with `sudo kill -9 {pid}`, and look for what starts it again.
+
 INTEL_FILE_HASH CLAMAV_SIGNATURE_MATCH YARA_MATCH:
 - See which file it is and what the signature is called. Search the web for that name to learn what the malware does.
 @file

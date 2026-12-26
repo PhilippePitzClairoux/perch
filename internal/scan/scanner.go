@@ -682,7 +682,7 @@ var (
 
 // Metas lists every scanner rule (for listings and coverage).
 func Metas() []detect.Meta {
-	return []detect.Meta{intel.MetaHash, MetaYara, MetaClamAV, MetaModified, MetaUnpackaged, MetaPacked, MetaPadded, MetaEmbedded, MetaDeleted, MetaUnsignedModule}
+	return []detect.Meta{intel.MetaHash, MetaYara, MetaClamAV, MetaModified, MetaUnpackaged, MetaPacked, MetaPadded, MetaEmbedded, MetaDeleted, MetaUnsignedModule, MetaMemory}
 }
 
 // Alert is a finding with its rule.

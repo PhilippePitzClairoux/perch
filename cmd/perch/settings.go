@@ -36,7 +36,7 @@ var settingGroups = []struct {
 	{"Active response", []string{"respond", "respond-severity", "respond-exclude", "kill-on", "enforce"}},
 	{"Self-protection", []string{"protect", "integrity", "integrity-interval", "ima"}},
 	{"What to watch", []string{"containers", "dns", "lsm", "watch", "paths", "resolve-hosts", "browser"}},
-	{"File scanning", []string{"scan", "sweep", "verify-packages", "scan-workers", "scan-max-size", "scan-exclude"}},
+	{"File scanning", []string{"scan", "sweep", "memory-scan", "memory-scan-interval", "verify-packages", "scan-workers", "scan-max-size", "scan-exclude"}},
 	{"Threat intelligence", []string{"intel", "intel-url", "intel-refresh", "otx-key-file", "otx-days"}},
 	{"Vulnerabilities", []string{"vuln-scan", "vuln-scan-host", "vuln-interval", "vuln-native", "vuln-allow-pull", "vuln-compose-root", "trivy-path"}},
 	{"Behaviour baselines", []string{"behavior", "behavior-min-obs", "behavior-min-age", "behavior-stall-span", "behavior-state"}},
@@ -148,6 +148,9 @@ func (o *runFlags) check() error {
 	}
 	if *o.core.dedup < 0 {
 		bad("dedup", "must not be negative")
+	}
+	if d := *o.scan.memoryIntv; d != 0 && d < time.Minute {
+		bad("memory-scan-interval", "must be 0 or at least 1m")
 	}
 	if d := *o.scan.clamUpdate; d != 0 && d < time.Hour {
 		bad("clamav-update", "must be 0 or at least 1h: the server blocks those who ask too often")

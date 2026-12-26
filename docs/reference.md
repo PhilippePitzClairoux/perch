@@ -6,6 +6,7 @@ Every command, flag, detection and design detail. For what perch is and how it w
 - [Build & run](#build--run)
 - [ATT&CK rule pack](#attck-rule-pack)
 - [File scanning, YARA and package integrity](#file-scanning-yara-and-package-integrity)
+- [Process memory](#process-memory)
 - [ClamAV signatures](#clamav-signatures)
 - [Threat intelligence](#threat-intelligence)
 - [Active response](#active-response)
@@ -101,7 +102,7 @@ dedup: 5m
 
 | cluster | flags |
 |---|---|
-| **scan** (`scanFlags`) | `-scan` `-sweep` `-verify-packages` `-yara` `-clamav` `-clamav-update` `-scan-workers` `-scan-max-size` `-scan-exclude` |
+| **scan** (`scanFlags`) | `-scan` `-sweep` `-memory-scan` `-memory-scan-interval` `-verify-packages` `-yara` `-clamav` `-clamav-update` `-scan-workers` `-scan-max-size` `-scan-exclude` |
 | **respond** (`respondFlags`) | `-respond` `-kill-on` `-respond-severity` `-respond-exclude` `-protect` `-enforce` |
 | **integrity** (`integrityFlags`) | `-integrity` `-integrity-interval` `-ima` |
 | **attest** (`attestFlags`) | `-attest` `-attest-interval` `-attest-seed-file` `-attest-syslog` `-attest-syslog-insecure` |
@@ -140,6 +141,8 @@ Detailed per-flag reference:
 | **scanning** | | |
 | `-scan` | true | hash and inspect every executed image (and the script, for shebang scripts) |
 | `-sweep` | true | also scan the images of processes already running at startup |
+| `-memory-scan` | true | look for signatures in code that programs have only in memory; `false` turns it off |
+| `-memory-scan-interval` | 10m | how often to check all programs; 0 = only those that raised an alert |
 | `-yara` | | YARA rule files/directories, e.g. `rules/yara` (built in by default; absent only in `make build-pure`) |
 | `-clamav` | | ClamAV databases (files or directories) |
 | `-clamav-update` | 6h | how often to look for new versions of those in `<state-dir>/clamav`; 0 = never |
@@ -216,6 +219,7 @@ Before any I/O, the image path is classified (`internal/pathclass`) so images on
 | `YARA_MATCH` | YARA rules matched; the rule's `severity` meta sets the alert severity |
 | `BINARY_MODIFIED` | a file owned by a package differs from the package database (trojanised system binary) |
 | `UNPACKAGED_SYSTEM_BINARY` | an executable in `/usr/bin`, `/usr/lib`, … that no package owns |
+| `MEMORY_MATCH` | code in the memory of a process, not from a file, matches a YARA rule or ClamAV signature |
 | `PACKED_EXECUTABLE` | UPX-packed or section-stripped ELF |
 | `PADDED_EXECUTABLE` | an ELF file blown up with at least 1 MiB of filling |
 | `EMBEDDED_PAYLOAD` | an ELF file with other data behind the program |
@@ -233,6 +237,15 @@ perch scan -yara rules/yara -intel iocs/ /tmp /var/www /home   # executables, sc
 perch scan -yara rules/yara -procs                             # images of running processes
 perch scan -all -json /srv/upload | jq 'select(.findings)'
 ```
+
+## Process memory
+
+Malware can unpack itself in memory, or inject code into another program, so that no file ever shows it. perch therefore compares the YARA rules and ClamAV signatures with the memory of running programs as well: with executable memory that does not come from a file on disk, and, if a whole program was loaded there, with its data too. A match raises `MEMORY_MATCH:<signature>`, once for each process and signature.
+
+- **When.** A program is checked 2 seconds after an alert of severity medium or above about it, or about someone who accessed its memory. All programs are checked at the start and every 10 minutes (`-memory-scan-interval`), one after the other and with breaks, so that this regular check takes about a tenth of one processor while it runs. Memory that did not change is not compared again.
+- **What it does not see.** That memory is executable without a file is no alert by itself, since browsers, Java and Node do that all the time. Not found are payloads that no signature knows, payloads that are encrypted while perch looks, and changes to the code of a file that is already loaded. Of one process, up to 256 MiB are looked at.
+- **Response.** perch only alerts: `-respond` does not end the process or quarantine its file because of a match in memory.
+- **Turn it off.** Set `memory-scan: false` in `/etc/perch/perch.yml` or in the Settings tab (File scanning), and restart perch. It is also off with `scan: false`.
 
 ## ClamAV signatures
 

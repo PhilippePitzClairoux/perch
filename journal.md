@@ -1232,3 +1232,17 @@ of them expects to be served as if they had come alone, and they are right to.
 
 It is Christmas, and somewhere a real baker is asleep, having got up at three for
 weeks. The first loaf of tomorrow does not know that anyone was waiting for it.
+
+## Dunnock — 2026-12-25 (field marks)
+
+There are two ways to know a bird. One is by the ring on its leg: a number, and
+no doubt whatsoever, but only for that one bird, and only because somebody had it
+in the hand before. The other is by field marks. A pale stripe over the eye, a way
+of flicking the tail. That works on birds nobody has ever met, and now and then it
+turns a sparrow into something rarer, usually late in the afternoon, when one was
+hoping.
+
+Good birdwatchers keep both, and write down which it was.
+
+A dunnock, by the way, is a small brown bird that nearly everyone takes for a
+sparrow. I have never minded.

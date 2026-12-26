@@ -416,6 +416,18 @@ func runMonitor(args []string) error {
 			}
 		})
 	}
+	var memScan *scan.MemoryScanner
+	if scanner != nil && *sf.memory {
+		memScan = scan.NewMemoryScanner(scanner, scan.MemoryConfig{
+			Interval: *sf.memoryIntv, Containers: containers, SkipContainers: !*cf.inContainers,
+		}, func(pid uint32, a scan.Alert) {
+			h := &event.Header{PID: pid, Time: time.Now()}
+			if pr, ok := procs.Get(pid); ok {
+				h.PPID, h.UID, h.EUID, h.Comm, h.Container = pr.PPID, pr.UID, pr.EUID, pr.Comm, pr.Container
+			}
+			engine.Raise(a.Meta, a.Finding, h)
+		})
+	}
 	var yaraMu sync.Mutex
 	intelMgr.OnUpdate = func(s *intel.Store) {
 		slog.Info("threat intel loaded", "indicators", s.Len(), "yara_rules", len(s.Yara), "by_kind", fmt.Sprint(s.Counts()))
@@ -711,6 +723,7 @@ func runMonitor(args []string) error {
 				continue // suppressed: no response
 			}
 			printer.Alert(a)
+			memScan.Suspect(&a)
 			if c, ok := sugg.Observe(&a); ok {
 				hint := excludeCommand(c)
 				slog.Info("exclusion suggestion: rule keeps firing for one program; review and run the hint if benign",
@@ -798,6 +811,10 @@ func runMonitor(args []string) error {
 		}()
 	}
 
+	if memScan != nil {
+		scanWG.Add(1)
+		go func() { defer scanWG.Done(); memScan.Run(ctx) }()
+	}
 	if dir, ok := managedClamDir(*cf.stateDir, splitList(*sf.clamav)); ok && scanner != nil && *sf.clamUpdate > 0 {
 		u := &clamUpdater{
 			updater:  clamav.Updater{Dir: dir, Guard: &clamGuard{files, integMon}},

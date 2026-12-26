@@ -160,6 +160,20 @@ func (y *Yara) Rules() []YaraRuleInfo {
 
 // ScanFile matches the open file f (path is used for the externals).
 func (y *Yara) ScanFile(f *os.File, path string) ([]Match, error) {
+	return y.scan(path, func(s *yara.Scanner) error {
+		if _, err := f.Seek(0, 0); err != nil {
+			return err
+		}
+		return s.ScanFileDescriptor(f.Fd())
+	})
+}
+
+// ScanMem matches data, from the memory of the program at path.
+func (y *Yara) ScanMem(data []byte, path string) ([]Match, error) {
+	return y.scan(path, func(s *yara.Scanner) error { return s.ScanMem(data) })
+}
+
+func (y *Yara) scan(path string, run func(*yara.Scanner) error) ([]Match, error) {
 	if y == nil || y.rules == nil {
 		return nil, nil
 	}
@@ -175,10 +189,7 @@ func (y *Yara) ScanFile(f *os.File, path string) ([]Match, error) {
 	}
 	var mr yara.MatchRules
 	s.SetCallback(&mr).SetTimeout(30 * time.Second)
-	if _, err := f.Seek(0, 0); err != nil {
-		return nil, err
-	}
-	if err := s.ScanFileDescriptor(f.Fd()); err != nil {
+	if err := run(s); err != nil {
 		return nil, err
 	}
 	out := make([]Match, 0, len(mr))
