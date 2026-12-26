@@ -33,7 +33,7 @@ var settingGroups = []struct {
 	{"Rules and signatures", []string{"rules", "sigma", "yara", "clamav", "clamav-update", "disable", "no-builtin", "sigma-min-severity",
 		"sigma-all-statuses", "rules-pubkey", "rules-manifest"}},
 	{"Alerts", []string{"min-severity", "dedup", "syscall-rate", "exclusions", "show-excluded", "suggest-exclusions", "suggest-threshold"}},
-	{"Active response", []string{"respond", "respond-severity", "respond-exclude", "kill-on", "enforce"}},
+	{"Active response", []string{"respond", "respond-preview", "respond-min-alerts", "respond-severity", "respond-learn", "respond-exclude", "kill-on", "enforce"}},
 	{"Self-protection", []string{"protect", "integrity", "integrity-interval", "ima"}},
 	{"What to watch", []string{"containers", "dns", "lsm", "watch", "paths", "resolve-hosts", "browser"}},
 	{"File scanning", []string{"scan", "sweep", "memory-scan", "memory-scan-interval", "verify-packages", "scan-workers", "scan-max-size", "scan-exclude"}},
@@ -148,6 +148,12 @@ func (o *runFlags) check() error {
 	}
 	if *o.core.dedup < 0 {
 		bad("dedup", "must not be negative")
+	}
+	if *o.respond.minAlerts < 1 {
+		bad("respond-min-alerts", "must be at least 1")
+	}
+	if *o.respond.learn < 0 {
+		bad("respond-learn", "must not be negative")
 	}
 	if d := *o.scan.memoryIntv; d != 0 && d < time.Minute {
 		bad("memory-scan-interval", "must be 0 or at least 1m")

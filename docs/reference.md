@@ -103,7 +103,7 @@ dedup: 5m
 | cluster | flags |
 |---|---|
 | **scan** (`scanFlags`) | `-scan` `-sweep` `-memory-scan` `-memory-scan-interval` `-verify-packages` `-yara` `-clamav` `-clamav-update` `-scan-workers` `-scan-max-size` `-scan-exclude` |
-| **respond** (`respondFlags`) | `-respond` `-kill-on` `-respond-severity` `-respond-exclude` `-protect` `-enforce` |
+| **respond** (`respondFlags`) | `-respond` `-respond-preview` `-respond-min-alerts` `-respond-severity` `-respond-learn` `-kill-on` `-respond-exclude` `-protect` `-enforce` |
 | **integrity** (`integrityFlags`) | `-integrity` `-integrity-interval` `-ima` |
 | **attest** (`attestFlags`) | `-attest` `-attest-interval` `-attest-seed-file` `-attest-syslog` `-attest-syslog-insecure` |
 | **behavior** (`behaviorFlags`) | `-behavior` `-behavior-state` `-behavior-min-obs` `-behavior-min-age` `-behavior-stall-span` `-suggest-exclusions` `-suggest-threshold` |
@@ -154,8 +154,12 @@ Detailed per-flag reference:
 | `-otx-key-file` | | AlienVault OTX API key file; or set `OTX_API_KEY` |
 | `-otx-days` `-intel-refresh` | 90, 1h | first OTX sync window, refresh interval |
 | **response** (all off by default) | | |
-| `-respond` | | `kill,quarantine,block` for images that match intel or YARA at `-respond-severity` (default high) or above |
-| `-kill-on` | | also kill processes that trigger these rule IDs (with `-respond kill`) |
+| `-respond` | | `kill,quarantine,block`: what to do about processes that raise unusually many alerts, see [Active response](#active-response) |
+| `-respond-preview` | true | record what `-respond` would do where it is off (`would kill`, `would quarantine`) |
+| `-respond-min-alerts` | 3 | a process needs more alerts than this within an hour, and more than usual |
+| `-respond-severity` | high | at least one of these alerts needs this severity |
+| `-respond-learn` | 168h | how long to learn what is usual before acting |
+| `-kill-on` | | rule IDs of which a single alert ends the process (with `-respond kill`) |
 | `-respond-exclude` | | path prefixes that are never killed or quarantined |
 | `-protect` | false | BPF LSM self-protection: deny signals, ptrace and writes to perch's binary and rules |
 | `-state-dir` | /var/lib/perch | quarantine, blocklist, intel cache, contacted-host registry (`hosts.json`), dependency inventory (`deps.json`) |
@@ -244,7 +248,7 @@ Malware can unpack itself in memory, or inject code into another program, so tha
 
 - **When.** A program is checked 2 seconds after an alert of severity medium or above about it, or about someone who accessed its memory. All programs are checked at the start and every 10 minutes (`-memory-scan-interval`), one after the other and with breaks, so that this regular check takes about a tenth of one processor while it runs. Memory that did not change is not compared again.
 - **What it does not see.** That memory is executable without a file is no alert by itself, since browsers, Java and Node do that all the time. Not found are payloads that no signature knows, payloads that are encrypted while perch looks, and changes to the code of a file that is already loaded. Of one process, up to 256 MiB are looked at.
-- **Response.** perch only alerts: `-respond` does not end the process or quarantine its file because of a match in memory.
+- **Response.** A match counts like any other alert, see [Active response](#active-response).
 - **Leave programs out.** Add an [exclusion](#exclusions-allowlist) of type `memory`.
 - **Turn it off.** Set `memory-scan: false` in `/etc/perch/perch.yml` or in the Settings tab (File scanning), and restart perch. It is also off with `scan: false`.
 
@@ -286,11 +290,33 @@ Indicators are matched by `INTEL_NETWORK` (connections and UDP sends to an indic
 
 ## Active response
 
-Nothing is done unless you ask for it:
+Nothing is done unless you ask for it with `-respond`. perch then acts on processes that it judges malicious, whatever rules they set off.
 
-- `-respond kill`: SIGKILL, sent through a pidfd after checking that the pid still runs the scanned inode, so a reused pid is never hit. pid 1, perch itself, its ancestors and `-respond-exclude` paths are never killed. `-kill-on RULE,…` also kills on engine alerts, for example `-kill-on REVERSE_SHELL,CRYPTOMINER_EXECUTED`.
-- `-respond quarantine`: the file is copied into `<state-dir>/quarantine/<id>/` (0700 directory, file mode 0400) with JSON metadata (original path, mode, owner, SHA-256, reason). The original is then made non-executable and removed. Files verified against the package database are never quarantined. `perch quarantine restore ID` puts a file back with its mode and owner.
-- `-respond block`: the inode goes into the kernel `blocked_inodes` map. The BPF LSM then denies its execution (`bprm_check_security`) and executable mappings (`mmap_file`). On kernels where `mmap_file` cannot be attached, all opens are denied instead.
+**When a process is malicious.** A single alert proves little, so perch counts the alerts of each process within an hour. It acts when there are
+
+- more than processes of this program usually have,
+- more than 95% of all processes with alerts on this computer have,
+- more than `-respond-min-alerts` (3),
+
+and at least one of them has the severity `-respond-severity` (high) or above. What is usual is learned over `-respond-learn` (7 days); until then perch does not act. Alerts that are already on the timeline count, so with a week of history it can act at once. The baseline is kept over restarts, survives updates of programs (`/opt/app-1.2/x` and `/opt/app-1.3/x` are the same), and does not grow with processes that were judged malicious. Excluded alerts and those of severity info are not counted. Each process counts for itself: alerts of the programs it starts are theirs.
+
+Two things act at once, without counting: the blocklist below, and `-kill-on RULE,…`, for example `-kill-on REVERSE_SHELL,CLAMAV_SIGNATURE_MATCH` (`YARA_MATCH` means every YARA rule).
+
+**Preview.** Where an action is off, perch records what it would have done as `would kill` or `would quarantine`, with the alerts that led to it. Look at these on the timeline (kind "would have acted", or `kind: preview`) before you turn `-respond` on, and make exclusions for what is harmless. `-respond-preview=false` turns this off.
+
+**What is done:**
+
+- `kill`: SIGKILL to the process, sent through a pidfd after checking that it is still the same process. Not to its children.
+- `quarantine`: the file of the program is copied into `<state-dir>/quarantine/<id>/` (0700 directory, file mode 0400) with JSON metadata (original path, mode, owner, SHA-256, reason). The original then loses all permissions, so that other hard links to it cannot be run either, and is removed. A script that matches a YARA rule or ClamAV signature is treated the same way. `perch quarantine list` shows what is there, `restore ID` puts a file back with its mode and owner, `delete ID` removes it for good. Nothing is deleted automatically. Quarantine does not end a running process, so use it together with `kill`.
+- `block`: the inode goes into the kernel `blocked_inodes` map. The BPF LSM then denies its execution (`bprm_check_security`) and executable mappings (`mmap_file`). On kernels where `mmap_file` cannot be attached, all opens are denied instead.
+
+**What is left alone** (recorded as `spare`, with the reason):
+
+- Files that are exactly as their package delivered them. If a shell is malicious, its process is killed, but the genuine `/bin/bash` stays. A `/bin/bash` that was tampered with is taken away. Where perch cannot ask a package manager, files in system directories stay.
+- systemd, D-Bus and the SSH server: without them the computer cannot be used or reached.
+
+Never touched are perch itself, what started it, pid 1 and `-respond-exclude` paths. The start of a login shell by the SSH server is not counted either, so that a login cannot be cut off for being a login. This does not cover commands run over SSH, or what is done in the shell.
+
 - The **blocklist** (`perch block add -path /opt/x` or `-sha256 H`) is persistent. Path entries are enforced in the kernel at startup. Hash entries kill the process and block the inode wherever a matching file is executed.
 
 Denials produce `ENFORCEMENT_DENIED` alerts.
@@ -405,7 +431,7 @@ exclusions:
     exe: ["/usr/lib/jvm/*"]
 ```
 
-- A matched alert **does not drive active response** (kill / quarantine / block, including `-kill-on` and scanner verdicts for a matching image) and is demoted to a one-line INFO marker rather than a full alert. An exclusion that names a rule, command line, uid or parent only stops the response to its alerts: a scanner verdict is about the file, whoever started it. Explicit `block`-list entries and `-respond-exclude` behave as before.
+- A matched alert **does not drive active response** (it is not counted, and `-kill-on` ignores it) and is demoted to a one-line INFO marker rather than a full alert. Explicit `block`-list entries and `-respond-exclude` behave as before.
 - Excluded alerts are **still recorded on the timeline** (marked `excluded` with the reason) so suppression is auditable and reversible. They are also printed to the console as a one-line **INFO** false-positive marker (naming the rule and the exclusion that matched); run with `-show-excluded` to print the full alert detail instead.
 
 ### Automatic exclusion suggestions

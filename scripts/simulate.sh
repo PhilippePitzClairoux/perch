@@ -185,7 +185,7 @@ sim_attack() {
 	cp /bin/sleep "$W/x" && bash -c "exec -a sshd \"$W/x\" 0.1"
 }
 
-# YARA_MATCH (+ quarantine/kill with -respond): needs -yara rules/yara on a
+# YARA_MATCH (+ kill with -respond kill -kill-on YARA_MATCH): needs -yara rules/yara on a
 # -tags yara build. The script exits before reaching the payload line.
 sim_yara() {
 	step "YARA_MATCH: execute a script that contains a reverse-shell one-liner"

@@ -1266,3 +1266,14 @@ when the wind is from the west.
 
 It is a good list, and one has to be careful with it. "Ignore the shutter" is
 fine. "Ignore whatever sounds like the shutter" is how somebody gets in.
+
+## Dunnock — 2026-12-25 (three knocks)
+
+One knock is the wind. Two is the wind being funny. At three, most people get up.
+
+I like that there is a number at all. Nobody ever agreed on it, and in a house
+by the sea it would have to be higher. You learn it by lying awake for a week and
+counting, before you are any use as a judge of knocking.
+
+And even then: first call out what you would do, and only later start doing it.
+It is surprising how often the sentence sounds wrong once it is said aloud.

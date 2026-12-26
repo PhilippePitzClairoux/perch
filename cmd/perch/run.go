@@ -269,10 +269,11 @@ func runMonitor(args []string) error {
 
 	// ---- responder (also needed to enforce an existing blocklist)
 	var resp *response.Responder
-	if len(actions) > 0 || haveBlocklist == nil {
+	judge := response.NewJudge(*rsp.minAlerts, *rsp.learn)
+	if len(actions) > 0 || haveBlocklist == nil || *rsp.preview {
 		resp, err = response.New(response.Config{
 			Kill: actions["kill"], Quarantine: actions["quarantine"], Block: actions["block"],
-			KillRules: splitList(*rsp.killOn), MinSeverity: respSev, Exclude: splitList(*rsp.exclude), StateDir: *cf.stateDir,
+			Preview: *rsp.preview, Judge: judge, KillRules: splitList(*rsp.killOn), MinSeverity: respSev, Exclude: splitList(*rsp.exclude), StateDir: *cf.stateDir,
 		}, enf)
 		if err != nil {
 			return err
@@ -326,10 +327,6 @@ func runMonitor(args []string) error {
 			Cmdline: a.Cmdline, UID: a.UID, Container: a.Container,
 			ParentComm: parent.Comm, ParentExe: parent.Exe})
 	})
-	resp.SetExcluded(func(signature, exe, comm string, c *event.Containment) bool {
-		ok, _ := exclSet.Load().Match(exclude.Subject{Signature: signature, Comm: comm, Exe: exe, Container: c})
-		return ok
-	})
 	// subject describes a running program to the exclusions.
 	subject := func(pid uint32) (s exclude.Subject) {
 		pr, ok := procs.Get(pid)
@@ -342,6 +339,10 @@ func runMonitor(args []string) error {
 		}
 		return s
 	}
+	resp.SetExcluded(func(exe, comm string, c *event.Containment) bool {
+		ok, _ := exclSet.Load().Match(exclude.Subject{Comm: comm, Exe: exe, Container: c})
+		return ok
+	})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -351,6 +352,16 @@ func runMonitor(args []string) error {
 	// Declared here so the scanner/alert closures below capture it; created
 	// further down once stateDir and ctx are settled.
 	var tlStore *timeline.Store
+	respond := func(acts []response.Action) {
+		for _, act := range acts {
+			kind := timeline.KindResponse
+			if act.Preview() {
+				kind = timeline.KindPreview
+			}
+			printer.Record(kind, act.String(), act)
+			tlStore.AppendResponse(act.Kind, act.String(), act.PID, act.Container, act)
+		}
+	}
 	// ---- DNS: the names of remote hosts, and suspicious lookups. The names come
 	// from the lookups of processes (fed below) and from replies on the network.
 	nameTable := dnsnames.NewTable()
@@ -428,11 +439,11 @@ func runMonitor(args []string) error {
 			for _, a := range alerts {
 				engine.Raise(a.Meta, a.Finding, h)
 			}
-			for _, a := range resp.OnScan(r, alerts) {
-				printer.Record("response", a.String(), a)
-				tlStore.AppendResponse(a.Kind, a.String(), a.PID, a.Container, a)
-			}
+			respond(resp.OnScan(r))
 		})
+	}
+	if scanner != nil {
+		resp.SetInspect(scanner.ScanPath)
 	}
 	var memScan *scan.MemoryScanner
 	if scanner != nil && *sf.memory {
@@ -734,6 +745,15 @@ func runMonitor(args []string) error {
 
 	// ---- alert consumer
 	var alertWG sync.WaitGroup
+	// Quarantine can take a while, and must not hold up the next alerts.
+	fileActs := make(chan func() []response.Action, 256)
+	alertWG.Add(1)
+	go func() {
+		defer alertWG.Done()
+		for f := range fileActs {
+			respond(f())
+		}
+	}()
 	alertWG.Add(1)
 	go func() {
 		defer alertWG.Done()
@@ -756,11 +776,17 @@ func runMonitor(args []string) error {
 				slog.Info("exclusion suggestion: rule keeps firing for one program; review and run the hint if benign",
 					"rule", c.Rule, "exe", c.Exe, "comm", c.Comm, "parent", c.Parent, "count", c.Count, "hint", hint)
 			}
-			for _, act := range resp.OnAlert(a) {
-				printer.Record("response", act.String(), act)
-				tlStore.AppendResponse(act.Kind, act.String(), act.PID, act.Container, act)
+			acts, file := resp.OnAlert(a)
+			respond(acts)
+			if file != nil {
+				select {
+				case fileActs <- file:
+				default:
+					slog.Warn("too many alerts to respond to: the file of one was left alone", "rule", a.Rule.ID, "exe", a.Exe)
+				}
 			}
 		}
+		close(fileActs)
 	}()
 
 	// ---- producers: closing events only after every producer returned
@@ -812,6 +838,18 @@ func runMonitor(args []string) error {
 	memory.Add(watch)
 	if integMon != nil {
 		memory.Add(integMon)
+	}
+	memory.Add(judge)
+	if resp != nil && tlStore != nil && !judge.Learned() {
+		old := response.NewJudge(*rsp.minAlerts, *rsp.learn)
+		if err := tlStore.AlertHistory(50000, old.Learn); err != nil {
+			slog.Warn("the timeline could not be used to learn how many alerts are usual", "err", err)
+		} else if old.Learned() {
+			judge.Adopt(old)
+		}
+	}
+	if ready := judge.Ready(); resp != nil && time.Now().Before(ready) {
+		slog.Info("response: learning how many alerts are usual; until then only the blocklist and kill-on act", "until", ready.Format("2006-01-02 15:04"))
 	}
 	saveMemory := func(d state.Doc) {
 		if err := store.WriteJSONGz(memoryPath, d, 0); err != nil {

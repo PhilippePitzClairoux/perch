@@ -687,6 +687,8 @@ const eventTexts = {
 };
 function describeEvent(r) {
   const raw = parsedRaw(r) || {};
+  if (r.kind === "preview") return "perch did nothing here. This is what it would have done if the action were turned on under Settings, Active response. If it would have been wrong, make an exclusion for the alert before you turn it on.";
+  if (r.type === "spare") return "An alert would have called for a response, but perch left this alone on purpose. The text below says why.";
   if (r.kind === "response") return "perch acted, for example by stopping a program or moving a file to quarantine, as set up under active response. If the action failed, the text below says so.";
   const text = eventTexts[r.type + " " + (raw.op || raw.dir)] || eventTexts[r.type];
   return text && r.type !== "enforce" ? text + " It is recorded for reference and is not an alert by itself." : text;
@@ -1183,6 +1185,7 @@ async function loadStats() {
   if (k.alert) chip("alerts", k.alert, () => setFilter("kind", "alert"));
   if (k.event) chip("events", k.event, () => setFilter("kind", "event"));
   if (k.response) chip("responses", k.response, () => setFilter("kind", "response"));
+  if (k.preview) chip("would have acted", k.preview, () => setFilter("kind", "preview"));
   for (const sev of ["critical", "high", "medium", "low", "info"])
     if (s.severities && s.severities[sev]) chip(sev, s.severities[sev], () => setFilter("sev", sev));
   listContainers(s.containers || []);

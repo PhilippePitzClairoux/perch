@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/perch/perch/internal/detect"
 	"github.com/perch/perch/internal/scan"
 )
 
@@ -26,8 +25,19 @@ func TestQuarantineLeavesNamesakeAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hit := []scan.Alert{{Meta: scan.MetaYara, Finding: &detect.Finding{Severity: detect.SevHigh}}}
-	acts := r.OnScan(scan.Result{Path: host, Key: key, Reason: "exec"}, hit)
+	hashes, _ := scan.HashReader(f)
+	if _, err := r.Block(BlockEntry{SHA256: hashes.SHA256}); err != nil {
+		t.Fatal(err)
+	}
+	quarantine := func(path string) (out []Action) {
+		for _, a := range r.OnScan(scan.Result{Path: path, Key: key, Reason: "exec", Hashes: &hashes}) {
+			if a.Kind == "quarantine" {
+				out = append(out, a)
+			}
+		}
+		return out
+	}
+	acts := quarantine(host)
 	if b, err := os.ReadFile(host); err != nil || string(b) != "legitimate" {
 		t.Errorf("host file touched: %q, %v", b, err)
 	}
@@ -38,7 +48,7 @@ func TestQuarantineLeavesNamesakeAlone(t *testing.T) {
 		t.Errorf("actions = %+v, want one failed quarantine", acts)
 	}
 	// The scanned file itself is still quarantined.
-	acts = r.OnScan(scan.Result{Path: foreign, Key: key, Reason: "exec"}, hit)
+	acts = quarantine(foreign)
 	if _, err := os.Stat(foreign); !os.IsNotExist(err) || len(acts) != 1 || acts[0].Err != "" {
 		t.Errorf("real target not quarantined: %+v", acts)
 	}

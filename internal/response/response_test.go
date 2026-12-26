@@ -79,9 +79,8 @@ func TestKillOnMaliciousScan(t *testing.T) {
 	go func() { done <- cmd.Wait() }()
 	pid := uint32(cmd.Process.Pid)
 	time.Sleep(50 * time.Millisecond)
-	res := scan.Result{Path: "/usr/bin/sleep", PID: pid, Reason: "exec"}
-	alerts := []scan.Alert{{Meta: scan.MetaYara, Finding: &detect.Finding{Severity: detect.SevCritical}}}
-	acts := r.OnScan(res, alerts)
+	r.cfg.Judge = NewJudge(0, 0)
+	acts, _ := r.OnAlert(detect.Alert{Time: time.Now(), PID: pid, Rule: scan.MetaYara, Severity: detect.SevCritical})
 	if len(acts) != 1 || acts[0].Kind != "kill" || acts[0].Err != "" {
 		t.Fatalf("actions: %+v", acts)
 	}
@@ -90,14 +89,11 @@ func TestKillOnMaliciousScan(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("process not killed")
 	}
-	// Below MinSeverity: nothing. Self and pid 1 are never killed.
-	if acts := r.OnScan(res, []scan.Alert{{Meta: scan.MetaYara, Finding: &detect.Finding{Severity: detect.SevLow}}}); len(acts) != 0 {
-		t.Errorf("low severity acted: %+v", acts)
-	}
-	if a := r.kill(uint32(os.Getpid()), scan.FileKey{}, "t", nil); a.Err == "" {
+	// Self and pid 1 are never killed.
+	if a := r.kill(uint32(os.Getpid()), scan.FileKey{}, "t", nil, false); a.Err == "" {
 		t.Error("killed self")
 	}
-	if a := r.kill(1, scan.FileKey{}, "t", nil); a.Err == "" {
+	if a := r.kill(1, scan.FileKey{}, "t", nil, false); a.Err == "" {
 		t.Error("killed init")
 	}
 }

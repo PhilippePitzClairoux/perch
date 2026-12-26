@@ -34,6 +34,7 @@ const (
 	KindEvent    = "event"
 	KindAlert    = "alert"
 	KindResponse = "response"
+	KindPreview  = "preview" // a response that is turned off
 )
 
 // Record is one entry on the timeline. Raw holds the complete original object
@@ -439,8 +440,12 @@ func (s *Store) AppendResponse(typ, summary string, pid uint32, c *event.Contain
 		return
 	}
 	b, _ := json.Marshal(raw)
+	kind := KindResponse
+	if strings.HasPrefix(typ, "would ") {
+		kind = KindPreview
+	}
 	s.append(Record{
-		Time: time.Now(), Kind: KindResponse, Type: typ, PID: pid,
+		Time: time.Now(), Kind: kind, Type: typ, PID: pid,
 		Summary: summary, Container: c, Raw: b,
 	})
 }

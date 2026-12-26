@@ -127,22 +127,28 @@ func addScanFlags(fs *flag.FlagSet) *scanFlags {
 
 // respondFlags controls active response and self-protection.
 type respondFlags struct {
-	actions *string
-	killOn  *string
-	minSev  *string
-	exclude *string
-	protect *bool
-	enforce *bool
+	actions   *string
+	preview   *bool
+	minAlerts *int
+	learn     *time.Duration
+	killOn    *string
+	minSev    *string
+	exclude   *string
+	protect   *bool
+	enforce   *bool
 }
 
 func addRespondFlags(fs *flag.FlagSet) *respondFlags {
 	return &respondFlags{
-		actions: fs.String("respond", "", "active responses to malicious images: comma list of kill,quarantine,block (off by default)"),
-		killOn:  fs.String("kill-on", "", "also kill processes that trigger these rule IDs (needs -respond kill)"),
-		minSev:  fs.String("respond-severity", "high", "minimum scanner verdict severity that triggers -respond"),
-		exclude: fs.String("respond-exclude", "", "path prefixes never killed/quarantined (comma separated)"),
-		protect: fs.Bool("protect", false, "BPF LSM self-protection: deny signals, ptrace and writes to perch's process and files"),
-		enforce: fs.Bool("enforce", true, "load the BPF LSM blocker when -respond block or a blocklist is used"),
+		actions:   fs.String("respond", "", "what to do about processes that raise unusually many alerts: comma list of kill (end the process), quarantine (move its file away), block (keep its file from running again). Genuine files of packages are left alone (off by default)"),
+		preview:   fs.Bool("respond-preview", true, "record \"would kill\" and \"would quarantine\" on the timeline for what -respond would do if it were turned on"),
+		minAlerts: fs.Int("respond-min-alerts", 3, "-respond acts on a process only after more alerts than this within an hour, and more than is usual for the program and the computer"),
+		learn:     fs.Duration("respond-learn", 7*24*time.Hour, "how long to learn how many alerts are usual before -respond acts; alerts already on the timeline count"),
+		killOn:    fs.String("kill-on", "", "rule IDs of which a single alert ends the process at once, at any severity (needs -respond kill)"),
+		minSev:    fs.String("respond-severity", "high", "-respond acts on a process only if at least one of its alerts, of any rule, has this severity"),
+		exclude:   fs.String("respond-exclude", "", "path prefixes never killed/quarantined (comma separated)"),
+		protect:   fs.Bool("protect", false, "BPF LSM self-protection: deny signals, ptrace and writes to perch's process and files"),
+		enforce:   fs.Bool("enforce", true, "load the BPF LSM blocker when -respond block or a blocklist is used"),
 	}
 }
 

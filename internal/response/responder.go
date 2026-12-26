@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,22 +23,28 @@ import (
 
 // Config selects responses. Everything is off by default.
 type Config struct {
-	Kill       bool // kill processes running malicious images / matching KillRules
-	Quarantine bool // move malicious files into quarantine
-	Block      bool // block malicious images from executing again
-	// KillRules are engine rule IDs whose alerts kill the offending process.
+	Kill       bool // kill the process behind an alert
+	Quarantine bool // move its file into quarantine
+	Block      bool // keep its file from being executed again
+	// KillRules are rule IDs of which one alert is enough to kill the process.
 	KillRules []string
-	// MinSeverity for scanner verdicts to trigger a response (default HIGH).
+	// Preview reports what Kill and Quarantine would do where they are off, as
+	// actions whose kind begins with Would.
+	Preview bool
+	// MinSeverity is that of the alerts that trigger a response (default HIGH).
 	MinSeverity detect.Severity
 	// Exclude path prefixes from every response.
 	Exclude []string
 	// StateDir holds the quarantine and blocklist (default /var/lib/perch).
 	StateDir string
+	// Judge decides which processes are malicious. Without one, only the
+	// blocklist and KillRules count.
+	Judge *Judge
 }
 
 // Action records a response taken (or attempted).
 type Action struct {
-	Kind   string `json:"kind"` // kill, quarantine, block
+	Kind   string `json:"kind"` // kill, quarantine, block, or spare if deliberately left alone
 	Target string `json:"target"`
 	PID    uint32 `json:"pid,omitempty"`
 	Detail string `json:"detail,omitempty"`
@@ -46,8 +53,17 @@ type Action struct {
 	Container *event.Containment `json:"container,omitempty"`
 }
 
+// Would begins the kind of an action that was not taken, since it is turned off.
+const Would = "would "
+
+// Preview reports whether the action was not taken, since it is turned off.
+func (a Action) Preview() bool { return strings.HasPrefix(a.Kind, Would) }
+
 func (a Action) String() string {
-	s := fmt.Sprintf("RESPONSE %s %s", a.Kind, a.Target)
+	s := "RESPONSE " + a.Kind + " " + a.Target
+	if a.Preview() {
+		s = a.Kind + " " + a.Target
+	}
 	if a.PID != 0 {
 		s += fmt.Sprintf(" pid=%d", a.PID)
 	}
@@ -75,20 +91,31 @@ type Responder struct {
 
 	// Excluded, if set, reports that an operator exclusion covers this image,
 	// so it must not be killed, quarantined or blocked. Set via SetExcluded.
-	exclHook func(signature, exe, comm string, c *event.Containment) bool
+	exclHook func(exe, comm string, c *event.Containment) bool
+
+	inspect func(path string) scan.Result // nil without a scanner
+
+	previewed map[string]time.Time // when each preview was last reported
 }
 
 // SetExcluded installs the exclusion predicate (hot-swappable via the closure).
-// signature is "" when it is asked about the program as a whole.
-func (r *Responder) SetExcluded(fn func(signature, exe, comm string, c *event.Containment) bool) {
+func (r *Responder) SetExcluded(fn func(exe, comm string, c *event.Containment) bool) {
 	if r != nil {
 		r.exclHook = fn
 	}
 }
 
 // isExcluded consults the operator exclusion set, if any.
-func (r *Responder) isExcluded(signature, exe, comm string, c *event.Containment) bool {
-	return r.exclHook != nil && r.exclHook(signature, exe, comm, c)
+func (r *Responder) isExcluded(exe, comm string, c *event.Containment) bool {
+	return r.exclHook != nil && r.exclHook(exe, comm, c)
+}
+
+// SetInspect installs what tells whether a file belongs to a package. Without
+// it, files are not touched because of what their programs do.
+func (r *Responder) SetInspect(fn func(path string) scan.Result) {
+	if r != nil {
+		r.inspect = fn
+	}
 }
 
 // New prepares a responder; enf may be nil.
@@ -100,7 +127,7 @@ func New(cfg Config, enf *probe.Enforcer) (*Responder, error) {
 		cfg.MinSeverity = detect.SevHigh
 	}
 	r := &Responder{cfg: cfg, enf: enf, killRules: map[string]bool{}, self: os.Getpid(), ancestors: map[int]bool{},
-		pathBlock: map[string]probe.Inode{}}
+		pathBlock: map[string]probe.Inode{}, previewed: map[string]time.Time{}}
 	for _, id := range cfg.KillRules {
 		r.killRules[strings.ToUpper(strings.TrimSpace(id))] = true
 	}
@@ -221,47 +248,24 @@ func (r *Responder) excluded(path string, c *event.Containment) bool {
 	return false
 }
 
-// OnScan responds to a scanner result: blocklisted hashes are always
-// enforced; malicious verdicts at or above MinSeverity trigger the
-// configured responses. Package-verified files are never quarantined.
-func (r *Responder) OnScan(res scan.Result, alerts []scan.Alert) []Action {
-	if r == nil || res.Path == "" || r.excluded(res.Path, res.Container) ||
-		r.isExcluded("", res.Path, res.Comm, res.Container) {
+// OnScan enforces blocklisted hashes at once. What else a scan finds raises
+// alerts, and so gets to OnAlert.
+func (r *Responder) OnScan(res scan.Result) []Action {
+	if r == nil || res.Path == "" || res.Hashes == nil || r.excluded(res.Path, res.Container) ||
+		r.isExcluded(res.Path, res.Comm, res.Container) {
 		return nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	blocked := res.Hashes != nil && r.bl.HasHash(res.Hashes.SHA256)
-	sev := detect.Severity(0)
-	var why []string
-	for _, a := range alerts {
-		if a.Meta.ID != scan.MetaYara.ID && a.Meta.ID != "INTEL_FILE_HASH" {
-			continue
-		}
-		if sig := scan.Signature(a.Meta.ID, a.Finding.Details); sig != "" && r.isExcluded(sig, res.Path, res.Comm, res.Container) {
-			continue
-		}
-		s := a.Meta.Severity
-		if a.Finding.Severity != 0 {
-			s = a.Finding.Severity
-		}
-		sev = max(sev, s)
-		why = append(why, a.Meta.ID)
-	}
-	if blocked {
-		why = append(why, "BLOCKLIST")
-	}
-	if !blocked && sev < r.cfg.MinSeverity {
+	if !r.bl.HasHash(res.Hashes.SHA256) {
 		return nil
 	}
-	reason := strings.Join(why, ",")
+	const reason = "BLOCKLIST"
 	var out []Action
-	if (r.cfg.Kill || blocked) && res.PID != 0 && (res.Reason == "exec" || res.Reason == "sweep" || res.Reason == "script") {
-		out = append(out, r.kill(res.PID, res.Key, reason, res.Container))
+	if res.PID != 0 && (res.Reason == "exec" || res.Reason == "sweep" || res.Reason == "script") {
+		out = append(out, r.kill(res.PID, res.Key, reason, res.Container, false))
 	}
-	if r.cfg.Block || blocked {
-		out = append(out, r.blockInode(res.Path, res.Key, reason))
-	}
+	out = append(out, r.blockInode(res.Path, res.Key, reason))
 	if r.cfg.Quarantine && !res.Deleted && res.Pkg.State != scan.PkgVerified && !strings.HasPrefix(res.Path, "/proc/") {
 		a := Action{Kind: "quarantine", Target: res.Path}
 		if res.Container != nil {
@@ -279,15 +283,30 @@ func (r *Responder) OnScan(res scan.Result, alerts []scan.Alert) []Action {
 	return out
 }
 
-// OnAlert kills the process behind alerts from KillRules.
-func (r *Responder) OnAlert(a detect.Alert) []Action {
-	if r == nil || a.Excluded || !r.cfg.Kill || !r.killRules[a.Rule.ID] || r.excluded(a.Exe, a.Container) {
-		return nil
-	}
-	act := r.kill(a.PID, scan.FileKey{}, a.Rule.ID, a.Container)
-	act.Container = a.Container
-	return []Action{act}
+// once drops previews that were reported a short time ago: a program that is
+// not stopped can be started over and over. r.mu must be held.
+func (r *Responder) once(acts []Action) []Action {
+	now := time.Now()
+	return slices.DeleteFunc(acts, func(a Action) bool {
+		if !a.Preview() && a.Kind != "spare" {
+			return false
+		}
+		key := a.Kind + "|" + a.Target + "|" + a.Detail
+		if a.Container != nil {
+			key += "|" + a.Container.ID
+		}
+		if t, ok := r.previewed[key]; ok && now.Sub(t) < previewRepeat {
+			return true
+		}
+		if len(r.previewed) > 4096 {
+			clear(r.previewed)
+		}
+		r.previewed[key] = now
+		return false
+	})
 }
+
+const previewRepeat = 10 * time.Minute
 
 // OnEnforce is called for kernel denials (nothing to do yet beyond the
 // alert; kept for symmetry and future escalation such as killing a
@@ -343,8 +362,9 @@ func (r *Responder) blockInode(path string, k scan.FileKey, reason string) Actio
 }
 
 // kill sends SIGKILL through a pidfd after re-checking that pid still runs
-// the scanned image (guards against pid reuse) and is not protected.
-func (r *Responder) kill(pid uint32, img scan.FileKey, reason string, c *event.Containment) Action {
+// the scanned image (guards against pid reuse) and is not protected. With
+// preview, it only checks.
+func (r *Responder) kill(pid uint32, img scan.FileKey, reason string, c *event.Containment, preview bool) Action {
 	a := Action{Kind: "kill", PID: pid, Detail: reason}
 	p := int(pid)
 	exe, _ := os.Readlink("/proc/" + strconv.Itoa(p) + "/exe")
@@ -372,6 +392,10 @@ func (r *Responder) kill(pid uint32, img scan.FileKey, reason string, c *event.C
 			a.Err = "process image changed (pid reused?)"
 			return a
 		}
+	}
+	if preview {
+		a.Kind = Would + a.Kind
+		return a
 	}
 	if err := unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0); err != nil && !errors.Is(err, unix.ESRCH) {
 		a.Err = err.Error()
