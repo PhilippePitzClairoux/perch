@@ -49,7 +49,7 @@ func queryStore(t testing.TB, dir string) *Store {
 		Message: "rm (13) did it", PID: 13, PPID: 1, Comm: "rm", Exe: "/usr/bin/rm", Cmdline: "rm -f /etc/shadow", Event: g,
 		AncestryInfo: []detect.ProcInfo{{PID: 13, Comm: "rm"}, {PID: 2, Comm: "sshd"}}, Details: map[string]any{"domain": "d.test", "n": 7}})
 	// 8
-	s.AppendAlert(detect.Alert{Time: g.Time.Add(2 * time.Second), Rule: detect.Meta{ID: "ODD", Name: "Something odd"}, Severity: detect.SevLow, Message: "odd", Excluded: true})
+	s.AppendAlert(detect.Alert{Time: g.Time.Add(2 * time.Second), Rule: detect.Meta{ID: "ODD", Name: "Something odd"}, Severity: detect.SevLow, Message: "odd", Excluded: true, Deleted: true})
 	return s
 }
 
@@ -60,7 +60,7 @@ var kqlCases = map[string]string{
 	"dst: 10.0.0.0/8": "2", "dst: 10.1.16.0/20": "2", "dst: 10.1.32.0/20": "", "dst: 10.1.20.5/32": "2", "dst: 0.0.0.0/0": "2", "dst: 2001:db8::5": "3", "dst: 2001:db8:*": "3", "dst: 8.0.0.0/5": "2",
 	"severity: high": "7", "severity >= low": "78", "severity > low": "7", "severity < high": "8", "severity: *": "78",
 	"path: /etc/shadow": "67", "path: /etc/*": "567", `path: "/etc/*"`: "", "path: /etc/100%_sure": "5", "path: *%*": "5", "path: *_*": "5",
-	"modify: true": "67", "modify: false": "5", "excluded: true": "8", "excluded: false and kind: alert": "7",
+	"modify: true": "67", "modify: false": "5", "excluded: true": "8", "excluded: false and kind: alert": "7", "deleted: true": "8", "deleted: false": "1234567", "not deleted: true": "1234567", "deleted: false and kind: alert": "7",
 	"syscall: unlink": "67", "exe: /usr/bin/*": "17", "cmdline: -s http": "1", `cmdline: "shadow"`: "7", "cmdline: rm*shadow": "7", "args: -s": "1", `args: "http://x.test/a b"`: "1",
 	"query: a.example.com": "4", "query: *.example.com": "4", "answers.data: 10.1.99.1": "4", "answers.type: (A and CNAME)": "4", "answers.type: AAAA": "", "duration_ms > 1": "4", "duration_ms: 1.5": "4",
 	"container: web": "5", "container: nginx*": "5", "container: *": "5", "container: a1e08cdea6488252c6cac1fb": "5", "container.image: nginx:1.2": "5", "not container: *": "1234678",

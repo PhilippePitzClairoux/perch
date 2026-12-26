@@ -193,9 +193,15 @@ type Subject struct {
 	Rule, Comm, Exe, Cmdline string
 	Signature                string // the YARA rule or ClamAV signature that matched, if any
 	UID                      uint32
-	ParentComm, ParentExe    string             // "" if unknown
-	Container                *event.Containment // nil on the host
+	ParentComm, ParentExe    string // "" if unknown
+	// Deleted and ParentDeleted say that the file at the path is gone.
+	Deleted, ParentDeleted bool
+	Container              *event.Containment // nil on the host
 }
+
+// deletedMark was part of the path in alerts before, and so may be in exclusions
+// made from them. These go on to cover only programs whose file is gone.
+const deletedMark = " (deleted)"
 
 // matches reports whether the alert fields satisfy every set criterion.
 func (e Exclusion) matches(a Subject) bool {
@@ -225,7 +231,7 @@ func (e Exclusion) matches(a Subject) bool {
 	if len(e.Comm) > 0 && !anyGlob(e.Comm, a.Comm) {
 		return false
 	}
-	if len(e.Exe) > 0 && !anyGlob(e.Exe, a.Exe) {
+	if len(e.Exe) > 0 && !anyGlob(e.Exe, a.Exe) && !(a.Deleted && anyGlob(e.Exe, a.Exe+deletedMark)) {
 		return false
 	}
 	if len(e.Cmdline) > 0 && !anySubstr(e.Cmdline, a.Cmdline) {
@@ -245,7 +251,7 @@ func isPath(pat string) bool { return strings.Contains(pat, "/") }
 // hasParent reports whether the parent fits pat. An unknown one never does.
 func (a Subject) hasParent(pat string) bool {
 	if isPath(pat) {
-		return a.ParentExe != "" && event.Glob(pat, a.ParentExe)
+		return a.ParentExe != "" && (event.Glob(pat, a.ParentExe) || a.ParentDeleted && event.Glob(pat, a.ParentExe+deletedMark))
 	}
 	// The kernel's name is cut after 15 characters, and threads change it.
 	return a.ParentComm != "" && event.Glob(pat, a.ParentComm) ||

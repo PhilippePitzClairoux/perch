@@ -15,6 +15,14 @@ function el(tag, cls, text) {
 function cell(text, cls) { return el("td", cls, text); }
 function containerLabel(c) { return c.name || (c.runtime + (c.id ? " " + c.id.slice(0, 12) : "")); }
 // containerBadge renders a compact marker for a command that ran in a container.
+// deletedBadge marks what runs from, or is about, a file that is not on disk any
+// more. With filter, a click shows only such records.
+function deletedBadge(filter) {
+  const b = el("span", "badge deleted" + (filter ? " clickable" : ""), "deleted");
+  b.title = "the file was not on disk any more" + (filter ? "; click to show only such records" : "");
+  if (filter) b.addEventListener("click", (ev) => { ev.stopPropagation(); addFilter({ field: "deleted", value: "true" }); });
+  return b;
+}
 function containerBadge(c) {
   const b = el("span", "badge container", "⬢ " + containerLabel(c));
   b.title = "ran inside a container — runtime " + c.runtime + (c.image ? "\nimage " + c.image : "") +
@@ -569,6 +577,7 @@ async function loadTimeline(whileTyping) {
     tr.appendChild(withFilter(find(type, [[r.kind === "alert" ? "rule" : "type", r.type, named]]), "type", r.type, named));
     tr.appendChild(withFilter(findCell(r.pid ? String(r.pid) : "", "nowrap", ["pid", r.pid]), "pid", r.pid));
     tr.appendChild(withFilter(findCell(r.comm || "", "", ["comm", r.comm]), "comm", r.comm));
+    if (r.deleted) tr.lastChild.append(" ", deletedBadge(true));
     const sumTd = find(el("td", "summary"), () => recordValues(r));
     if (r.container) { sumTd.appendChild(containerBadge(r.container)); sumTd.appendChild(document.createTextNode(" ")); }
     sumTd.appendChild(document.createTextNode(r.summary || ""));
@@ -755,6 +764,10 @@ function selectRecord(r, tr) {
   }
   add("seq", r.seq); add("time", fmtTime(r.time)); add("severity", r.severity, "severity");
   if (r.excluded) add("excluded", "yes — " + (r.raw && r.raw.excluded_by ? r.raw.excluded_by : "operator exclusion"));
+  if (r.deleted) {
+    add("deleted", "yes: the program, or the file this is about, was not on disk any more");
+    kv.lastChild.appendChild(filterButtons({ field: "deleted", value: "true" }));
+  }
   add("pid", r.pid, "pid"); add("ppid", r.ppid, "pid"); add("uid", r.uid); add("comm", r.comm, "comm");
   if (r.container) {
     add("container", containerLabel(r.container));
@@ -925,6 +938,7 @@ function renderAncestry(body, anc) {
   find(sdiv, [["pid", subj.pid], ["comm", subj.comm], ["path", subj.exe]]);
   sdiv.appendChild(el("span", "anc-proc", procLabel(subj)));
   sdiv.appendChild(el("span", "anc-cmd", subj.cmdline || subj.exe || (subj.comm ? "[" + subj.comm + "]" : "")));
+  if (subj.deleted) sdiv.append(" ", deletedBadge());
   if (subj.exe) sdiv.title = subj.exe;
   body.appendChild(sdiv);
 
@@ -947,6 +961,7 @@ function renderAncestry(body, anc) {
       tr.appendChild(cell(p.uid === undefined ? "" : String(p.uid), "nowrap"));
       const name = findCell(p.comm || "", "nowrap", ["comm", p.comm]);
       if (p.exe) name.title = p.exe;
+      if (p.deleted) name.append(" ", deletedBadge());
       tr.appendChild(name);
       tr.appendChild(findCell(command(p), "summary", ["path", p.exe]));
       rows.appendChild(tr);

@@ -11,6 +11,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/perch/perch/internal/event"
+	"github.com/perch/perch/internal/proc"
 	"github.com/perch/perch/internal/scan"
 )
 
@@ -115,8 +116,8 @@ func (r *Responder) mayEnd(pid int, c *event.Containment) bool {
 	if pid <= 1 || pid == r.self || r.ancestors[pid] || spared(uint32(pid)) != "" {
 		return false
 	}
-	exe, _ := os.Readlink("/proc/" + strconv.Itoa(pid) + "/exe")
-	return !r.excluded(strings.TrimSuffix(exe, " (deleted)"), c)
+	exe, _ := proc.Image(uint32(pid))
+	return !r.excluded(exe, c)
 }
 
 // parentOfAll returns the parent of every process.

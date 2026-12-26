@@ -65,6 +65,8 @@ type Finding struct {
 	// Key distinguishes findings for deduplication (default: pid).
 	Key     string
 	Details map[string]any
+	// Deleted says that a file it is about is not on disk any more.
+	Deleted bool
 	// Syscall is set for findings about a system call that are raised outside
 	// the event path.
 	Syscall *syscalls.Call
@@ -146,8 +148,11 @@ type Alert struct {
 	EUID     uint32    `json:"euid"`
 	Comm     string    `json:"comm"`
 	Exe      string    `json:"exe,omitempty"`
-	Cmdline  string    `json:"cmdline,omitempty"`
-	Ancestry []string  `json:"ancestry,omitempty"`
+	// Deleted says that the file of the program, or the one that the alert is
+	// about, was not on disk any more.
+	Deleted  bool     `json:"deleted,omitempty"`
+	Cmdline  string   `json:"cmdline,omitempty"`
+	Ancestry []string `json:"ancestry,omitempty"`
 	// AncestryInfo is the structured lineage (the process and its parents),
 	// carrying each one's command line, image and identity so the UI can show
 	// how the process was launched without a second lookup.
@@ -460,12 +465,19 @@ func (e *Engine) fire(m Meta, f *Finding, h *event.Header, ev event.Event, procs
 		a.Time = now
 	}
 	if p := procs.Self; p != nil {
-		a.Exe, a.Cmdline = p.Exe, p.Cmdline()
+		a.Exe, a.Cmdline, a.Deleted = p.Exe, p.Cmdline(), p.Deleted
 	}
+	if _, gone := proc.Image(h.PID); h.PID != 0 && gone {
+		a.Deleted = true // since it was started
+	}
+	a.Deleted = a.Deleted || f.Deleted
 	a.Ancestry = Lineage(procs, 6)
 	// Capture the full launch chain (up to init) for the UI, not just the
 	// nearest few — an alert's whole process tree is what an analyst wants.
 	a.AncestryInfo = LineageDetail(procs)
+	if len(a.AncestryInfo) > 0 && a.AncestryInfo[0].PID == a.PID && !f.Deleted {
+		a.AncestryInfo[0].Deleted = a.Deleted
+	}
 
 	if e.exclude != nil {
 		if ok, by := e.exclude(&a); ok {
@@ -548,6 +560,7 @@ type ProcInfo struct {
 	UID     uint32 `json:"uid"`
 	Comm    string `json:"comm,omitempty"`
 	Exe     string `json:"exe,omitempty"`
+	Deleted bool   `json:"deleted,omitempty"`
 	Cmdline string `json:"cmdline,omitempty"`
 }
 
@@ -573,5 +586,5 @@ func LineageDetail(s *proc.Snapshot) []ProcInfo {
 }
 
 func procInfo(p *proc.Process) ProcInfo {
-	return ProcInfo{PID: p.PID, PPID: p.PPID, UID: p.UID, Comm: p.Comm, Exe: p.Exe, Cmdline: p.Cmdline()}
+	return ProcInfo{PID: p.PID, PPID: p.PPID, UID: p.UID, Comm: p.Comm, Exe: p.Exe, Deleted: p.Deleted, Cmdline: p.Cmdline()}
 }

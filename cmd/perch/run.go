@@ -325,9 +325,9 @@ func runMonitor(args []string) error {
 	loadExclusions()
 	engine.SetExclude(func(a *detect.Alert) (bool, string) {
 		parent, _ := a.Parent()
-		return exclSet.Load().Match(exclude.Subject{Rule: a.Rule.ID, Signature: scan.Signature(a.Rule.ID, a.Details), Comm: a.Comm, Exe: a.Exe,
+		return exclSet.Load().Match(exclude.Subject{Rule: a.Rule.ID, Signature: scan.Signature(a.Rule.ID, a.Details), Comm: a.Comm, Exe: a.Exe, Deleted: a.Deleted,
 			Cmdline: a.Cmdline, UID: a.UID, Container: a.Container,
-			ParentComm: parent.Comm, ParentExe: parent.Exe})
+			ParentComm: parent.Comm, ParentExe: parent.Exe, ParentDeleted: parent.Deleted})
 	})
 	// subject describes a running program to the exclusions.
 	subject := func(pid uint32) (s exclude.Subject) {
@@ -335,9 +335,9 @@ func runMonitor(args []string) error {
 		if !ok {
 			return s
 		}
-		s = exclude.Subject{Comm: pr.Comm, Exe: pr.Exe, Cmdline: pr.Cmdline(), UID: pr.UID, Container: pr.Container}
+		s = exclude.Subject{Comm: pr.Comm, Exe: pr.Exe, Deleted: pr.Deleted, Cmdline: pr.Cmdline(), UID: pr.UID, Container: pr.Container}
 		if parent, ok := procs.Get(pr.PPID); ok {
-			s.ParentComm, s.ParentExe = parent.Comm, parent.Exe
+			s.ParentComm, s.ParentExe, s.ParentDeleted = parent.Comm, parent.Exe, parent.Deleted
 		}
 		return s
 	}

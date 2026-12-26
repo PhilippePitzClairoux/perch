@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/perch/perch/internal/proc"
 )
 
 const defaultControlSocket = "/run/perch.sock"
@@ -60,7 +62,7 @@ func (c *control) serve(out chan<- controlReq) {
 				})
 			}
 			if req.pid > 0 {
-				req.exe, _ = os.Readlink(fmt.Sprintf("/proc/%d/exe", req.pid))
+				req.exe, _ = proc.Image(uint32(req.pid))
 				comm, _ := os.ReadFile(fmt.Sprintf("/proc/%d/comm", req.pid))
 				req.comm = strings.TrimSpace(string(comm))
 			}

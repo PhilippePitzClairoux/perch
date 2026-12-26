@@ -53,6 +53,9 @@ type Record struct {
 	Summary  string    `json:"summary"`
 	MITRE    []string  `json:"mitre,omitempty"`
 	Excluded bool      `json:"excluded,omitempty"` // alert suppressed by an operator exclusion
+	// Deleted says that the file of the program, or the one it is about, was not
+	// on disk any more.
+	Deleted bool `json:"deleted,omitempty"`
 	// Container is where the process ran; nil on the host.
 	Container *event.Containment `json:"container,omitempty"`
 	Raw       json.RawMessage    `json:"raw,omitempty"`
@@ -296,6 +299,9 @@ func (r *Record) index() {
 	if r.Excluded {
 		b.WriteString(" excluded")
 	}
+	if r.Deleted {
+		b.WriteString(" deleted")
+	}
 	if c := r.Container; c != nil {
 		b.WriteString(" " + c.Name + " " + c.Image + " " + c.ID)
 	}
@@ -429,7 +435,7 @@ func (s *Store) AppendAlert(a detect.Alert) {
 	s.append(Record{
 		Time: a.Time, Kind: KindAlert, Type: a.Rule.ID, Severity: strings.ToLower(a.Severity.String()),
 		PID: a.PID, PPID: a.PPID, UID: a.UID, Comm: a.Comm,
-		Summary: a.Message, MITRE: a.Rule.MITRE, Excluded: a.Excluded,
+		Summary: a.Message, MITRE: a.Rule.MITRE, Excluded: a.Excluded, Deleted: a.Deleted,
 		Container: a.Container, Raw: a.JSON(),
 	})
 }
@@ -444,8 +450,10 @@ func (s *Store) AppendResponse(typ, summary string, pid uint32, c *event.Contain
 	if strings.HasPrefix(typ, "would ") {
 		kind = KindPreview
 	}
+	var of struct{ Deleted bool }
+	json.Unmarshal(b, &of)
 	s.append(Record{
-		Time: time.Now(), Kind: kind, Type: typ, PID: pid,
+		Time: time.Now(), Kind: kind, Type: typ, PID: pid, Deleted: of.Deleted,
 		Summary: summary, Container: c, Raw: b,
 	})
 }

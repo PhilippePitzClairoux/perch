@@ -360,16 +360,17 @@ func (m *Monitor) Slow(now time.Time) {
 		if known && m.skip != nil && m.skip(p) {
 			continue
 		}
-		exe, err := os.Readlink(m.path("/proc/" + e.Name() + "/exe"))
+		link, err := os.Readlink(m.path("/proc/" + e.Name() + "/exe"))
 		if err != nil {
 			continue // a kernel thread, or gone
 		}
+		exe, deleted := proc.CutDeleted(link)
 		alive[pid] = true
 		if known {
 			m.checkName(p, exe)
 		}
 		m.checkLibraries(pid, exe)
-		m.checkCPU(pid, exe, now)
+		m.checkCPU(pid, exe, deleted, now)
 	}
 	for pid := range m.busy {
 		if !alive[pid] {
@@ -397,7 +398,7 @@ func (m *Monitor) checkName(p proc.Process, exe string) {
 	if now == "" || now == p.Args[0] {
 		return
 	}
-	image := strings.TrimSuffix(filepath.Base(exe), " (deleted)")
+	image := filepath.Base(exe)
 	if claimed, bad := detect.Impersonates(now, image); bad {
 		m.raise(MetaRenamed, &detect.Finding{Key: strconv.Itoa(int(p.PID)),
 			Message: fmt.Sprintf("%s(%d), started as %q, now calls itself %q", image, p.PID, p.Args[0], claimed)}, p.PID)
@@ -422,18 +423,18 @@ func (m *Monitor) checkLibraries(pid uint32, exe string) {
 		if f := strings.Fields(line); len(f) < 6 || !strings.Contains(f[1], "x") {
 			continue
 		}
-		lib := line[i:]
+		lib, deleted := proc.CutDeleted(line[i:])
 		key := fmt.Sprintf("%d|%s", pid, lib)
 		if lib == exe || m.library[key] {
 			continue // its own image is what EXEC_FROM_TMP is about
 		}
 		m.library[key] = true
-		m.raise(MetaTempLibrary, &detect.Finding{Key: key, Details: map[string]any{"library": lib},
+		m.raise(MetaTempLibrary, &detect.Finding{Key: key, Deleted: deleted, Details: map[string]any{"library": lib},
 			Message: fmt.Sprintf("%s(%d) runs code from %s", filepath.Base(exe), pid, lib)}, pid)
 	}
 }
 
-func (m *Monitor) checkCPU(pid uint32, exe string, now time.Time) {
+func (m *Monitor) checkCPU(pid uint32, exe string, deleted bool, now time.Time) {
 	b, err := os.ReadFile(m.path(fmt.Sprintf("/proc/%d/stat", pid)))
 	if err != nil {
 		return
@@ -463,10 +464,10 @@ func (m *Monitor) checkCPU(pid uint32, exe string, now time.Time) {
 	}
 	u.fired = true
 	sev := detect.SevLow
-	if tempLibrary.MatchString(exe) || strings.HasSuffix(exe, " (deleted)") || strings.Contains(exe, "/.") {
+	if tempLibrary.MatchString(exe) || deleted || strings.Contains(exe, "/.") {
 		sev = detect.SevHigh
 	}
-	m.raise(MetaCPU, &detect.Finding{Key: strconv.Itoa(int(pid)), Severity: sev,
+	m.raise(MetaCPU, &detect.Finding{Key: strconv.Itoa(int(pid)), Severity: sev, Deleted: deleted,
 		Message: fmt.Sprintf("%s(%d) used %.1f processors for %s", filepath.Base(exe), pid,
 			(cpu-u.first)/now.Sub(u.since).Seconds(), now.Sub(u.since).Round(time.Minute))}, pid)
 }

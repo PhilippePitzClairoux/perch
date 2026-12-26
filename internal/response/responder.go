@@ -18,6 +18,7 @@ import (
 	"github.com/perch/perch/internal/detect"
 	"github.com/perch/perch/internal/event"
 	"github.com/perch/perch/internal/probe"
+	"github.com/perch/perch/internal/proc"
 	"github.com/perch/perch/internal/scan"
 )
 
@@ -49,6 +50,9 @@ type Action struct {
 	PID    uint32 `json:"pid,omitempty"`
 	Detail string `json:"detail,omitempty"`
 	Err    string `json:"error,omitempty"`
+	// Deleted says that the target is not on disk any more, be it that perch put
+	// it in quarantine.
+	Deleted bool `json:"deleted,omitempty"`
 	// Container the process ran in; Target is then the path it sees.
 	Container *event.Containment `json:"container,omitempty"`
 	// With are the processes that were ended too, since the target or what it
@@ -292,7 +296,7 @@ func (r *Responder) OnScan(res scan.Result) []Action {
 		} else if e, err := r.q.AddScanned(res.Path, res.Key, reason, "scanner"); err != nil {
 			a.Err = err.Error()
 		} else {
-			a.Detail = "id " + e.ID
+			a.Detail, a.Deleted = "id "+e.ID, true
 		}
 		out = append(out, a)
 	}
@@ -386,8 +390,8 @@ func (r *Responder) blockInode(path string, k scan.FileKey, reason string) Actio
 func (r *Responder) kill(pid uint32, img scan.FileKey, reason string, c *event.Containment, preview bool) Action {
 	a := Action{Kind: "kill", PID: pid, Detail: reason}
 	p := int(pid)
-	exe, _ := os.Readlink("/proc/" + strconv.Itoa(p) + "/exe")
-	a.Target = exe
+	exe, deleted := proc.Image(pid)
+	a.Target, a.Deleted = exe, deleted
 	switch {
 	case p <= 1 || p == r.self || r.ancestors[p]:
 		a.Err = "protected process"
@@ -395,7 +399,7 @@ func (r *Responder) kill(pid uint32, img scan.FileKey, reason string, c *event.C
 	case exe == "":
 		a.Err = "process gone or kernel thread"
 		return a
-	case r.excluded(strings.TrimSuffix(exe, " (deleted)"), c):
+	case r.excluded(exe, c):
 		a.Err = "excluded path"
 		return a
 	}

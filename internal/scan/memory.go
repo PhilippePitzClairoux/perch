@@ -20,6 +20,7 @@ import (
 	"github.com/perch/perch/internal/container"
 	"github.com/perch/perch/internal/detect"
 	"github.com/perch/perch/internal/event"
+	"github.com/perch/perch/internal/proc"
 )
 
 // MetaMemory is for signatures found in the memory of a process. As with
@@ -268,16 +269,18 @@ var elfPrefix = append([]byte("\x7fELF"), make([]byte, 60)...)
 
 func (m *MemoryScanner) compare(yr *Yara, clam *clamav.DB, pid uint32, r region, data []byte) []Alert {
 	comm, _ := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid))
-	exe, _ := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+	exe, deleted := proc.Image(pid)
+	mapping, _ := proc.CutDeleted(r.name)
 	name := strings.TrimSpace(string(comm))
 	alert := func(meta detect.Meta, sig, engine string) Alert {
 		meta.ID = MetaMemory.ID + ":" + sig
 		meta.Name = "Memory of a process matches " + sig
 		return Alert{meta, &detect.Finding{
 			Key:     fmt.Sprintf("%d|%s", pid, sig),
+			Deleted: deleted,
 			Message: fmt.Sprintf("the memory of %s(%d) matches %s signature %s, in code that is not from a file", name, pid, engine, sig),
 			Details: map[string]any{"signature": sig, "engine": engine, "path": exe,
-				"region": fmt.Sprintf("%x-%x", r.start, r.end), "permissions": r.perms, "mapping": r.name},
+				"region": fmt.Sprintf("%x-%x", r.start, r.end), "permissions": r.perms, "mapping": mapping},
 		}}
 	}
 	var out []Alert

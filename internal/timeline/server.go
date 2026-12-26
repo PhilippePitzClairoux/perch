@@ -532,11 +532,15 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=perch-timeline-%s.csv", stamp))
 	cw := csv.NewWriter(w)
 	defer cw.Flush()
-	cw.Write([]string{"seq", "time", "kind", "type", "severity", "pid", "ppid", "uid", "comm", "mitre", "excluded", "summary", "container", "container_image"})
+	cw.Write([]string{"seq", "time", "kind", "type", "severity", "pid", "ppid", "uid", "comm", "mitre", "excluded", "summary", "container", "container_image", "deleted"})
 	s.store.Each(f, func(rec *Record) bool {
 		excl := ""
 		if rec.Excluded {
 			excl = "true"
+		}
+		deleted := ""
+		if rec.Deleted {
+			deleted = "true"
 		}
 		ct, image := "", ""
 		if c := rec.Container; c != nil {
@@ -548,7 +552,7 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 			rec.Kind, csvSafe(rec.Type), rec.Severity,
 			u32(rec.PID), u32(rec.PPID), strconv.FormatUint(uint64(rec.UID), 10),
 			csvSafe(rec.Comm), csvSafe(strings.Join(rec.MITRE, " ")), excl, csvSafe(rec.Summary),
-			csvSafe(ct), csvSafe(image),
+			csvSafe(ct), csvSafe(image), deleted,
 		}) == nil
 	})
 }

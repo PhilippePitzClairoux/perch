@@ -25,6 +25,7 @@ type Process struct {
 	SUID     uint32 // saved set-user-ID
 	Comm     string
 	Exe      string
+	Deleted  bool // its file was not on disk any more when perch started
 	Args     []string
 	Start    time.Time
 	ExecAt   time.Time // last exec time; zero if never seen exec
@@ -118,7 +119,8 @@ func readProc(pid uint32) *Process {
 			}
 		}
 	}
-	p.Exe, _ = os.Readlink(dir + "/exe")
+	exe, _ := os.Readlink(dir + "/exe")
+	p.Exe, p.Deleted = CutDeleted(exe)
 	if cl, err := os.ReadFile(dir + "/cmdline"); err == nil {
 		cl = bytes.TrimRight(cl, "\x00")
 		if len(cl) > 0 {
@@ -128,6 +130,19 @@ func readProc(pid uint32) *Process {
 		}
 	}
 	return p
+}
+
+// CutDeleted splits a path as the kernel shows it in /proc into the path and
+// whether the file is gone, which the kernel tells by a word at the end. What is
+// only in memory (/memfd:NAME) counts as gone.
+func CutDeleted(path string) (string, bool) {
+	return strings.CutSuffix(path, " (deleted)")
+}
+
+// Image returns the program that a process runs, and whether its file is gone.
+func Image(pid uint32) (string, bool) {
+	exe, _ := os.Readlink("/proc/" + strconv.FormatUint(uint64(pid), 10) + "/exe")
+	return CutDeleted(exe)
 }
 
 // Get returns a copy of the process, if known.
@@ -238,7 +253,7 @@ func (t *Table) Observe(ev event.Event) (prev Process, known bool) {
 		np := &Process{PID: h.PID, PPID: h.PPID, UID: h.UID, EUID: h.EUID, SUID: h.EUID, Comm: h.Comm, Start: h.Time, Container: h.Container}
 		// A fork inherits its parent's image and credentials.
 		if parent, ok := t.procs[h.PPID]; ok && !parent.Exited {
-			np.Exe, np.Args, np.SUID = parent.Exe, parent.Args, parent.SUID
+			np.Exe, np.Deleted, np.Args, np.SUID = parent.Exe, parent.Deleted, parent.Args, parent.SUID
 			np.LastOutbound = parent.LastOutbound
 			np.Setup = parent.Setup
 		}
@@ -252,7 +267,7 @@ func (t *Table) Observe(ev event.Event) (prev Process, known bool) {
 		}
 		// After exec the saved set-user-ID is the new effective UID.
 		p.PPID, p.UID, p.EUID, p.SUID, p.Comm = h.PPID, h.UID, h.EUID, h.EUID, h.Comm
-		p.Exe, p.Args, p.ExecAt = e.Filename, e.Args, h.Time
+		p.Exe, p.Deleted, p.Args, p.ExecAt = e.Filename, false, e.Args, h.Time
 		p.Container, p.Setup = h.Container, e.RuncInit
 		p.Exited = false
 	case *event.Exit:

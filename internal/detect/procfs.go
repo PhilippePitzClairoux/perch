@@ -96,8 +96,3 @@ func parseProcAddr(s string) netip.AddrPort {
 	}
 	return netip.AddrPortFrom(a, uint16(port))
 }
-
-func readExe(pid uint32) string {
-	l, _ := os.Readlink("/proc/" + strconv.FormatUint(uint64(pid), 10) + "/exe")
-	return l
-}

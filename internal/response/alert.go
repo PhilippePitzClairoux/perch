@@ -13,6 +13,7 @@ import (
 	"github.com/perch/perch/internal/detect"
 	"github.com/perch/perch/internal/event"
 	"github.com/perch/perch/internal/pathclass"
+	"github.com/perch/perch/internal/proc"
 	"github.com/perch/perch/internal/scan"
 )
 
@@ -98,7 +99,9 @@ func (r *Responder) OnAlert(a detect.Alert) (acts []Action, file func() []Action
 		if at == 0 && gone {
 			act = Action{Kind: "kill", PID: a.PID, Target: a.Exe, Detail: why, Err: "the process had already ended"}
 		} else if s := spared(culprit.pid); s != "" {
-			act = spare(culprit.exe, culprit.pid, why, s)
+			exe, deleted := proc.Image(culprit.pid)
+			act = spare(exe, culprit.pid, why, s)
+			act.Deleted = deleted
 		} else if verdict != nil {
 			act = r.killTree(culprit.process, verdict.from, why, a.Container, !r.cfg.Kill)
 		} else {
@@ -212,7 +215,7 @@ func (r *Responder) fileActions(path string, key scan.FileKey, rule string) []Ac
 		if e, err := r.q.AddScanned(path, res.Key, rule, "alert"); err != nil {
 			a.Err = err.Error()
 		} else {
-			a.Detail = "id " + e.ID
+			a.Detail, a.Deleted = "id "+e.ID, true
 		}
 		out = append(out, a)
 	}
@@ -271,8 +274,7 @@ func (r *Responder) ownImage(pid uint32) bool {
 // spared returns why a process must stay alive: without it the computer cannot
 // be used, or not be reached. "" if it can be killed.
 func spared(pid uint32) string {
-	exe, _ := os.Readlink("/proc/" + strconv.Itoa(int(pid)) + "/exe")
-	exe = strings.TrimSuffix(exe, " (deleted)")
+	exe, _ := proc.Image(pid)
 	switch filepath.Dir(exe) {
 	case "/usr/lib/systemd", "/lib/systemd":
 		return "part of systemd"

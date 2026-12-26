@@ -158,8 +158,8 @@ func TestProcesses(t *testing.T) {
 	process(10, "/home/a/miner", "[kworker/0:1]\x00", lib+"/home/a/miner\n", 0)
 	started(11, "/usr/lib/postgresql/16/bin/postgres", "/usr/lib/postgresql/16/bin/postgres")
 	process(11, "/usr/lib/postgresql/16/bin/postgres", "postgres: writer\x00", "", 0)
-	process(12, "/usr/bin/java", "java\x00", "7f00-7f01 r--p 0 08:01 1 /tmp/a.so\n"+lib+"/tmp/jna 1.so\n"+lib+"/tmp/jna 1.so\n", 0)
-	process(13, "/tmp/own", "/tmp/own\x00", lib+"/tmp/own\n", 0)
+	process(12, "/usr/bin/java", "java\x00", "7f00-7f01 r--p 0 08:01 1 /tmp/a.so\n"+lib+"/tmp/jna 1.so (deleted)\n"+lib+"/tmp/jna 1.so (deleted)\n", 0)
+	process(13, "/tmp/own (deleted)", "/tmp/own\x00", lib+"/tmp/own (deleted)\n", 0)
 	h.Slow(now)
 	h.want(`PROCESS_CHANGED_NAME 10 [] miner(10), started as "./miner", now calls itself "[kworker/0:1]"`,
 		"LIBRARY_FROM_TEMP 12 [] java(12) runs code from /tmp/jna 1.so")

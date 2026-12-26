@@ -787,8 +787,8 @@ func Findings(r Result) []Alert {
 		}
 	}
 	if r.Deleted && r.Reason == "sweep" {
-		out = append(out, Alert{MetaDeleted, &detect.Finding{Key: key, Details: details(),
-			Message: fmt.Sprintf("%s(%d) runs from deleted/anonymous image %s", r.Comm, r.PID, r.Path)}})
+		out = append(out, Alert{MetaDeleted, &detect.Finding{Key: key, Deleted: true, Details: details(),
+			Message: fmt.Sprintf("%s(%d) runs %s, which is not on disk any more or never was", r.Comm, r.PID, r.Path)}})
 	}
 	if r.ModuleSigned != nil && !*r.ModuleSigned {
 		verb := "loaded"

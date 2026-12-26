@@ -1309,3 +1309,11 @@ nor is blaming the hedge. The hedge only stood there with a gap in it. You want
 the thing in the nest, and you want it before the next egg goes over the side.
 
 And then, on some quieter day, you do go and look at the gap in the hedge.
+
+## Dunnock — 2026-12-25 (the late Mr. Finch)
+
+There is a habit of writing it into the name: the late Mr. Finch. After a while
+the letters come addressed that way, and somebody files him under L.
+
+He is still Finch. That he is gone is true, and matters, and belongs on its own
+line, where you can also ask it the other way round: who else is gone?

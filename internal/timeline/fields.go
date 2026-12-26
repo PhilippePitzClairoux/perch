@@ -159,7 +159,7 @@ func dig(m map[string]any, path string) any {
 var about = map[string]string{
 	"time": "when it happened, like now-15m or 2026-12-31", "kind": "event, alert or response", "severity": "of an alert; >= medium works too",
 	"type": "exec, net, dns, …, or the ID of the rule of an alert", "pid": "process ID", "ppid": "ID of the parent process", "uid": "user ID", "comm": "name of the process",
-	"summary": "the description in the last column", "mitre": "ATT&CK technique of an alert, like T1059*", "excluded": "an exclusion matched the alert",
+	"summary": "the description in the last column", "mitre": "ATT&CK technique of an alert, like T1059*", "excluded": "an exclusion matched the alert", "deleted": "the program, or the file it is about, was not on disk any more",
 	"container": "ID, name or image; * for any", "rule": "ID or name of the rule of an alert", "exe": "path of the program that ran", "cmdline": "command line, or a part of it",
 	"path": "file that was used", "path2": "new name or link target", "filename": "program that was started", "args": "one argument", "op": "what was done, like open or chmod",
 	"syscall": "name of the system call", "dst": "address connected to; 10.0.0.0/8 works too", "src": "own address of a connection", "dst_port": "port connected to", "dir": "connect, accept, …",
@@ -194,6 +194,7 @@ func buildFields() map[string]*field {
 	column("comm", "string", "comm")
 	column("summary", "text", "summary")
 	column("excluded", "true or false", "nullif(excluded, 0)")
+	fields["deleted"] = &field{Name: "deleted", Kind: "true or false", places: []place{{types: []string{everywhere}, path: "deleted"}}}
 	fields["mitre"] = &field{Name: "mitre", Kind: "string", places: []place{{types: []string{everywhere}, path: "mitre", array: true}}}
 	ct := &field{Name: "container", Kind: "string"}
 	for _, part := range []string{"id", "name", "image", "runtime"} {

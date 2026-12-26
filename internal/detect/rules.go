@@ -327,7 +327,7 @@ func (filelessExecRule) Meta() Meta {
 
 func (filelessExecRule) OnExec(c *Ctx, e *event.Exec) *Finding {
 	// The new image as the kernel sees it. One readlink per exec.
-	exe := readExe(e.PID)
+	exe, deleted := proc.Image(e.PID)
 	f := e.Filename
 	if strings.HasPrefix(f, "/dev/fd/") || strings.HasPrefix(f, "memfd:") ||
 		(strings.HasPrefix(f, "/proc/") && strings.Contains(f, "/fd/")) {
@@ -338,16 +338,16 @@ func (filelessExecRule) OnExec(c *Ctx, e *event.Exec) *Finding {
 		if exe != "" {
 			msg += " (" + exe + ")"
 		}
-		return &Finding{Message: msg}
+		return &Finding{Message: msg, Deleted: deleted}
 	}
 	if strings.HasPrefix(exe, "/memfd:") {
 		if c.PrevKnown && !c.Prev.MemfdAt.IsZero() && e.Time.Sub(c.Prev.MemfdAt) < time.Minute {
-			return &Finding{Message: "memfd_create followed by exec of " + exe}
+			return &Finding{Message: "memfd_create followed by exec of " + exe, Deleted: deleted}
 		}
-		return &Finding{Message: "process image is " + exe}
+		return &Finding{Message: "process image is " + exe, Deleted: deleted}
 	}
-	if strings.HasSuffix(exe, " (deleted)") {
-		return &Finding{Message: "process image is " + exe}
+	if deleted {
+		return &Finding{Message: "runs " + exe + ", which is not on disk any more", Deleted: true}
 	}
 	return nil
 }
