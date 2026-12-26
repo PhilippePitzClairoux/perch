@@ -46,8 +46,10 @@ func (r *Responder) OnAlert(a detect.Alert) (acts []Action, file func() []Action
 		return nil, nil
 	}
 	why := a.Rule.ID
+	cause := &Cause{PID: a.PID, Since: a.Time, Rules: []string{a.Rule.ID}}
 	if verdict != nil {
 		why = verdict.String()
+		cause.Since, cause.Rules = verdict.Since, verdict.Rules
 	}
 	if verdict != nil && (r.cfg.Quarantine || r.cfg.Block || r.cfg.Preview) && a.Container == nil {
 		type image struct {
@@ -69,6 +71,9 @@ func (r *Responder) OnAlert(a detect.Alert) (acts []Action, file func() []Action
 				for _, f := range files {
 					out = append(out, r.onFile(f.path, f.key, why)...)
 				}
+				for i := range out {
+					out[i].Because = cause
+				}
 				return out
 			}
 		}
@@ -82,6 +87,7 @@ func (r *Responder) OnAlert(a detect.Alert) (acts []Action, file func() []Action
 		} else {
 			act = r.kill(a.PID, scan.FileKey{}, why, a.Container, !r.cfg.Kill)
 		}
+		act.Because = cause
 		if act.Container = a.Container; r.cfg.Kill || act.Err == "" {
 			acts = append(acts, act)
 		}

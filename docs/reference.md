@@ -304,7 +304,7 @@ and at least one of them has the severity `-respond-severity` (high) or above. W
 
 Two things act at once, without counting: the blocklist below, and `-kill-on RULE,…`, for example `-kill-on REVERSE_SHELL,CLAMAV_SIGNATURE_MATCH` (`YARA_MATCH` means every YARA rule).
 
-**Preview.** Where an action is off, perch records what it would have done as `would kill` or `would quarantine`, with the alerts that led to it. Look at these on the timeline (kind "would have acted", or `kind: preview`) before you turn `-respond` on, and make exclusions for what is harmless. `-respond-preview=false` turns this off.
+**Preview.** Where an action is off, perch records what it would have done as `would kill` or `would quarantine`, with the alerts that led to it. Look at these on the timeline (kind "would have acted", or `kind: preview`) before you turn `-respond` on, and make exclusions for what is harmless: open the record, or right-click it, and choose **Create exclusion from the alerts behind this…**. The form is then filled in with the rules of these alerts and what they have in common, such as the program. The same works for what perch really did. `-respond-preview=false` turns this off.
 
 **What is done:**
 

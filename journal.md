@@ -1288,3 +1288,13 @@ anyone, and then you have to guard the pen for the rest of your life.
 
 The second only ever works at one door. I have come to think of that as the good
 part. If somebody steals my face, all they get is my kitchen.
+
+## Dunnock — 2026-12-25 (asking for the reasons)
+
+"I would have thrown him out," says the doorman, and that is a useful sentence,
+but only half of one. The other half is why. He was running, he had no hat, he
+came in by the window.
+
+Then you can say: that is my brother, he always does that. And next time the
+doorman knows about the window, and the hat, and my brother. He does not have to
+stop minding windows.

@@ -56,8 +56,9 @@ type tally struct {
 // Verdict is about a process that is malicious.
 type Verdict struct {
 	Count, Usual int
-	Rules        []string // that were matched, without repeats
-	Files        []string // that it has to do with and that match signatures
+	Rules        []string  // that were matched, without repeats
+	Since        time.Time // of the first of these alerts
+	Files        []string  // that it has to do with and that match signatures
 }
 
 func (v Verdict) String() string {
@@ -198,7 +199,7 @@ func (j *Judge) Add(a *detect.Alert, start string, severe detect.Severity) *Verd
 	t.judged = true
 	rules := slices.Clone(t.rules)
 	slices.Sort(rules)
-	return &Verdict{len(t.times), usual, slices.Compact(rules), t.files}
+	return &Verdict{len(t.times), usual, slices.Compact(rules), t.times[0], t.files}
 }
 
 // StateName, SaveState and LoadState keep the baseline over restarts.

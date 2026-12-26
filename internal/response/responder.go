@@ -51,6 +51,16 @@ type Action struct {
 	Err    string `json:"error,omitempty"`
 	// Container the process ran in; Target is then the path it sees.
 	Container *event.Containment `json:"container,omitempty"`
+	// Because is what led to it, if that was alerts.
+	Because *Cause `json:"because,omitempty"`
+}
+
+// Cause tells which alerts led to an action: those of a process with these rules,
+// from Since until the action.
+type Cause struct {
+	PID   uint32    `json:"pid"`
+	Since time.Time `json:"since"`
+	Rules []string  `json:"rules"`
 }
 
 // Would begins the kind of an action that was not taken, since it is turned off.

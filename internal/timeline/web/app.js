@@ -579,6 +579,7 @@ async function loadTimeline(whileTyping) {
     if (r.kind === "alert") tr.menu = () => [{ label: "Create exclusion from alert…", fn: () => prefillExclusionFromRecord(r) },
       ...((r.type || "").startsWith("MEMORY_MATCH") ? [{ label: "Do not scan the memory of this program…", fn: () => prefillExclusionFromRecord(r, true) }] : []),
       ...(picked.size > 1 ? [{ label: `Create one exclusion for the ${picked.size} selected alerts…`, fn: () => prefillFromPicked() }] : [])];
+    else if (causeOf(r)) tr.menu = () => [{ label: "Create exclusion from the alerts behind this…", fn: () => prefillFromCause(r) }];
     if (selected === r.seq) tr.classList.add("sel");
     rows.appendChild(tr);
   }
@@ -687,7 +688,7 @@ const eventTexts = {
 };
 function describeEvent(r) {
   const raw = parsedRaw(r) || {};
-  if (r.kind === "preview") return "perch did nothing here. This is what it would have done if the action were turned on under Settings, Active response. If it would have been wrong, make an exclusion for the alert before you turn it on.";
+  if (r.kind === "preview") return "perch did nothing here. This is what it would have done if the action were turned on under Settings, Active response. If it would have been wrong, make an exclusion from the alerts behind it before you turn it on.";
   if (r.type === "spare") return "An alert would have called for a response, but perch left this alone on purpose. The text below says why.";
   if (r.kind === "response") return "perch acted, for example by stopping a program or moving a file to quarantine, as set up under active response. If the action failed, the text below says so.";
   const text = eventTexts[r.type + " " + (raw.op || raw.dir)] || eventTexts[r.type];
@@ -734,6 +735,11 @@ function selectRecord(r, tr) {
     const ex = el("button", "mini", "Create exclusion from alert…");
     ex.title = "open the Exclusions tab with an add form prefilled from this alert";
     ex.addEventListener("click", () => prefillExclusionFromRecord(r));
+    body.appendChild(ex);
+  } else if (causeOf(r)) {
+    const ex = el("button", "mini", "Create exclusion from the alerts behind this…");
+    ex.title = "open the Exclusions tab with an add form filled in from the alerts that led to this";
+    ex.addEventListener("click", () => prefillFromCause(r));
     body.appendChild(ex);
   }
   const kv = el("div", "kv");
@@ -1124,8 +1130,7 @@ const parentOf = (r, raw) => { const anc = (raw && raw.ancestry_info) || []; ret
 
 // prefillFromPicked fills the form with one exclusion for all picked alerts:
 // their rules, and what they have in common. The server works it out.
-async function prefillFromPicked() {
-  const list = [...picked.values()];
+async function prefillFromPicked(list = [...picked.values()]) {
   if (list.length === 1) return prefillExclusionFromRecord(list[0]);
   setView("exclusions");
   clearExclForm(); setExclEditMode(null);
@@ -1167,6 +1172,27 @@ async function prefillFromPicked() {
     " Review it, then Add.", !vague && !d.missed);
 }
 let commonRun = null; // the latest comparison
+
+// causeOf tells which alerts led to a response of perch, or would have.
+const causeOf = (r) => (r.kind === "preview" || r.kind === "response") && (parsedRaw(r) || {}).because || null;
+// prefillFromCause fills the form with one exclusion for these alerts. Without
+// them, the process is not judged malicious the next time.
+async function prefillFromCause(r) {
+  const c = causeOf(r), list = [];
+  setView("exclusions");
+  clearExclForm(); setExclEditMode(null);
+  xMsg("looking up the alerts…", true);
+  const run = commonRun = {};
+  try {
+    const q = new URLSearchParams({ kind: "alert", pid: c.pid, since: c.since, until: r.time, excluded: "0", limit: "1000" });
+    const a = await api("/api/events?" + q);
+    if (!a.ok) throw new Error((await a.text()).trim());
+    list.push(...(await a.json()).records.filter((x) => c.rules.includes(x.type)));
+  } catch (e) { if (run === commonRun) xMsg("the alerts could not be looked up: " + e.message, false); return; }
+  if (run !== commonRun || editIndex !== null || $("xRules").value) return;
+  if (!list.length) return xMsg("The alerts that led to this are not on the timeline any more, or are excluded already.", false);
+  return prefillFromPicked(list);
+}
 
 async function loadStats() {
   let s; try { s = await (await api("/api/stats")).json(); } catch { return; }
