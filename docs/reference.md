@@ -297,10 +297,14 @@ Nothing is done unless you ask for it with `-respond`. perch then acts on proces
 **When a process is malicious.** A single alert proves little, so perch counts the alerts of each process within an hour. It acts when there are
 
 - more than processes of this program usually have,
-- more than 95% of all processes with alerts on this computer have,
+- more than 95% of all processes with alerts on this computer raised themselves,
 - more than `-respond-min-alerts` (3),
 
-and at least one of them has the severity `-respond-severity` (high) or above. What is usual is learned over `-respond-learn` (7 days); until then perch does not act. Alerts that are already on the timeline count, so with a week of history it can act at once. The baseline is kept over restarts, survives updates of programs (`/opt/app-1.2/x` and `/opt/app-1.3/x` are the same), and does not grow with processes that were judged malicious. Excluded alerts and those of severity info are not counted. Each process counts for itself: alerts of the programs it starts are theirs.
+and at least one of them has the severity `-respond-severity` (high) or above. What is usual is learned over `-respond-learn` (7 days); until then perch does not act. Alerts that are already on the timeline count, so with a week of history it can act at once. The baseline is kept over restarts, survives updates of programs (`/opt/app-1.2/x` and `/opt/app-1.3/x` are the same), and does not grow with processes that were judged malicious. Excluded alerts and those of severity info are not counted.
+
+**What started it.** An alert counts for the process that raised it and for up to three generations of its parents, as long as these are shells, wrappers such as `sudo`, or one-liners such as `python3 -c`. So if nginx is made to start `bash`, which starts `sh`, which runs `cat /etc/shadow` and `curl`, the alerts of all of them add up for `bash`, even though each command is gone after a moment. perch then ends the topmost malicious one, `bash`, with everything that it started.
+
+Counting ends at the program that started the first shell, here nginx. It is named in the record ("started by /usr/sbin/nginx") but not to blame, and keeps running. Only if that program is outside of the system directories (`/tmp/dropper`) and raised an alert of at least `-respond-severity` itself is it counted, and ended, too. What is usual for a shell is learned separately for each such origin: a busy terminal does not make the same normal below nginx.
 
 Two things act at once, without counting: the blocklist below, and `-kill-on RULE,…`, for example `-kill-on REVERSE_SHELL,CLAMAV_SIGNATURE_MATCH` (`YARA_MATCH` means every YARA rule).
 
@@ -308,8 +312,8 @@ Two things act at once, without counting: the blocklist below, and `-kill-on RUL
 
 **What is done:**
 
-- `kill`: SIGKILL to the process, sent through a pidfd after checking that it is still the same process. Not to its children.
-- `quarantine`: the file of the program is copied into `<state-dir>/quarantine/<id>/` (0700 directory, file mode 0400) with JSON metadata (original path, mode, owner, SHA-256, reason). The original then loses all permissions, so that other hard links to it cannot be run either, and is removed. A script that matches a YARA rule or ClamAV signature is treated the same way. `perch quarantine list` shows what is there, `restore ID` puts a file back with its mode and owner, `delete ID` removes it for good. Nothing is deleted automatically. Quarantine does not end a running process, so use it together with `kill`.
+- `kill`: SIGKILL to the process, sent through a pidfd after checking that it is still the same process, and to everything that it started, listed in the record. They are all stopped first, so that none can start another in the meantime. Programs that went to the background are included if they raised one of the alerts. `-kill-on` ends only the one process that raised the alert.
+- `quarantine`: the file of the program is copied into `<state-dir>/quarantine/<id>/` (0700 directory, file mode 0400) with JSON metadata (original path, mode, owner, SHA-256, reason). The same happens to the files of programs that it started and that raised alerts. The original then loses all permissions, so that other hard links to it cannot be run either, and is removed. A script that matches a YARA rule or ClamAV signature is treated the same way. `perch quarantine list` shows what is there, `restore ID` puts a file back with its mode and owner, `delete ID` removes it for good. Nothing is deleted automatically. Quarantine does not end a running process, so use it together with `kill`.
 - `block`: the inode goes into the kernel `blocked_inodes` map. The BPF LSM then denies its execution (`bprm_check_security`) and executable mappings (`mmap_file`). On kernels where `mmap_file` cannot be attached, all opens are denied instead.
 
 **What is left alone** (recorded as `spare`, with the reason):
@@ -317,7 +321,7 @@ Two things act at once, without counting: the blocklist below, and `-kill-on RUL
 - Files that are exactly as their package delivered them. If a shell is malicious, its process is killed, but the genuine `/bin/bash` stays. A `/bin/bash` that was tampered with is taken away. Where perch cannot ask a package manager, files in system directories stay.
 - systemd, D-Bus and the SSH server: without them the computer cannot be used or reached.
 
-Never touched are perch itself, what started it, pid 1 and `-respond-exclude` paths. The start of a login shell by the SSH server is not counted either, so that a login cannot be cut off for being a login. This does not cover commands run over SSH, or what is done in the shell.
+Never touched are perch itself, what started it (your terminal, if you run it by hand), pid 1, the first process of a container (as a parent) and `-respond-exclude` paths. The start of a login shell by the SSH server is not counted either, so that a login cannot be cut off for being a login. This does not cover commands run over SSH, or what is done in the shell.
 
 - The **blocklist** (`perch block add -path /opt/x` or `-sha256 H`) is persistent. Path entries are enforced in the kernel at startup. Hash entries kill the process and block the inode wherever a matching file is executed.
 

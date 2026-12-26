@@ -111,7 +111,7 @@ func TestOnAlert(t *testing.T) {
 			kinds := ""
 			for _, x := range acts {
 				kinds += x.Kind + ","
-				if b := x.Because; b == nil || b.PID != a.PID || !b.Since.Equal(a.Time) || len(b.Rules) != 1 || b.Rules[0] != c.rule {
+				if b := x.Because; b == nil || len(b.PIDs) != 1 || b.PIDs[0] != a.PID || !b.Since.Equal(a.Time) || len(b.Rules) != 1 || b.Rules[0] != c.rule {
 					t.Errorf("%s: because of %+v", x.Kind, b)
 				}
 			}

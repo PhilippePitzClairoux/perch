@@ -16,7 +16,7 @@ func TestAlertHistory(t *testing.T) {
 	defer s.Close()
 	at := time.Now().Add(-time.Hour)
 	for i, a := range []detect.Alert{
-		{Exe: "/a", Severity: detect.SevHigh},
+		{Exe: "/a", Severity: detect.SevHigh, AncestryInfo: []detect.ProcInfo{{PID: 10, Exe: "/a"}, {PID: 9, Exe: "/bin/sh"}}},
 		{Exe: "/b", Severity: detect.SevHigh, Excluded: true},
 		{Exe: "/c", Severity: detect.SevInfo},
 		{Exe: "/d", Severity: detect.SevLow, Container: &event.Containment{ID: "x", Image: "img"}},
@@ -29,6 +29,9 @@ func TestAlertHistory(t *testing.T) {
 	err = s.AlertHistory(100, func(a *detect.Alert, since time.Time) {
 		if since.Sub(at).Abs() > time.Second || a.Rule.ID != "R" || a.PID < 10 || a.Time.Before(at.Add(-time.Second)) {
 			t.Errorf("%+v since %v", a, since)
+		}
+		if a.Exe == "/a" && (len(a.AncestryInfo) != 2 || a.AncestryInfo[1].Exe != "/bin/sh") {
+			t.Errorf("parents: %+v", a.AncestryInfo)
 		}
 		name := a.Exe
 		if a.Container != nil {

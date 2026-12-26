@@ -1298,3 +1298,14 @@ came in by the window.
 Then you can say: that is my brother, he always does that. And next time the
 doorman knows about the window, and the hat, and my brother. He does not have to
 stop minding windows.
+
+## Dunnock — 2026-12-25 (who sent you)
+
+A dunnock's nest sometimes has a cuckoo's egg in it. I will say, for my family,
+that we are famously bad at noticing. The egg is not even the right blue.
+
+If you do notice, throwing out what the young cuckoo broke is not much use, and
+nor is blaming the hedge. The hedge only stood there with a gap in it. You want
+the thing in the nest, and you want it before the next egg goes over the side.
+
+And then, on some quieter day, you do go and look at the gap in the hedge.

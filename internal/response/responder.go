@@ -51,14 +51,17 @@ type Action struct {
 	Err    string `json:"error,omitempty"`
 	// Container the process ran in; Target is then the path it sees.
 	Container *event.Containment `json:"container,omitempty"`
+	// With are the processes that were ended too, since the target or what it
+	// started had started them.
+	With []string `json:"with,omitempty"`
 	// Because is what led to it, if that was alerts.
 	Because *Cause `json:"because,omitempty"`
 }
 
-// Cause tells which alerts led to an action: those of a process with these rules,
+// Cause tells which alerts led to an action: those of processes with these rules,
 // from Since until the action.
 type Cause struct {
-	PID   uint32    `json:"pid"`
+	PIDs  []uint32  `json:"pids"`
 	Since time.Time `json:"since"`
 	Rules []string  `json:"rules"`
 }
@@ -76,6 +79,12 @@ func (a Action) String() string {
 	}
 	if a.PID != 0 {
 		s += fmt.Sprintf(" pid=%d", a.PID)
+	}
+	if n := len(a.With); n > 0 {
+		s += " with " + strings.Join(a.With[:min(n, 10)], ", ")
+		if n > 10 {
+			s += fmt.Sprintf(" and %d more", n-10)
+		}
 	}
 	if a.Detail != "" {
 		s += " (" + a.Detail + ")"

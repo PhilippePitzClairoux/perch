@@ -1184,10 +1184,12 @@ async function prefillFromCause(r) {
   xMsg("looking up the alerts…", true);
   const run = commonRun = {};
   try {
-    const q = new URLSearchParams({ kind: "alert", pid: c.pid, since: c.since, until: r.time, excluded: "0", limit: "1000" });
-    const a = await api("/api/events?" + q);
-    if (!a.ok) throw new Error((await a.text()).trim());
-    list.push(...(await a.json()).records.filter((x) => c.rules.includes(x.type)));
+    for (const pid of c.pids || [c.pid]) {
+      const q = new URLSearchParams({ kind: "alert", pid, since: c.since, until: r.time, excluded: "0", limit: "1000" });
+      const a = await api("/api/events?" + q);
+      if (!a.ok) throw new Error((await a.text()).trim());
+      list.push(...(await a.json()).records.filter((x) => c.rules.includes(x.type)));
+    }
   } catch (e) { if (run === commonRun) xMsg("the alerts could not be looked up: " + e.message, false); return; }
   if (run !== commonRun || editIndex !== null || $("xRules").value) return;
   if (!list.length) return xMsg("The alerts that led to this are not on the timeline any more, or are excluded already.", false);

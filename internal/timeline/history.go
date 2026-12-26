@@ -1,6 +1,7 @@
 package timeline
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/perch/perch/internal/detect"
@@ -21,7 +22,8 @@ func (s *Store) AlertHistory(max int, fn func(a *detect.Alert, since time.Time))
 	ts, _ := first.Rows[0][0].(int64)
 	since := time.Unix(0, ts)
 	res, err := s.log.QuerySQL(`SELECT ts, type, severity, pid, comm,
-		json_extract(CAST(raw AS TEXT), '$.raw.exe'), json_extract(CAST(raw AS TEXT), '$.container.image')
+		json_extract(CAST(raw AS TEXT), '$.raw.exe'), json_extract(CAST(raw AS TEXT), '$.container.image'),
+		json_extract(CAST(raw AS TEXT), '$.raw.ancestry_info')
 		FROM events WHERE kind = 'alert' AND ifnull(excluded, 0) = 0 AND severity != 'info' ORDER BY seq DESC`, max)
 	if err != nil {
 		return err
@@ -36,6 +38,7 @@ func (s *Store) AlertHistory(max int, fn func(a *detect.Alert, since time.Time))
 		if image := text(6); image != "" {
 			a.Container = &event.Containment{Image: image}
 		}
+		json.Unmarshal([]byte(text(7)), &a.AncestryInfo)
 		fn(a, since)
 	}
 	return nil

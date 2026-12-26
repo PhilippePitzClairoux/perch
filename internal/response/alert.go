@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -38,52 +39,68 @@ func (r *Responder) OnAlert(a detect.Alert) (acts []Action, file func() []Action
 	if gone {
 		start = "ended"
 	}
-	var verdict *Verdict
+	self := image{}
+	if !gone && a.Container == nil && (r.cfg.Quarantine || r.cfg.Block || r.cfg.Preview) {
+		// Which file it is has to be known before the process is gone.
+		self.path, self.key, _ = imageOf(a.PID)
+	}
+	who, origin := r.subjects(&a, start)
+	at, verdict := 0, (*Verdict)(nil)
 	if r.cfg.Judge != nil {
-		verdict = r.cfg.Judge.Add(&a, start, r.cfg.MinSeverity)
+		at, verdict = r.cfg.Judge.Add(&a, who, self, r.cfg.MinSeverity)
 	}
 	if verdict == nil && !listed {
 		return nil, nil
 	}
 	why := a.Rule.ID
-	cause := &Cause{PID: a.PID, Since: a.Time, Rules: []string{a.Rule.ID}}
+	cause := &Cause{PIDs: []uint32{a.PID}, Since: a.Time, Rules: []string{a.Rule.ID}}
 	if verdict != nil {
+		if !who[at].known {
+			verdict.Origin = origin
+		}
 		why = verdict.String()
-		cause.Since, cause.Rules = verdict.Since, verdict.Rules
+		cause = &Cause{PIDs: verdict.PIDs, Since: verdict.Since, Rules: verdict.Rules}
 	}
+	culprit := who[at]
 	if verdict != nil && (r.cfg.Quarantine || r.cfg.Block || r.cfg.Preview) && a.Container == nil {
-		type image struct {
-			path string
-			key  scan.FileKey
+		// The file of the culprit first, then those of what it started and that
+		// raised alerts, then scripts and the like.
+		files := []image{self}
+		if at > 0 {
+			var top image
+			top.path, top.key, _ = imageOf(culprit.pid)
+			files = []image{top}
 		}
-		var files []image
-		// Which file it is has to be known before the process is gone.
-		if path, key, ok := imageOf(a.PID); ok && !gone {
-			files = append(files, image{path, key})
-		}
-		for _, p := range verdict.Files { // scripts, for example
-			if len(files) == 0 || files[0].path != p {
+		files = append(files, verdict.images...)
+		for _, p := range verdict.Files {
+			if !slices.ContainsFunc(files, func(f image) bool { return f.path == p }) {
 				files = append(files, image{path: p})
 			}
 		}
-		if len(files) > 0 {
-			file = func() (out []Action) {
-				for _, f := range files {
-					out = append(out, r.onFile(f.path, f.key, why)...)
+		file = func() (out []Action) {
+			for i, f := range files {
+				if f.path == "" || slices.Index(files, f) < i {
+					continue
 				}
-				for i := range out {
-					out[i].Because = cause
+				for _, act := range r.onFile(f.path, f.key, why) {
+					if i > 0 && act.Kind == "spare" {
+						continue // cat and the like, which nobody expected to be taken away
+					}
+					act.Because = cause
+					out = append(out, act)
 				}
-				return out
 			}
+			return out
 		}
 	}
 	if r.cfg.Kill || r.cfg.Preview {
 		var act Action
-		if gone {
+		if at == 0 && gone {
 			act = Action{Kind: "kill", PID: a.PID, Target: a.Exe, Detail: why, Err: "the process had already ended"}
-		} else if s := spared(a.PID); s != "" {
-			act = spare(a.Exe, a.PID, why, s)
+		} else if s := spared(culprit.pid); s != "" {
+			act = spare(culprit.exe, culprit.pid, why, s)
+		} else if verdict != nil {
+			act = r.killTree(culprit.process, verdict.from, why, a.Container, !r.cfg.Kill)
 		} else {
 			act = r.kill(a.PID, scan.FileKey{}, why, a.Container, !r.cfg.Kill)
 		}
@@ -93,6 +110,41 @@ func (r *Responder) OnAlert(a detect.Alert) (acts []Action, file func() []Action
 		}
 	}
 	return r.report(acts), file
+}
+
+// subjects returns the processes that an alert counts for, as lineage does, but
+// only those that still run and may be ended. start is that of the first.
+func (r *Responder) subjects(a *detect.Alert, start string) (who []subject, origin string) {
+	all, origin := lineage(a)
+	all[0].process = process{pid: a.PID, start: start}
+	who = all[:1]
+	for _, s := range all[1:] {
+		pid := int(s.pid)
+		if pid == r.self || r.ancestors[pid] || r.excluded(s.exe, a.Container) || r.isExcluded(s.exe, "", a.Container) || spared(s.pid) != "" ||
+			a.Container != nil && firstInContainer(s.pid) {
+			break
+		}
+		ticks, began := startOf(s.pid)
+		if ticks == "" || began.After(a.Time.Add(time.Second)) {
+			continue // it ended, but what started it may still be there
+		}
+		s.start, s.exe = ticks, ""
+		who = append(who, s)
+	}
+	return who, origin
+}
+
+// firstInContainer reports whether a process is the one a container runs for:
+// without it, the container ends.
+func firstInContainer(pid uint32) bool {
+	b, _ := os.ReadFile("/proc/" + strconv.Itoa(int(pid)) + "/status")
+	for line := range strings.Lines(string(b)) {
+		if v, ok := strings.CutPrefix(line, "NSpid:"); ok {
+			f := strings.Fields(v)
+			return len(f) > 1 && f[len(f)-1] == "1"
+		}
+	}
+	return false
 }
 
 func (r *Responder) report(acts []Action) []Action {

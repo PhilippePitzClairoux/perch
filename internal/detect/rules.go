@@ -98,6 +98,9 @@ func imageName(s string) string {
 // another program that runs scripts.
 func IsInterpreter(name string) bool { return isShell(name) || isInterpreter(name) }
 
+// IsShell reports whether name, a path or a process name, is a shell.
+func IsShell(name string) bool { return isShell(name) }
+
 func isShell(name string) bool { return shells[imageName(name)] }
 func isInterpreter(name string) bool {
 	return interpreters[imageName(name)] || interpreters[filepath.Base(name)]
