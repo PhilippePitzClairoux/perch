@@ -1213,3 +1213,13 @@ wall that is only meant to be shut.
 
 I suppose the hard part was never the stone. It was deciding, eighty times over,
 who may come through.
+
+## Dunnock — 2026-12-25 (two clerks)
+
+A second pair of hands helps most when the work was waiting for hands. When it
+was waiting for one careful person to read each page in order, the second pair
+mostly holds the pages.
+
+Rowers know the other half of it. Eight people in a boat are not eight times as
+fast as one; they are a good deal less than twice as fast. The rest goes into
+the water, and into keeping time.
