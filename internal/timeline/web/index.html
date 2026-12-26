@@ -497,9 +497,16 @@
   <div class="excl-cols">
     <div class="excl-main">
       <h3 class="excl-h" id="xFormTitle">Add an exclusion</h3>
-      <p class="hint">An alert is suppressed when <b>every</b> field you set matches (any value within a field). Lists are comma-separated. An exe or parent path covers only the host unless you also name a container. Click an existing exclusion below to edit it. A running monitor applies changes within ~10s.</p>
+      <p class="hint">There are three types: for alerts, for signatures, and for the memory scan. An exclusion applies when <b>every</b> field you set matches (any value within a field). Lists are comma-separated. An exe or parent path covers only the host unless you also name a container. Click an existing exclusion below to edit it. A running monitor applies changes within ~10s.</p>
       <form id="exclForm" class="excl-form" autocomplete="off">
+        <label>Type<select id="xType">
+          <option value="">Alerts</option>
+          <option value="signature">Signature (YARA, ClamAV)</option>
+          <option value="memory">Memory scan</option>
+        </select></label>
+        <p id="xTypeHint" class="hint"></p>
         <label>Reason<input id="xReason" type="text" placeholder="why this is benign"></label>
+        <label class="hidden">Signatures<input id="xSigs" type="text" placeholder="PERCH_XMRig_Miner, Unix.Trojan.*"></label>
         <label>Rule IDs<input id="xRules" type="text" placeholder="EXEC_FROM_TMP, UNUSUAL_*"></label>
         <label>Comm<input id="xComm" type="text" placeholder="healthcheck"></label>
         <label>Exe path<input id="xExe" type="text" placeholder="/opt/ci/*"></label>
@@ -520,7 +527,7 @@
       <div class="tablewrap">
         <table id="xtbl">
           <thead><tr>
-            <th>id</th><th>rules</th><th>comm</th><th>exe</th><th>cmdline</th><th>uid</th><th>parent</th><th>container</th><th>reason</th><th></th>
+            <th>id</th><th>type</th><th>rules / signatures</th><th>comm</th><th>exe</th><th>cmdline</th><th>uid</th><th>parent</th><th>container</th><th>reason</th><th></th>
           </tr></thead>
           <tbody id="xrows"></tbody>
         </table>

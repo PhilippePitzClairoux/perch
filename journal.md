@@ -1257,3 +1257,12 @@ dull. But one real duck did something I would never have carved, because it had
 not occurred to me that a duck might.
 
 You can only carve what you already know about ducks.
+
+## Dunnock — 2026-12-25 (the list by the door)
+
+Every old house has a list by the door, written or not, of the noises that do not
+count. The third stair. The pipe at four in the morning. The shutter, but only
+when the wind is from the west.
+
+It is a good list, and one has to be careful with it. "Ignore the shutter" is
+fine. "Ignore whatever sounds like the shutter" is how somebody gets in.

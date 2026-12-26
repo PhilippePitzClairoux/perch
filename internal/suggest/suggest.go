@@ -85,7 +85,7 @@ func suggestable(rule string) bool {
 	}
 	deny := []string{
 		"SELF_", "SENSOR_", "BPF_", "ENFORCEMENT_", "HIDDEN_", "KERNEL_TAINTED",
-		"LD_PRELOAD", "INTEL_", "YARA_", "BINARY_MODIFIED", "UNSIGNED_KERNEL_MODULE",
+		"LD_PRELOAD", "INTEL_", "YARA_", "CLAMAV_", "MEMORY_MATCH", "BINARY_MODIFIED", "UNSIGNED_KERNEL_MODULE",
 		"PROCESS_IMAGE_DELETED", "MONITOR_STOP", "CONSOLE_",
 	}
 	for _, p := range deny {

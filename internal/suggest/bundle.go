@@ -51,7 +51,7 @@ func BundleExclusions(items []exclude.Exclusion, min int) []Bundle {
 	}
 	groups := map[string]*group{}
 	for i, e := range items {
-		if len(e.Exe) == 0 {
+		if len(e.Exe) == 0 || e.Type != exclude.TypeAlert {
 			continue
 		}
 		// Only exe-only (plus rules) exclusions are safe to widen by path.

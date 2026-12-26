@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -492,6 +493,8 @@ func runExclude(args []string) error {
 	file := fs.String("file", "", "exclusions YAML file (default <state-dir>/exclusions.yml)")
 	id := fs.String("id", "", "label for the exclusion (add/remove)")
 	reason := fs.String("reason", "", "why this is excluded (add)")
+	typeF := fs.String("type", "", "signature = matches of the signatures given with -signature, in files and memory; memory = do not scan the memory of these programs; empty = alerts")
+	sigF := fs.String("signature", "", "names of YARA rules or ClamAV signatures, comma separated; globs ok (implies -type signature)")
 	rulesF := fs.String("rule", "", "rule IDs to exclude, comma separated; globs ok (e.g. EXEC_FROM_TMP,SELF_*)")
 	commF := fs.String("comm", "", "process comm(s), comma separated; globs ok")
 	exeF := fs.String("exe", "", "executable/image path(s), comma separated; globs ok (e.g. /opt/app/*)")
@@ -507,7 +510,7 @@ func runExclude(args []string) error {
 	resetSug := fs.Bool("reset", false, "with suggest: forget all previously cleared suggestions")
 	fs.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: perch exclude [flags] list | add [matchers] | remove ID|INDEX | test [matchers] | suggest [-min N] [-apply|-clear|-reset] | bundle [-group-min N] [-apply]")
-		fmt.Fprintln(os.Stderr, "matchers: -rule -comm -exe -cmdline -uid -parent -container (an alert matches when every set matcher matches)")
+		fmt.Fprintln(os.Stderr, "matchers: -signature -rule -comm -exe -cmdline -uid -parent -container (an alert matches when every set matcher matches)")
 		fs.PrintDefaults()
 	}
 	sub, pos := parseSub(fs, args, "list")
@@ -526,8 +529,12 @@ func runExclude(args []string) error {
 		if err != nil {
 			return exclude.Exclusion{}, fmt.Errorf("uid: %w", err)
 		}
+		kind := *typeF
+		if kind == "" && *sigF != "" {
+			kind = exclude.TypeSignature
+		}
 		return exclude.Exclusion{
-			ID: *id, Reason: *reason,
+			ID: *id, Reason: *reason, Type: kind, Signatures: splitList(*sigF),
 			Rules: splitList(*rulesF), Comm: splitList(*commF), Exe: splitList(*exeF),
 			Cmdline: splitList(*cmdF), UID: uids, Parent: splitList(*parentF), Container: splitList(*ctF),
 		}, nil
@@ -536,9 +543,10 @@ func runExclude(args []string) error {
 	switch sub {
 	case "list", "ls":
 		tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(tw, "#\tID\tRULES\tCOMM\tEXE\tCMDLINE\tUID\tPARENT\tCONTAINER\tREASON")
+		fmt.Fprintln(tw, "#\tID\tTYPE\tSIGNATURES\tRULES\tCOMM\tEXE\tCMDLINE\tUID\tPARENT\tCONTAINER\tREASON")
 		for i, e := range set.List() {
-			fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", i, dash(e.ID),
+			fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", i, dash(e.ID),
+				cmp.Or(e.Type, "alert"), join(e.Signatures),
 				join(e.Rules), join(e.Comm), join(e.Exe), join(e.Cmdline),
 				joinU32(e.UID), join(e.Parent), join(e.Container), dash(e.Reason))
 		}
@@ -609,7 +617,10 @@ func runExclude(args []string) error {
 		if len(e.UID) > 0 {
 			uid = e.UID[0]
 		}
-		subj := exclude.Subject{Rule: first(e.Rules), Comm: first(e.Comm), Exe: first(e.Exe), Cmdline: first(e.Cmdline), UID: uid}
+		subj := exclude.Subject{Rule: first(e.Rules), Signature: first(e.Signatures), Comm: first(e.Comm), Exe: first(e.Exe), Cmdline: first(e.Cmdline), UID: uid}
+		if e.Type == exclude.TypeMemory {
+			subj.Rule = scan.MetaMemory.ID
+		}
 		if p := first(e.Parent); strings.Contains(p, "/") {
 			subj.ParentExe = p
 		} else {

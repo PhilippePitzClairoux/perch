@@ -47,7 +47,27 @@ func TestClamTruncated(t *testing.T) {
 	}
 	defer f.Close()
 	os.Truncate(p, 5000)
-	if _, ok, err := clamContent(db, f, 1<<20); ok || err == nil {
-		t.Fatalf("%v %v", ok, err)
+	if names, err := clamContent(db, f, 1<<20); len(names) > 0 || err == nil {
+		t.Fatalf("%v %v", names, err)
+	}
+}
+
+// An excluded signature must not hide another one that matches as well.
+func TestPreferNotExcluded(t *testing.T) {
+	dir := t.TempDir()
+	db, f := filepath.Join(dir, "a.ndb"), filepath.Join(dir, "f")
+	os.WriteFile(db, []byte("One:0:*:6576696c31\nTwo:0:*:6576696c32\n"), 0o644)
+	os.WriteFile(f, []byte("\x00\x00\x00\x00 evil1 evil2"), 0o644)
+	c, err := clamav.Load(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := New(Config{Clam: c})
+	for _, tc := range []struct{ excluded, want string }{{"", "One"}, {"One", "Two"}, {"Two", "One"}, {"both", "One"}} {
+		r := s.ScanPath(f) // from the cache after the first time
+		r.Prefer(func(n string) bool { return tc.excluded == "both" || n == tc.excluded })
+		if r.Clam != tc.want {
+			t.Errorf("without %q: %q", tc.excluded, r.Clam)
+		}
 	}
 }

@@ -577,6 +577,7 @@ async function loadTimeline(whileTyping) {
     tr.addEventListener("click", (ev) => { if ((ev.ctrlKey || ev.metaKey) && tr.pickBox) pickAlert(r, !picked.has(r.seq)); else selectRecord(r, tr); });
     tr.pick = () => selectRecord(r, tr);
     if (r.kind === "alert") tr.menu = () => [{ label: "Create exclusion from alert…", fn: () => prefillExclusionFromRecord(r) },
+      ...((r.type || "").startsWith("MEMORY_MATCH") ? [{ label: "Do not scan the memory of this program…", fn: () => prefillExclusionFromRecord(r, true) }] : []),
       ...(picked.size > 1 ? [{ label: `Create one exclusion for the ${picked.size} selected alerts…`, fn: () => prefillFromPicked() }] : [])];
     if (selected === r.seq) tr.classList.add("sel");
     rows.appendChild(tr);
@@ -1063,7 +1064,9 @@ async function imageLater(ct) {
 // The ephemeral pid is left blank because a durable exclusion
 // should not pin to one process instance; the user can add it if they want a
 // one-off. Matchers AND together, so the user is told to trim what is too narrow.
-function prefillExclusionFromRecord(r) {
+// Of a match of a signature, it takes the signature and the program instead. With
+// memory, the exclusion is for the memory scan of the program.
+function prefillExclusionFromRecord(r, memory) {
   const raw = parsedRaw(r);
   const rule = (raw && raw.rule && raw.rule.id) || r.type || "";
   const comm = (raw && raw.comm) || r.comm || "";
@@ -1073,6 +1076,21 @@ function prefillExclusionFromRecord(r) {
 
   setView("exclusions");
   clearExclForm();
+  const sig = signatureOf(rule, raw);
+  if (sig || memory) {
+    setExclType(memory ? "memory" : "signature");
+    $("xSigs").value = memory ? "" : sig;
+    $("xExe").value = exe;
+    $("xComm").value = exe ? "" : comm;
+    $("xContainer").value = offerContainer(r.container);
+    $("xReason").value = "from alert: " + rule;
+    $("exclForm").scrollIntoView({ block: "start" });
+    $(memory ? "xExe" : "xSigs").focus();
+    if (r.container && !usable(r.container)) xMsg("This alert is from a container that root did not set up, and anyone could imitate one, so an exclusion by container or exe path does not match it.", false);
+    else if (memory) xMsg("perch will no longer scan the memory of this program — review, then Add", true);
+    else xMsg("filled in the signature and the program — empty the exe path to silence the signature everywhere, then Add", true);
+    return;
+  }
   $("xRules").value = rule;
   $("xComm").value = comm;
   $("xExe").value = exe;
@@ -2083,6 +2101,26 @@ function xMsg(text, ok) {
   const m = $("xMsg"); m.textContent = text; m.className = "excl-msg" + (ok ? " ok" : text ? " err" : "");
 }
 
+// What the types of exclusions do, and which fields they do not have.
+const exclTypes = {
+  "": { name: "alerts", without: "xSigs", hint: "Silences alerts that fit all fields you set." },
+  signature: { name: "signature", without: "xRules", hint: "Silences matches of these YARA rules or ClamAV signatures, in files and in memory. Name a program as well to silence them only there." },
+  memory: { name: "memory", without: "xSigs xRules", hint: "perch does not look into the memory of these programs at all. Files are still scanned. Prefer the exe path: any program can choose its comm." },
+};
+function setExclType(type) {
+  const t = exclTypes[type] || exclTypes[""];
+  $("xType").value = type || "";
+  $("xTypeHint").textContent = t.hint;
+  for (const id of ["xSigs", "xRules"]) $(id).parentElement.classList.toggle("hidden", t.without.split(" ").includes(id));
+}
+
+// signatureOf returns the YARA rule or ClamAV signature an alert is about.
+function signatureOf(rule, raw) {
+  const [id, ...name] = rule.split(":");
+  if (id === "YARA_MATCH" || id === "MEMORY_MATCH") return name.join(":");
+  return id === "CLAMAV_SIGNATURE_MATCH" && raw && raw.details && raw.details.signature || "";
+}
+
 let exclList = [];
 const noStars = (vs) => (vs || []).filter((v) => !/[*?[]/.test(v));
 async function loadExclusions() {
@@ -2101,9 +2139,13 @@ function renderExclusions() {
     const tr = el("tr", "excl-row");
     tr.title = "click to edit this exclusion";
     tr.appendChild(cell(e.id || "—"));
+    tr.appendChild(cell((exclTypes[e.type || ""] || { name: e.type }).name, "nowrap"));
     const rules = el("td");
-    nameRules(rules, e.rules || []);
-    find(rules, noStars(e.rules).map((v) => ["rule", v]));
+    if (e.type === "signature") rules.textContent = (e.signatures || []).join(", ");
+    else {
+      nameRules(rules, e.rules || []);
+      find(rules, noStars(e.rules).map((v) => ["rule", v]));
+    }
     tr.appendChild(rules);
     tr.appendChild(find(cell((e.comm || []).join(", ")), (e.comm || []).map((v) => ["comm", v])));
     tr.appendChild(find(cell((e.exe || []).join(", ")), noStars(e.exe).map((v) => ["path", v])));
@@ -2136,10 +2178,13 @@ async function removeExclusion(e, i, onFail) {
 }
 
 function readExclForm() {
+  const type = $("xType").value, list = (id) => (exclTypes[type].without.split(" ").includes(id) ? [] : splitList($(id).value));
   return {
+    type,
     id: $("xId").value.trim(),
     reason: $("xReason").value.trim(),
-    rules: splitList($("xRules").value),
+    signatures: list("xSigs"),
+    rules: list("xRules"),
     comm: splitList($("xComm").value),
     exe: splitList($("xExe").value),
     cmdline: splitList($("xCmd").value),
@@ -2194,7 +2239,8 @@ function setExclEditMode(i) {
   setFormSuggestion(null);
 }
 function clearExclForm() {
-  for (const id of ["xId", "xReason", "xRules", "xComm", "xExe", "xCmd", "xUid", "xParent", "xContainer"]) $(id).value = "";
+  setExclType("");
+  for (const id of ["xId", "xReason", "xSigs", "xRules", "xComm", "xExe", "xCmd", "xUid", "xParent", "xContainer"]) $(id).value = "";
   offerContainer(null);
   offerParent(null);
   setExclEditMode(null);
@@ -2206,6 +2252,8 @@ function editExclusion(e, i) {
   editExcl = e;
   $("xId").value = e.id || "";
   $("xReason").value = e.reason || "";
+  setExclType(e.type);
+  $("xSigs").value = (e.signatures || []).join(", ");
   $("xRules").value = (e.rules || []).join(", ");
   $("xComm").value = (e.comm || []).join(", ");
   $("xExe").value = (e.exe || []).join(", ");
@@ -2585,7 +2633,7 @@ sortable("gskiptbl", [up((s) => sigEngineName(s.engine)), up((s) => s.title), up
 sortable("gdbtbl", [up((d) => d.path), down((d) => d.version), down((d) => when(d.built)), down((d) => d.usable), down((d) => d.stats.allow)], renderSignatures);
 sortable("ghittbl", [down((h) => when(h.time)), up((h) => h.signature), up((h) => h.path)], renderSignatures, [0, true]);
 const ofExcl = (k) => up(([e]) => [].concat(e[k] ?? []).join(", "));
-sortable("xtbl", ["id", "rules", "comm", "exe", "cmdline", "uid", "parent", "container", "reason"].map(ofExcl), renderExclusions);
+sortable("xtbl", ["id", "type", "rules", "comm", "exe", "cmdline", "uid", "parent", "container", "reason"].map((k) => (k === "rules" ? up(([e]) => [].concat(e.signatures ?? [], e.rules ?? []).join(", ")) : ofExcl(k))), renderExclusions);
 
 // timeline controls
 let typing;
@@ -2708,11 +2756,14 @@ $("dvulnscan").addEventListener("click", async () => {
 });
 
 // exclusion controls
+$("xType").addEventListener("change", () => setExclType($("xType").value));
+setExclType("");
 $("exclForm").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const e = readExclForm();
-  if (!e.rules.length && !e.comm.length && !e.exe.length && !e.cmdline.length && !e.uid.length && !e.parent.length && !e.container.length) {
-    xMsg("set at least one matcher (rule, comm, exe, cmdline, uid, parent or container)", false); return;
+  if (e.type === "signature" && !e.signatures.length) { xMsg("name at least one signature", false); return; }
+  if (e.type !== "signature" && !e.rules.length && !e.comm.length && !e.exe.length && !e.cmdline.length && !e.uid.length && !e.parent.length && !e.container.length) {
+    xMsg("set at least one matcher (" + (e.type ? "" : "rule, ") + "comm, exe, cmdline, uid, parent or container)", false); return;
   }
   const updating = editIndex !== null;
   if (updating) e.replace_index = editIndex;

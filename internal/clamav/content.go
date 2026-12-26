@@ -347,10 +347,11 @@ func (c *content) late() bool {
 
 type found struct{ count, last int }
 
-// match returns the first signature that matches, of those for this kind of file.
-func (s *patterns) match(c *content, kind int) (name uint32, ok bool) {
+// match calls hit for the signatures that match, of those for this kind of
+// file, until it returns false.
+func (s *patterns) match(c *content, kind int, hit func(name uint32) (more bool)) {
 	if len(s.pats) == 0 || len(c.data) == 0 {
-		return 0, false
+		return
 	}
 	seen := make([]bool, len(s.pats))
 	var hits []uint32
@@ -363,17 +364,20 @@ func (s *patterns) match(c *content, kind int) (name uint32, ok bool) {
 	}
 
 	for _, p := range hits {
+		here := -1
 		for _, b := range s.users[p].body {
 			if !applies(b.target, kind) {
 				continue
 			}
-			if n, _ := s.pats[p].find(c, 1); n > 0 {
-				return b.name, true
+			if here < 0 {
+				here, _ = s.pats[p].find(c, 1)
 			}
-			break
+			if here > 0 && !hit(b.name) {
+				return
+			}
 		}
 		if c.late() {
-			return 0, false
+			return
 		}
 	}
 	type key struct {
@@ -409,15 +413,14 @@ func (s *patterns) match(c *content, kind int) (name uint32, ok bool) {
 				}
 				return r
 			}
-			if l.matches(c, func(p uint32) bool { return seen[p] }, get) {
-				return l.name, true
+			if l.matches(c, func(p uint32) bool { return seen[p] }, get) && !hit(l.name) {
+				return
 			}
 			if c.late() {
-				return 0, false
+				return
 			}
 		}
 	}
-	return 0, false
 }
 
 func within(r *[2]int, n int) bool { return r == nil || r[0] <= n && n <= r[1] }
@@ -492,18 +495,31 @@ const (
 // MatchContent compares a file's contents with the body and logical
 // signatures. Nil-safe, and safe for concurrent use.
 func (db *DB) MatchContent(data []byte) (name string, ok bool, err error) {
+	names, err := db.MatchAll(data, 1)
+	if len(names) == 0 {
+		return "", false, err
+	}
+	return names[0], true, nil
+}
+
+// MatchAll is like MatchContent, and returns up to max signatures. An error
+// means that there may be more.
+func (db *DB) MatchAll(data []byte, max int) (names []string, err error) {
 	if db == nil || db.stats.Body+db.stats.Logical == 0 {
-		return "", false, nil
+		return nil, nil
 	}
 	c := &content{data: data, size: len(data), deadline: time.Now().Add(maxContentTime)}
-	try := func(c *content, kind int) bool {
-		n, hit := db.pats.match(c, kind)
-		if hit {
-			name, ok = db.names.get(n), true
-		} else if c.expired {
+	try := func(c *content, kind int) (done bool) {
+		db.pats.match(c, kind, func(n uint32) bool {
+			if name := db.names.get(n); !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+			return len(names) < max
+		})
+		if c.expired && len(names) < max {
 			err = ErrTimeout
 		}
-		return hit || c.expired
+		return len(names) >= max || c.expired
 	}
 	switch {
 	case len(data) >= 4 && string(data[:4]) == "\x7fELF":
@@ -522,7 +538,7 @@ func (db *DB) MatchContent(data []byte) (name string, ok bool, err error) {
 	default:
 		try(c, targetAny)
 	}
-	return name, ok, err
+	return names, err
 }
 
 var textBufs = sync.Pool{New: func() any { return new([]byte) }}

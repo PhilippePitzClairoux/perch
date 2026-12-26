@@ -11,6 +11,7 @@ package exclude
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,15 +24,30 @@ import (
 	"github.com/perch/perch/internal/event"
 )
 
+// Types of exclusions.
+const (
+	TypeAlert     = ""          // alerts, whatever they are about
+	TypeSignature = "signature" // matches of YARA rules and ClamAV signatures, in files and memory
+	TypeMemory    = "memory"    // programs whose memory is not scanned
+)
+
+// memoryRule is the ID of alerts about matches in memory, before the signature.
+const memoryRule = "MEMORY_MATCH"
+
 // Exclusion is one allowlist entry. All matchers that are set must match.
 type Exclusion struct {
-	ID      string   `yaml:"id,omitempty" json:"id,omitempty"`
-	Reason  string   `yaml:"reason,omitempty" json:"reason,omitempty"`
-	Rules   []string `yaml:"rules,omitempty" json:"rules,omitempty"`     // rule IDs, glob (case-insensitive)
-	Comm    []string `yaml:"comm,omitempty" json:"comm,omitempty"`       // process comm, glob
-	Exe     []string `yaml:"exe,omitempty" json:"exe,omitempty"`         // executable/image path, glob
-	Cmdline []string `yaml:"cmdline,omitempty" json:"cmdline,omitempty"` // substring of the full command line
-	UID     []uint32 `yaml:"uid,omitempty" json:"uid,omitempty"`
+	ID string `yaml:"id,omitempty" json:"id,omitempty"`
+	// Type is TypeAlert, TypeSignature or TypeMemory.
+	Type string `yaml:"type,omitempty" json:"type,omitempty"`
+	// Signatures are names of YARA rules and ClamAV signatures, glob
+	// (case-insensitive). Only for TypeSignature, which needs them.
+	Signatures []string `yaml:"signatures,omitempty" json:"signatures,omitempty"`
+	Reason     string   `yaml:"reason,omitempty" json:"reason,omitempty"`
+	Rules      []string `yaml:"rules,omitempty" json:"rules,omitempty"`     // rule IDs, glob (case-insensitive)
+	Comm       []string `yaml:"comm,omitempty" json:"comm,omitempty"`       // process comm, glob
+	Exe        []string `yaml:"exe,omitempty" json:"exe,omitempty"`         // executable/image path, glob
+	Cmdline    []string `yaml:"cmdline,omitempty" json:"cmdline,omitempty"` // substring of the full command line
+	UID        []uint32 `yaml:"uid,omitempty" json:"uid,omitempty"`
 	// Parent is the process that started the one in the alert: its name, or its
 	// path if the value has a slash (glob). Only the direct parent counts.
 	Parent []string `yaml:"parent,omitempty" json:"parent,omitempty"`
@@ -113,8 +129,32 @@ func fitsContainer(pat string, c *event.Containment) bool {
 	return c.Verified && c.Matches(pat)
 }
 
-// Validate rejects an exclusion that would match everything.
+// Validate rejects an exclusion that would match everything, or has fields that
+// its type does not have.
 func (e Exclusion) Validate() error {
+	switch e.Type {
+	case TypeAlert:
+		if len(e.Signatures) > 0 {
+			return fmt.Errorf("signatures need an exclusion of type %q", TypeSignature)
+		}
+	case TypeSignature:
+		if len(e.Rules) > 0 {
+			return fmt.Errorf("an exclusion of type %q has signatures, not rules", e.Type)
+		}
+		if len(e.Signatures) == 0 {
+			return fmt.Errorf("an exclusion of type %q must name at least one signature", e.Type)
+		}
+		if e.empty() && slices.ContainsFunc(e.Signatures, func(s string) bool { return strings.Trim(s, "*") == "" }) {
+			return fmt.Errorf("an exclusion of all signatures must also name a program, user or container")
+		}
+		return nil
+	case TypeMemory:
+		if len(e.Rules) > 0 || len(e.Signatures) > 0 {
+			return fmt.Errorf("an exclusion of type %q names programs, not rules or signatures: their memory is not scanned at all", e.Type)
+		}
+	default:
+		return fmt.Errorf("unknown type %q of exclusion: use %q, %q, or none for alerts", e.Type, TypeSignature, TypeMemory)
+	}
 	if e.empty() {
 		return fmt.Errorf("exclusion must set at least one of rules/comm/exe/cmdline/uid/parent, or name a container")
 	}
@@ -135,6 +175,7 @@ func (e Exclusion) label() string {
 			parts = append(parts, name+"="+strings.Join(vs, "|"))
 		}
 	}
+	add("signatures", e.Signatures)
 	add("rules", e.Rules)
 	add("comm", e.Comm)
 	add("exe", e.Exe)
@@ -150,6 +191,7 @@ func (e Exclusion) label() string {
 // Subject is what exclusions are matched against.
 type Subject struct {
 	Rule, Comm, Exe, Cmdline string
+	Signature                string // the YARA rule or ClamAV signature that matched, if any
 	UID                      uint32
 	ParentComm, ParentExe    string             // "" if unknown
 	Container                *event.Containment // nil on the host
@@ -157,8 +199,18 @@ type Subject struct {
 
 // matches reports whether the alert fields satisfy every set criterion.
 func (e Exclusion) matches(a Subject) bool {
-	if e.empty() {
+	if e.Validate() != nil {
 		return false
+	}
+	switch e.Type {
+	case TypeSignature:
+		if a.Signature == "" || !anyGlobFold(e.Signatures, a.Signature) {
+			return false
+		}
+	case TypeMemory:
+		if rule, _, _ := strings.Cut(a.Rule, ":"); rule != memoryRule {
+			return false
+		}
 	}
 	if len(e.Container) > 0 {
 		if a.Container == nil || !slices.ContainsFunc(e.Container, func(pat string) bool { return fitsContainer(pat, a.Container) }) {
@@ -205,13 +257,16 @@ type Set struct {
 	items []Exclusion
 }
 
-// NewSet builds a set, dropping entries that match everything.
+// NewSet builds a set, dropping entries that are not valid, such as those that
+// match everything.
 func NewSet(items []Exclusion) *Set {
 	s := &Set{}
 	for _, e := range items {
-		if !e.empty() {
-			s.items = append(s.items, e)
+		if err := e.Validate(); err != nil {
+			slog.Warn("exclusion ignored", "exclusion", e.label(), "err", err)
+			continue
 		}
+		s.items = append(s.items, e)
 	}
 	return s
 }
@@ -227,6 +282,16 @@ func (s *Set) Match(a Subject) (bool, string) {
 		}
 	}
 	return false, ""
+}
+
+// SkipMemory reports whether the memory of a program is not to be scanned.
+// Nil-safe.
+func (s *Set) SkipMemory(a Subject) bool {
+	if s == nil {
+		return false
+	}
+	a.Rule = memoryRule
+	return slices.ContainsFunc(s.items, func(e Exclusion) bool { return e.Type == TypeMemory && e.matches(a) })
 }
 
 // List returns a copy of the exclusions.

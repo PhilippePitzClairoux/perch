@@ -45,6 +45,9 @@ type MemoryConfig struct {
 	Containers *container.Resolver
 	// SkipContainers leaves their processes out.
 	SkipContainers bool
+	// Excluded, if set, reports whether a signature is excluded for a process,
+	// or with "" whether the memory of the process is not to be read at all.
+	Excluded func(pid uint32, signature string) bool
 }
 
 // MemoryScanner looks for signatures in the code that processes have in memory
@@ -195,7 +198,7 @@ func (m *MemoryScanner) Check(ctx context.Context, pid uint32) {
 		return
 	}
 	id := procID{pid, startTime(pid)}
-	if id.start == "" {
+	if id.start == "" || m.excluded(pid, "") {
 		return
 	}
 	mem, err := os.Open(fmt.Sprintf("/proc/%d/mem", pid))
@@ -255,6 +258,10 @@ func (m *MemoryScanner) Check(ctx context.Context, pid uint32) {
 	}
 }
 
+func (m *MemoryScanner) excluded(pid uint32, signature string) bool {
+	return m.cfg.Excluded != nil && m.cfg.Excluded(pid, signature)
+}
+
 // elfPrefix goes before code without a header of its own. Rules for programs
 // ask for one, but what is unpacked or injected often has none any more.
 var elfPrefix = append([]byte("\x7fELF"), make([]byte, 60)...)
@@ -292,9 +299,12 @@ func (m *MemoryScanner) compare(yr *Yara, clam *clamav.DB, pid uint32, r region,
 			out = append(out, a)
 		}
 	}
-	if sig, ok, err := clam.MatchContent(data); ok {
-		out = append(out, alert(MetaMemory, sig, "ClamAV"))
-	} else if err != nil {
+	names, err := clam.MatchAll(data, maxClam)
+	if len(names) > 0 {
+		i := max(0, slices.IndexFunc(names, func(n string) bool { return !m.excluded(pid, n) }))
+		out = append(out, alert(MetaMemory, names[i], "ClamAV"))
+	}
+	if err != nil {
 		slog.Debug("memory scan", "pid", pid, "err", err)
 	}
 	return out

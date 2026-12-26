@@ -46,6 +46,7 @@ type Result struct {
 	Yara   []Match            `json:"yara,omitempty"`
 	Clam   string             `json:"clamav,omitempty"`    // ClamAV signature name, if matched
 	ClamBy string             `json:"clamav_by,omitempty"` // what matched: "checksum" or "content"
+	clams  []ClamHit          // all of them
 	Pkg    PkgResult          `json:"package,omitzero"`
 	Traits Traits             `json:"traits"`
 	// Module signature state for kernel modules (Reason "module").
@@ -548,15 +549,19 @@ func (s *Scanner) scanOpen(f *os.File, root *container.Root, r Result) Result {
 	}
 	if c := s.clam.Load(); c != nil && r.Hashes != nil {
 		if name, ok := c.Match(r.Hashes.MD5, r.Hashes.SHA1, r.Hashes.SHA256, r.Size); ok {
-			r.Clam, r.ClamBy = name, "checksum"
-		} else if !c.Allowed(r.Hashes.MD5, r.Hashes.SHA1, r.Hashes.SHA256) {
-			name, ok, err := clamContent(c, f, r.Size)
+			r.clams = append(r.clams, ClamHit{name, "checksum"})
+		}
+		if !c.Allowed(r.Hashes.MD5, r.Hashes.SHA1, r.Hashes.SHA256) {
+			names, err := clamContent(c, f, r.Size)
 			if err != nil {
 				r.Err = strings.TrimSpace(r.Err + "\n" + err.Error())
 			}
-			if ok {
-				r.Clam, r.ClamBy = name, "content"
+			for _, n := range names {
+				r.clams = append(r.clams, ClamHit{n, "content"})
 			}
+		}
+		if len(r.clams) > 0 {
+			r.Clam, r.ClamBy = r.clams[0].Name, r.clams[0].By
 		}
 	}
 	r.Pkg = s.checkPackage(pkg, f, root, &r)

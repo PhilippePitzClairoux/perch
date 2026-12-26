@@ -97,6 +97,13 @@ func TestMemory(t *testing.T) {
 		if after := rss(t, pid); after > before+1<<20 {
 			t.Errorf("looking at the process made it grow from %d to %d", before, after)
 		}
+		// Not if the process is excluded.
+		got = nil
+		m = NewMemoryScanner(New(Config{Yara: yr}), MemoryConfig{Excluded: func(p uint32, sig string) bool { return p == pid && sig == "" }},
+			func(_ uint32, a Alert) { got = append(got, a) })
+		if m.Check(context.Background(), pid); len(got) != 0 {
+			t.Fatalf("%s, excluded: %+v", mode, got)
+		}
 		// By way of an alert about it.
 		got = nil
 		m = NewMemoryScanner(New(Config{Yara: yr}), MemoryConfig{}, func(_ uint32, a Alert) { got = append(got, a) })

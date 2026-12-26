@@ -322,14 +322,26 @@ func runMonitor(args []string) error {
 	loadExclusions()
 	engine.SetExclude(func(a *detect.Alert) (bool, string) {
 		parent, _ := a.Parent()
-		return exclSet.Load().Match(exclude.Subject{Rule: a.Rule.ID, Comm: a.Comm, Exe: a.Exe,
+		return exclSet.Load().Match(exclude.Subject{Rule: a.Rule.ID, Signature: scan.Signature(a.Rule.ID, a.Details), Comm: a.Comm, Exe: a.Exe,
 			Cmdline: a.Cmdline, UID: a.UID, Container: a.Container,
 			ParentComm: parent.Comm, ParentExe: parent.Exe})
 	})
-	resp.SetExcluded(func(exe, comm string, c *event.Containment) bool {
-		ok, _ := exclSet.Load().Match(exclude.Subject{Comm: comm, Exe: exe, Container: c})
+	resp.SetExcluded(func(signature, exe, comm string, c *event.Containment) bool {
+		ok, _ := exclSet.Load().Match(exclude.Subject{Signature: signature, Comm: comm, Exe: exe, Container: c})
 		return ok
 	})
+	// subject describes a running program to the exclusions.
+	subject := func(pid uint32) (s exclude.Subject) {
+		pr, ok := procs.Get(pid)
+		if !ok {
+			return s
+		}
+		s = exclude.Subject{Comm: pr.Comm, Exe: pr.Exe, Cmdline: pr.Cmdline(), UID: pr.UID, Container: pr.Container}
+		if parent, ok := procs.Get(pr.PPID); ok {
+			s.ParentComm, s.ParentExe = parent.Comm, parent.Exe
+		}
+		return s
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -402,6 +414,12 @@ func runMonitor(args []string) error {
 			Containers: containers, SkipContainers: !*cf.inContainers,
 		})
 		scanner.Start(ctx, func(r scan.Result) {
+			r.Prefer(func(signature string) bool {
+				s := subject(r.PID)
+				s.Rule, s.Signature = scan.MetaClamAV.ID, signature
+				ok, _ := exclSet.Load().Match(s)
+				return ok
+			})
 			alerts := scan.Findings(r)
 			h := &event.Header{PID: r.PID, Comm: r.Comm, Time: time.Now(), Container: r.Container}
 			if pr, ok := procs.Get(r.PID); ok {
@@ -420,6 +438,15 @@ func runMonitor(args []string) error {
 	if scanner != nil && *sf.memory {
 		memScan = scan.NewMemoryScanner(scanner, scan.MemoryConfig{
 			Interval: *sf.memoryIntv, Containers: containers, SkipContainers: !*cf.inContainers,
+			Excluded: func(pid uint32, signature string) bool {
+				s := subject(pid)
+				if signature == "" {
+					return exclSet.Load().SkipMemory(s)
+				}
+				s.Rule, s.Signature = scan.MetaMemory.ID+":"+signature, signature
+				ok, _ := exclSet.Load().Match(s)
+				return ok
+			},
 		}, func(pid uint32, a scan.Alert) {
 			h := &event.Header{PID: pid, Time: time.Now()}
 			if pr, ok := procs.Get(pid); ok {

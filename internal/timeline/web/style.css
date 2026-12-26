@@ -180,7 +180,9 @@ td .badge.st-TIME_WAIT, td .badge.st-CLOSE_WAIT, td .badge.st-FIN_WAIT1, td .bad
   border-radius: 8px; padding: 14px;
 }
 .excl-form label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); }
-.excl-form input { width: 100%; }
+.excl-form label.hidden { display: none; }
+.excl-form input, .excl-form select { width: 100%; }
+.excl-form .hint { grid-column: 1 / -1; margin: 0; }
 .excl-actions { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; }
 .excl-actions button { background: #1f6feb; color: #fff; border-color: #1f6feb; font-weight: 700; }
 .excl-actions button:hover:not(:disabled) { background: #2f80ff; border-color: #2f80ff; }

@@ -75,19 +75,20 @@ type Responder struct {
 
 	// Excluded, if set, reports that an operator exclusion covers this image,
 	// so it must not be killed, quarantined or blocked. Set via SetExcluded.
-	exclHook func(exe, comm string, c *event.Containment) bool
+	exclHook func(signature, exe, comm string, c *event.Containment) bool
 }
 
 // SetExcluded installs the exclusion predicate (hot-swappable via the closure).
-func (r *Responder) SetExcluded(fn func(exe, comm string, c *event.Containment) bool) {
+// signature is "" when it is asked about the program as a whole.
+func (r *Responder) SetExcluded(fn func(signature, exe, comm string, c *event.Containment) bool) {
 	if r != nil {
 		r.exclHook = fn
 	}
 }
 
 // isExcluded consults the operator exclusion set, if any.
-func (r *Responder) isExcluded(exe, comm string, c *event.Containment) bool {
-	return r.exclHook != nil && r.exclHook(exe, comm, c)
+func (r *Responder) isExcluded(signature, exe, comm string, c *event.Containment) bool {
+	return r.exclHook != nil && r.exclHook(signature, exe, comm, c)
 }
 
 // New prepares a responder; enf may be nil.
@@ -225,7 +226,7 @@ func (r *Responder) excluded(path string, c *event.Containment) bool {
 // configured responses. Package-verified files are never quarantined.
 func (r *Responder) OnScan(res scan.Result, alerts []scan.Alert) []Action {
 	if r == nil || res.Path == "" || r.excluded(res.Path, res.Container) ||
-		r.isExcluded(res.Path, res.Comm, res.Container) {
+		r.isExcluded("", res.Path, res.Comm, res.Container) {
 		return nil
 	}
 	r.mu.Lock()
@@ -235,6 +236,9 @@ func (r *Responder) OnScan(res scan.Result, alerts []scan.Alert) []Action {
 	var why []string
 	for _, a := range alerts {
 		if a.Meta.ID != scan.MetaYara.ID && a.Meta.ID != "INTEL_FILE_HASH" {
+			continue
+		}
+		if sig := scan.Signature(a.Meta.ID, a.Finding.Details); sig != "" && r.isExcluded(sig, res.Path, res.Comm, res.Container) {
 			continue
 		}
 		s := a.Meta.Severity

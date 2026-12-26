@@ -245,6 +245,7 @@ Malware can unpack itself in memory, or inject code into another program, so tha
 - **When.** A program is checked 2 seconds after an alert of severity medium or above about it, or about someone who accessed its memory. All programs are checked at the start and every 10 minutes (`-memory-scan-interval`), one after the other and with breaks, so that this regular check takes about a tenth of one processor while it runs. Memory that did not change is not compared again.
 - **What it does not see.** That memory is executable without a file is no alert by itself, since browsers, Java and Node do that all the time. Not found are payloads that no signature knows, payloads that are encrypted while perch looks, and changes to the code of a file that is already loaded. Of one process, up to 256 MiB are looked at.
 - **Response.** perch only alerts: `-respond` does not end the process or quarantine its file because of a match in memory.
+- **Leave programs out.** Add an [exclusion](#exclusions-allowlist) of type `memory`.
 - **Turn it off.** Set `memory-scan: false` in `/etc/perch/perch.yml` or in the Settings tab (File scanning), and restart perch. It is also off with `scan: false`.
 
 ## ClamAV signatures
@@ -345,6 +346,25 @@ Not every detection is malicious on your hosts — a CI runner that execs from a
 
 An exclusion matches an alert when **every** criterion it sets matches (and within a criterion, any value matches). An exclusion with no criteria is rejected, so a blank entry can never silence everything. Matchable fields: `rules` (rule IDs, glob, case-insensitive), `comm`, `exe` (path, glob like `/opt/app/*`), `cmdline` (substring), `uid`, `parent`, `container`.
 
+There are three types, chosen with `type` (`-type` on the command line, or the Type field in the web console):
+
+| `type` | needs | effect |
+|---|---|---|
+| none | any criterion | silences alerts that match |
+| `signature` | `signatures`: names of YARA rules or ClamAV signatures, glob, case-insensitive | silences matches of these signatures, in files and in memory. `comm`, `exe`, `container` and the others limit it to certain programs |
+| `memory` | a program: `exe`, `comm`, `container`, ... | perch does not read the memory of these programs. Their files are still scanned, and other alerts about them are not affected |
+
+```sh
+# a signature that is wrong about your files, wherever it matches
+sudo ./bin/perch exclude add -reason "false alarm" -signature PERCH_XMRig_Miner
+# only for one program
+sudo ./bin/perch exclude add -signature 'Unix.Trojan.*' -exe /opt/scanner/bin/scanner
+# do not look into the memory of the JVM
+sudo ./bin/perch exclude add -type memory -exe '/usr/lib/jvm/*'
+```
+
+If several ClamAV signatures match and one is excluded, another one is reported. For `memory`, prefer `exe` to `comm`, since any program can choose its `comm` and so hide from the scan. A match that was silenced is not reported later for the same running program if you remove the exclusion, unless its memory changes or perch restarts. `perch scan` does not use exclusions.
+
 Manage them with the `exclude` subcommand (writes the YAML file) or edit the file by hand — a running monitor reloads it within ~10s:
 
 ```sh
@@ -379,6 +399,10 @@ exclusions:
   - reason: health probe
     comm: [healthcheck]
     cmdline: ["--probe"]
+  - type: signature
+    signatures: [PERCH_XMRig_Miner]
+  - type: memory
+    exe: ["/usr/lib/jvm/*"]
 ```
 
 - A matched alert **does not drive active response** (kill / quarantine / block, including `-kill-on` and scanner verdicts for a matching image) and is demoted to a one-line INFO marker rather than a full alert. An exclusion that names a rule, command line, uid or parent only stops the response to its alerts: a scanner verdict is about the file, whoever started it. Explicit `block`-list entries and `-respond-exclude` behave as before.
