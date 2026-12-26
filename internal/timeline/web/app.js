@@ -3004,6 +3004,7 @@ function readPrefs() {
   const chosen = $("container").selectedOptions[0];
   if (p.container && chosen) p.containerLabel = chosen.textContent;
   if (tlFilters.length) p.filters = tlFilters;
+  for (const d of document.querySelectorAll("details.fold")) if (!d.open) p["closed " + d.id] = true;
   for (const [id, { by, def, ths }] of Object.entries(sorts))
     if (by && !(def && by.i === def.i && by.desc === def.desc)) p["sort " + id] = [ths[by.i].textContent, by.desc];
   return p;
@@ -3041,6 +3042,7 @@ function restorePrefs() {
   }
   if (Array.isArray(p.filters)) tlFilters = p.filters.filter((f) => f && (f.query || !blank(f.value)));
   showFilters();
+  for (const d of document.querySelectorAll("details.fold")) d.open = p["closed " + d.id] !== true;
   for (const [id, s] of Object.entries(sorts)) {
     const [name, desc] = Array.isArray(p["sort " + id]) ? p["sort " + id] : [];
     const i = s.ths.findIndex((th) => th.textContent === name);

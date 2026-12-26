@@ -1317,3 +1317,11 @@ the letters come addressed that way, and somebody files him under L.
 
 He is still Finch. That he is gone is true, and matters, and belongs on its own
 line, where you can also ask it the other way round: who else is gone?
+
+## Dunnock — 2026-12-26 (advice)
+
+Good advice should come with a lid. Not because it is bad, but because there are
+mornings when you only came into the kitchen for a cup.
+
+Write on the lid how much is inside. Then leave it closed until it is opened,
+and remember, the next day, how you found it.

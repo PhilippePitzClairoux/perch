@@ -175,6 +175,10 @@ td .badge.st-TIME_WAIT, td .badge.st-CLOSE_WAIT, td .badge.st-FIN_WAIT1, td .bad
 .excl-side { flex: 1; min-width: 240px; }
 .excl-h { margin: 14px 0 6px; font-size: 14px; }
 .excl-main > .excl-h:first-child { margin-top: 0; }
+.fold > summary { cursor: pointer; border-radius: 4px; }
+.fold > summary > .excl-h { display: inline-block; }
+.fold > summary:hover, .fold > summary:hover .excl-h { color: var(--accent); }
+.fold > summary:focus-visible { outline: 1px solid var(--accent); }
 .excl-form {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
   gap: 10px; background: var(--panel); border: 1px solid var(--border);
