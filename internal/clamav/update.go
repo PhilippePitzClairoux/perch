@@ -15,8 +15,8 @@ import (
 // DefaultMirror is the official ClamAV signature CDN used by freshclam.
 const DefaultMirror = "https://database.clamav.net"
 
-// DefaultDBs are the standard databases worth fetching for whole-file hash
-// signatures. bytecode.cvd carries no hash signatures and is omitted.
+// DefaultDBs are the standard databases. bytecode.cvd holds programs for
+// ClamAV's own interpreter and is omitted.
 var DefaultDBs = []string{"main.cvd", "daily.cvd"}
 
 // DefaultUserAgent identifies the downloader. The ClamAV CDN rejects requests
@@ -36,6 +36,18 @@ type Updater struct {
 	// MD5 + RSA signature against ClamAV's public key). Verification is on by
 	// default; a failed check rejects the download rather than installing it.
 	SkipVerify bool
+	// Guard protects the files on disk against others (may be nil).
+	Guard Guard
+}
+
+// Guard is told about every file an Updater writes.
+type Guard interface {
+	// Created is called for a new, still empty file.
+	Created(path string)
+	// Discarded is called before such a file is deleted.
+	Discarded(path string)
+	// Replace calls rename, which moves a file from tmp to dest.
+	Replace(tmp, dest string, rename func() error) error
 }
 
 // UpdateResult reports the outcome for one database file.
@@ -48,6 +60,8 @@ type UpdateResult struct {
 	OldVersion int    `json:"oldVersion,omitempty"` // CVD version previously on disk
 	Verified   bool   `json:"verified,omitempty"`   // body MD5 + RSA signature checked
 	Err        string `json:"error,omitempty"`
+	// Wait is how long the mirror asks to be left alone.
+	Wait time.Duration `json:"-"`
 }
 
 func (u *Updater) mirror() string {
@@ -88,6 +102,15 @@ func (u *Updater) Run(ctx context.Context) ([]UpdateResult, error) {
 	}
 	if err := os.MkdirAll(u.Dir, 0o755); err != nil {
 		return nil, err
+	}
+	// Left behind by an update that was cut off.
+	for _, name := range u.dbs() {
+		old, _ := filepath.Glob(filepath.Join(u.Dir, "."+filepath.Base(name)+".*"))
+		for _, f := range old {
+			if fi, err := os.Lstat(f); err == nil && time.Since(fi.ModTime()) > 24*time.Hour {
+				os.Remove(f)
+			}
+		}
 	}
 	var out []UpdateResult
 	for _, name := range u.dbs() {
@@ -130,6 +153,11 @@ func (u *Updater) one(ctx context.Context, name string) UpdateResult {
 		return res
 	case http.StatusOK:
 		// proceed
+	case http.StatusTooManyRequests, http.StatusServiceUnavailable, http.StatusForbidden:
+		if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && s > 0 {
+			res.Wait = min(time.Duration(s)*time.Second, 7*24*time.Hour)
+		}
+		fallthrough
 	default:
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		res.Err = fmt.Sprintf("GET %s: %s: %s", name, resp.Status, strings.TrimSpace(string(body)))
@@ -143,7 +171,19 @@ func (u *Updater) one(ctx context.Context, name string) UpdateResult {
 		return res
 	}
 	tmpName := tmp.Name()
-	defer os.Remove(tmpName) // no-op after a successful rename
+	installed := false
+	if u.Guard != nil {
+		u.Guard.Created(tmpName)
+	}
+	defer func() {
+		if installed {
+			return
+		}
+		if u.Guard != nil {
+			u.Guard.Discarded(tmpName)
+		}
+		os.Remove(tmpName)
+	}()
 	n, err := io.Copy(tmp, resp.Body)
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
@@ -166,10 +206,36 @@ func (u *Updater) one(ctx context.Context, name string) UpdateResult {
 		}
 		res.Verified = true
 	}
-	if err := os.Rename(tmpName, dest); err != nil {
+	if v < res.OldVersion {
+		res.Err = fmt.Sprintf("the mirror has version %d of %s, older than the %d here", v, name, res.OldVersion)
+		return res
+	}
+	// With the mirror's own time, the next request asks the right question.
+	published, err := http.ParseTime(resp.Header.Get("Last-Modified"))
+	if err != nil || published.After(time.Now()) {
+		published = time.Now()
+	}
+	if v == res.OldVersion && !u.SkipVerify && VerifyCVD(dest) == nil {
+		os.Chtimes(dest, published, published)
+		res.Unchanged = true
+		return res
+	}
+	os.Chtimes(tmpName, published, published)
+	if err := os.Chmod(tmpName, 0o644); err != nil {
 		res.Err = err.Error()
 		return res
 	}
+	rename := func() error { return os.Rename(tmpName, dest) }
+	if u.Guard != nil {
+		err = u.Guard.Replace(tmpName, dest, rename)
+	} else {
+		err = rename()
+	}
+	if err != nil {
+		res.Err = err.Error()
+		return res
+	}
+	installed = true
 	res.Updated, res.Bytes, res.Version = true, n, v
 	return res
 }

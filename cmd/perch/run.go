@@ -28,6 +28,7 @@ import (
 
 	"github.com/perch/perch/internal/attest"
 	"github.com/perch/perch/internal/behavior"
+	"github.com/perch/perch/internal/clamav"
 	"github.com/perch/perch/internal/container"
 	"github.com/perch/perch/internal/detect"
 	"github.com/perch/perch/internal/dnsnames"
@@ -261,14 +262,9 @@ func runMonitor(args []string) error {
 			slog.Warn("LSM hook unavailable on this kernel", "detail", sk)
 		}
 	}
-	var protectedInodes []probe.Inode
+	files := newFileLock(nil, nil)
 	if enf != nil && *rsp.protect {
-		for _, f := range protectedFiles {
-			if in, err := probe.InodeOf(f); err == nil {
-				enf.Protect(in)
-				protectedInodes = append(protectedInodes, in)
-			}
-		}
+		files = newFileLock(enf, protectedFiles)
 	}
 
 	// ---- responder (also needed to enforce an existing blocklist)
@@ -392,8 +388,8 @@ func runMonitor(args []string) error {
 	sigs.SetClam(clamDB)
 	if clamDB != nil {
 		st := clamDB.Stats()
-		slog.Info("ClamAV signatures loaded", "files", st.Files, "md5", st.MD5, "sha1", st.SHA1,
-			"sha256", st.SHA256, "allow", st.Allow, "skipped", st.Skipped)
+		slog.Info("ClamAV signatures loaded", "files", st.Files, "checksums", st.MD5+st.SHA1+st.SHA256,
+			"contents", st.Body+st.Logical, "allow", st.Allow, "not_used", st.Other+st.Skipped)
 	}
 
 	// ---- scanner
@@ -469,17 +465,7 @@ func runMonitor(args []string) error {
 			// Re-apply enforcement-map entries an attacker may have flushed
 			// (e.g. bpftool map delete), and report how many were missing.
 			Reseal: func() int {
-				n := 0
-				if enf != nil {
-					for _, in := range protectedInodes {
-						if !enf.IsProtected(in) {
-							n++
-						}
-						enf.Protect(in)
-					}
-				}
-				n += resp.Reseal()
-				return n
+				return files.reseal() + resp.Reseal()
 			},
 			// Sum of events dropped by a full ring buffer, across sensors.
 			Drops: func() uint64 {
@@ -810,6 +796,26 @@ func runMonitor(args []string) error {
 			n := scanner.Sweep(ctx, os.Getpid())
 			slog.Info("startup sweep queued", "images", n)
 		}()
+	}
+
+	if dir, ok := managedClamDir(*cf.stateDir, splitList(*sf.clamav)); ok && scanner != nil && *sf.clamUpdate > 0 {
+		u := &clamUpdater{
+			updater:  clamav.Updater{Dir: dir, Guard: &clamGuard{files, integMon}},
+			interval: *sf.clamUpdate,
+			stamp:    filepath.Join(*cf.stateDir, "clamav-checked"),
+			reload: func() error {
+				db, err := sigs.ReloadClam(func() (*clamav.DB, error) { return loadClam(splitList(*sf.clamav)) })
+				if err != nil {
+					return err
+				}
+				scanner.SetClam(db)
+				n := scanner.Resweep(ctx, os.Getpid())
+				slog.Info("new ClamAV signatures in use", "signatures", db.Len(), "running_programs_to_check", n)
+				return nil
+			},
+		}
+		scanWG.Add(1)
+		go func() { defer scanWG.Done(); u.run(ctx) }()
 	}
 
 	var closing, restarting bool

@@ -30,7 +30,7 @@ var settingGroups = []struct {
 	title string
 	names []string
 }{
-	{"Rules and signatures", []string{"rules", "sigma", "yara", "clamav", "disable", "no-builtin", "sigma-min-severity",
+	{"Rules and signatures", []string{"rules", "sigma", "yara", "clamav", "clamav-update", "disable", "no-builtin", "sigma-min-severity",
 		"sigma-all-statuses", "rules-pubkey", "rules-manifest"}},
 	{"Alerts", []string{"min-severity", "dedup", "syscall-rate", "exclusions", "show-excluded", "suggest-exclusions", "suggest-threshold"}},
 	{"Active response", []string{"respond", "respond-severity", "respond-exclude", "kill-on", "enforce"}},
@@ -148,6 +148,9 @@ func (o *runFlags) check() error {
 	}
 	if *o.core.dedup < 0 {
 		bad("dedup", "must not be negative")
+	}
+	if d := *o.scan.clamUpdate; d != 0 && d < time.Hour {
+		bad("clamav-update", "must be 0 or at least 1h: the server blocks those who ask too often")
 	}
 	if d := *o.core.statsEvery; d != 0 && d < time.Second {
 		bad("stats", "must be 0 or at least 1s")

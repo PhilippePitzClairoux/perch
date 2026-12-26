@@ -9,7 +9,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 )
 
 // cvdBytes builds a minimal valid .cvd blob (512-byte header at the given
@@ -147,5 +149,59 @@ func TestUpdaterRejectsNonCVD(t *testing.T) {
 	ents, _ := os.ReadDir(dir)
 	if len(ents) != 0 {
 		t.Fatalf("temp/garbage left behind: %v", ents)
+	}
+}
+
+type fakeGuard struct{ log []string }
+
+func (g *fakeGuard) Created(string)   { g.log = append(g.log, "created") }
+func (g *fakeGuard) Discarded(string) { g.log = append(g.log, "discarded") }
+func (g *fakeGuard) Replace(tmp, dest string, rename func() error) error {
+	g.log = append(g.log, "replaced")
+	return rename()
+}
+
+func TestUpdaterVersions(t *testing.T) {
+	version, status := "99", 0
+	published := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if status != 0 {
+			w.Header().Set("Retry-After", "7200")
+			w.WriteHeader(status)
+			return
+		}
+		w.Header().Set("Last-Modified", published.Format(http.TimeFormat))
+		w.Write(cvdBytes(version, "5d41402abc4b2a76b9719d911017c592:5:X"))
+	}))
+	defer srv.Close()
+	dir, g := t.TempDir(), &fakeGuard{}
+	up := &Updater{Mirror: srv.URL, Dir: dir, DBs: []string{"daily.cvd"}, SkipVerify: true, Guard: g}
+	run := func() UpdateResult {
+		t.Helper()
+		g.log = nil
+		res, err := up.Run(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res[0]
+	}
+	if r := run(); !r.Updated || !slices.Equal(g.log, []string{"created", "replaced"}) {
+		t.Fatalf("%+v %v", r, g.log)
+	}
+	if fi, _ := os.Stat(filepath.Join(dir, "daily.cvd")); !fi.ModTime().Equal(published) {
+		t.Fatal(fi.ModTime())
+	}
+	// An old database, though signed, would take signatures away.
+	version = "98"
+	if r := run(); r.Updated || r.Err == "" || !slices.Equal(g.log, []string{"created", "discarded"}) {
+		t.Fatalf("%+v %v", r, g.log)
+	}
+	version = "100"
+	if r := run(); !r.Updated || r.OldVersion != 99 || r.Version != 100 {
+		t.Fatalf("%+v", r)
+	}
+	status = http.StatusTooManyRequests
+	if r := run(); r.Err == "" || r.Wait != 2*time.Hour {
+		t.Fatalf("%+v", r)
 	}
 }

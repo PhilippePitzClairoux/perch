@@ -214,7 +214,7 @@ func loadYara(paths []string, feed []intel.YaraRule) (*scan.Yara, error) {
 	return scan.LoadYara(paths, feed)
 }
 
-// loadClam loads ClamAV hash-signature databases from the given files/dirs.
+// loadClam loads ClamAV signature databases from the given files/dirs.
 // It returns (nil, nil) when no paths are given.
 func loadClam(paths []string) (*clamav.DB, error) {
 	if len(paths) == 0 {

@@ -192,3 +192,15 @@ func verifyDsig(md5hex, dsig string, n, e *big.Int) bool {
 	copy(plain[16-len(b):], b) // right-align, left zero-pad
 	return hex.EncodeToString(plain) == strings.ToLower(md5hex)
 }
+
+func isHex(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}

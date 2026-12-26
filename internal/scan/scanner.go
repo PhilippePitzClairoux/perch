@@ -44,7 +44,8 @@ type Result struct {
 	Hashes *Digests           `json:"hashes,omitempty"`
 	Intel  []*intel.Indicator `json:"intel,omitempty"`
 	Yara   []Match            `json:"yara,omitempty"`
-	Clam   string             `json:"clamav,omitempty"` // ClamAV signature name, if matched
+	Clam   string             `json:"clamav,omitempty"`    // ClamAV signature name, if matched
+	ClamBy string             `json:"clamav_by,omitempty"` // what matched: "checksum" or "content"
 	Pkg    PkgResult          `json:"package,omitzero"`
 	Traits Traits             `json:"traits"`
 	// Module signature state for kernel modules (Reason "module").
@@ -71,7 +72,7 @@ type Config struct {
 	Intel func() *intel.Store
 	// Yara is the compiled rule set (may be nil). Replace it with SetYara.
 	Yara *Yara
-	// Clam is a ClamAV hash-signature database (may be nil). Replace with SetClam.
+	// Clam is a ClamAV signature database (may be nil). Replace with SetClam.
 	Clam *clamav.DB
 	// Packages enables package-manager verification.
 	Packages bool
@@ -547,7 +548,15 @@ func (s *Scanner) scanOpen(f *os.File, root *container.Root, r Result) Result {
 	}
 	if c := s.clam.Load(); c != nil && r.Hashes != nil {
 		if name, ok := c.Match(r.Hashes.MD5, r.Hashes.SHA1, r.Hashes.SHA256, r.Size); ok {
-			r.Clam = name
+			r.Clam, r.ClamBy = name, "checksum"
+		} else if !c.Allowed(r.Hashes.MD5, r.Hashes.SHA1, r.Hashes.SHA256) {
+			name, ok, err := clamContent(c, f, r.Size)
+			if err != nil {
+				r.Err = strings.TrimSpace(r.Err + "\n" + err.Error())
+			}
+			if ok {
+				r.Clam, r.ClamBy = name, "content"
+			}
 		}
 	}
 	r.Pkg = s.checkPackage(pkg, f, root, &r)
@@ -586,7 +595,13 @@ func (s *Scanner) lookup(d *Digests) []*intel.Indicator {
 
 // Sweep queues the image of every running process (an initial scan that
 // covers processes started before the monitor), skipping kernel threads.
-func (s *Scanner) Sweep(ctx context.Context, self int) int {
+func (s *Scanner) Sweep(ctx context.Context, self int) int { return s.sweep(ctx, self, "sweep") }
+
+// Resweep is Sweep after new signatures were loaded. Its results only report
+// what matches signatures: the rest was reported before.
+func (s *Scanner) Resweep(ctx context.Context, self int) int { return s.sweep(ctx, self, "update") }
+
+func (s *Scanner) sweep(ctx context.Context, self int, reason string) int {
 	ents, err := os.ReadDir("/proc")
 	if err != nil {
 		return 0
@@ -621,7 +636,7 @@ func (s *Scanner) Sweep(ctx context.Context, self int) int {
 		}
 		del, memfd := deletedOrMemfd(link)
 		r := Result{Path: strings.TrimSuffix(link, " (deleted)"), PID: uint32(pid),
-			Comm: strings.TrimSpace(string(comm)), Reason: "sweep", Deleted: del || memfd,
+			Comm: strings.TrimSpace(string(comm)), Reason: reason, Deleted: del || memfd,
 			Container: s.cfg.Containers.Of(uint32(pid))}
 		if s.cfg.SkipContainers && r.Container != nil || s.skip(r.Path, del || memfd, r.Container) {
 			f.Close()
@@ -706,7 +721,7 @@ func Findings(r Result) []Alert {
 	}
 	if r.Clam != "" {
 		d := details()
-		d["signature"] = r.Clam
+		d["signature"], d["match"] = r.Clam, r.ClamBy
 		out = append(out, Alert{MetaClamAV, &detect.Finding{Key: key, Details: d,
 			Message: fmt.Sprintf("%s matches ClamAV signature %s", r.Path, r.Clam)}})
 	}
@@ -727,6 +742,9 @@ func Findings(r Result) []Alert {
 			msg += " (" + desc + ")"
 		}
 		out = append(out, Alert{meta, &detect.Finding{Key: key, Details: d, Message: msg}})
+	}
+	if r.Reason == "update" {
+		return out
 	}
 	switch r.Pkg.State {
 	case PkgModified:

@@ -101,6 +101,7 @@ type scanFlags struct {
 	verifyPkgs *bool
 	yara       *string
 	clamav     *string
+	clamUpdate *time.Duration
 	workers    *int
 	maxSize    *int64
 	exclude    *string
@@ -112,7 +113,8 @@ func addScanFlags(fs *flag.FlagSet) *scanFlags {
 		sweep:      fs.Bool("sweep", true, "scan the images of already running processes at startup"),
 		verifyPkgs: fs.Bool("verify-packages", true, "check executed system binaries against the dpkg/rpm database"),
 		yara:       fs.String("yara", "", "YARA rule files or directories (comma separated; needs a -tags yara build)"),
-		clamav:     fs.String("clamav", "", "ClamAV hash-signature DBs — .hdb/.hsb or .cvd/.cld (comma-separated files or dirs)"),
+		clamav:     fs.String("clamav", "", "ClamAV signature databases: .cvd/.cld, .hdb/.hsb, .ndb, .ldb (comma-separated files or dirs)"),
+		clamUpdate: fs.Duration("clamav-update", 6*time.Hour, "how often to look for new versions of the ClamAV databases in <state-dir>/clamav, which are then used at once (0 = never)"),
 		workers:    fs.Int("scan-workers", 2, "concurrent file scanners"),
 		maxSize:    fs.Int64("scan-max-size", 128<<20, "largest file (bytes) to hash/YARA-scan"),
 		exclude:    fs.String("scan-exclude", "", "path prefixes not to scan (comma separated)"),

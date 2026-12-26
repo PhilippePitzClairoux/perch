@@ -43,7 +43,7 @@ perch is not a manager for many machines, a firewall or a replacement for update
 
 - Built-in rules for reverse shells, privilege escalation, process injection, credential theft, persistence, beacons, port scans and more
 - A [rule pack for MITRE ATT&CK](rules/README.md), your own [rules in YAML](RULES.md), and imported [Sigma](https://sigmahq.io) rules
-- A scan of every program that is started: YARA, ClamAV checksums, comparison with the package database, packed or padded files
+- A scan of every program that is started: YARA, ClamAV signatures (updated automatically), comparison with the package database, packed or padded files
 - Threat intelligence from AlienVault OTX, STIX, MISP and plain lists
 - Learned baselines: an alert when a program starts something, or uses a port, that it never did before
 - Checks of the whole computer: hidden processes and kernel modules, new USB devices, a changed router, DNS tunnels

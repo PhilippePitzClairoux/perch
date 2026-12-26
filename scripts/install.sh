@@ -7,7 +7,7 @@
 # stays off.
 #
 # usage: sudo scripts/install.sh [--clamav] [--no-sigma] [--no-start | --no-service]
-#   --clamav      also download the ClamAV signatures (several hundred MB)
+#   --clamav      also download the ClamAV signatures (several hundred MB); perch then keeps them up to date
 #   --no-sigma    do not install the SigmaHQ rules
 #   --no-start    do not start the service yet, for example to edit the
 #                 configuration first

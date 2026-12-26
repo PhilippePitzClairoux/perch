@@ -161,6 +161,22 @@ func ExpandFiles(paths []string) []string {
 	return slices.Compact(out)
 }
 
+// Replace calls do, which puts a new version of a protected file in place on
+// behalf of perch, and records its contents as the right ones. No check runs
+// meanwhile. Nil-safe.
+func (m *Monitor) Replace(path string, do func() error) error {
+	if m == nil {
+		return do()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := do(); err != nil {
+		return err
+	}
+	m.files[path] = hashFile(path)
+	return nil
+}
+
 // Baseline records the current state. Call it after the sensors are
 // attached, so they are part of the baseline.
 func (m *Monitor) Baseline() {

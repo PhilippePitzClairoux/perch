@@ -1,15 +1,19 @@
 // Package clamav lets perch use ClamAV's signature corpus without any C
-// dependency. It loads ClamAV *hash* signature databases — the whole-file MD5
-// (.hdb) and SHA1/SHA256 (.hsb) sets, including those packed inside .cvd/.cld
-// containers — and matches a file by the digests perch already computes.
-// The .fp/.sfp false-positive (allow) lists are honoured, so an allowlisted
-// hash never fires.
+// dependency. It loads ClamAV databases, also those packed inside .cvd/.cld
+// containers, and uses
 //
-// Only whole-file hash signatures are supported: body/logical signatures
-// (.ndb, .ldb, …) and PE section-hash signatures (.hmb, .mdb, .msb) need the
-// full ClamAV matcher and are skipped (counted in Stats.Skipped). This covers
-// the large hash-identified-malware subset of the corpus with code that is
-// pure Go, testable, and safe to run in-process.
+//   - checksums of whole files (.hdb, .hsb), compared with the digests perch
+//     already computes;
+//   - body signatures (.ndb) and logical signatures (.ldb) for ELF files, for
+//     text and for any file, searched for in the contents (see MatchContent).
+//
+// The .fp/.sfp false-positive lists and the .ign/.ign2 lists of withdrawn
+// signatures are honoured.
+//
+// Not used: signatures for other file types (Windows programs, documents,
+// mail, ...), checksums of PE sections (.mdb, .msb), bytecode, and the few
+// signatures with features this package does not know. perch does not unpack
+// files either, so signatures for the inside of archives do not apply.
 package clamav
 
 import (
@@ -17,27 +21,29 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"crypto/md5"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
-
-type sig struct {
-	size int64 // -1 = any size
-	name string
-}
 
 // DB is a loaded set of hash signatures. It is immutable after loading and
 // safe for concurrent lookups.
 type DB struct {
-	md5    map[string][]sig
-	sha1   map[string][]sig
-	sha256 map[string][]sig
+	md5    hashes[[16]byte]
+	sha1   hashes[[20]byte]
+	sha256 hashes[[32]byte]
+	names  names
 	allow  map[string]struct{} // allowlisted hashes (.fp/.sfp), any algorithm
+	ignore ignoreList
+	pats   patterns
 	stats  Stats
 	files  []FileInfo
 }
@@ -49,6 +55,9 @@ type Stats struct {
 	SHA1    int `json:"sha1"`    // .hsb SHA1 signatures
 	SHA256  int `json:"sha256"`  // .hsb SHA256 signatures
 	Allow   int `json:"allow"`   // .fp/.sfp allowlist entries
+	Body    int `json:"body"`    // .ndb signatures
+	Logical int `json:"logical"` // .ldb signatures
+	Other   int `json:"other"`   // .ndb/.ldb signatures for file types perch does not look into
 	Skipped int `json:"skipped"` // unsupported signatures/lines
 }
 
@@ -59,7 +68,7 @@ type FileInfo struct {
 	// Built is the build date in a container's header (zero if absent).
 	Built time.Time `json:"built,omitzero"`
 	// Declared is the signature total in a container's header. It exceeds
-	// Stats because perch only uses the whole-file hash signatures.
+	// Stats because perch does not use every kind of signature.
 	Declared int   `json:"declared,omitempty"`
 	Stats    Stats `json:"stats"`
 }
@@ -76,12 +85,13 @@ func (db *DB) Files() []FileInfo {
 func (s Stats) sub(before Stats) Stats {
 	return Stats{
 		Files: s.Files - before.Files, MD5: s.MD5 - before.MD5, SHA1: s.SHA1 - before.SHA1,
-		SHA256: s.SHA256 - before.SHA256, Allow: s.Allow - before.Allow, Skipped: s.Skipped - before.Skipped,
+		SHA256: s.SHA256 - before.SHA256, Allow: s.Allow - before.Allow, Body: s.Body - before.Body,
+		Logical: s.Logical - before.Logical, Other: s.Other - before.Other, Skipped: s.Skipped - before.Skipped,
 	}
 }
 
-// Len is the number of usable hash signatures.
-func (s Stats) Len() int { return s.MD5 + s.SHA1 + s.SHA256 }
+// Len is the number of usable signatures.
+func (s Stats) Len() int { return s.MD5 + s.SHA1 + s.SHA256 + s.Body + s.Logical }
 
 // parseHeader reads the descriptive fields of a CVD/CLD header:
 // "ClamAV-VDB:<build time>:<version>:<signatures>:…". Unreadable fields
@@ -100,13 +110,10 @@ func parseHeader(hdr []byte, fi *FileInfo) {
 
 // New returns an empty database.
 func New() *DB {
-	return &DB{
-		md5: map[string][]sig{}, sha1: map[string][]sig{}, sha256: map[string][]sig{},
-		allow: map[string]struct{}{},
-	}
+	return &DB{allow: map[string]struct{}{}, ignore: ignoreList{}}
 }
 
-// Len is the number of hash signatures loaded.
+// Len is the number of signatures loaded.
 func (db *DB) Len() int {
 	if db == nil {
 		return 0
@@ -122,9 +129,10 @@ func (db *DB) Stats() Stats {
 	return db.stats
 }
 
-// Load reads every given file or directory into one database.
+// Load reads every given file or directory into one database. Of a
+// directory, it loads the supported files directly in it.
 func Load(paths ...string) (*DB, error) {
-	db := New()
+	var files []string
 	for _, p := range paths {
 		if p == "" {
 			continue
@@ -133,59 +141,78 @@ func Load(paths ...string) (*DB, error) {
 		if err != nil {
 			return nil, err
 		}
-		if fi.IsDir() {
-			if err := db.LoadDir(p); err != nil {
-				return nil, err
-			}
-		} else if err := db.LoadFile(p); err != nil {
+		if !fi.IsDir() {
+			files = append(files, p)
+			continue
+		}
+		ents, err := os.ReadDir(p)
+		if err != nil {
 			return nil, err
 		}
+		for _, e := range ents {
+			if !e.IsDir() && Supported(e.Name()) {
+				files = append(files, filepath.Join(p, e.Name()))
+			}
+		}
 	}
+	db := New()
+	// Signatures that ClamAV has withdrawn can be named in any of the files.
+	for _, only := range []bool{true, false} {
+		for _, f := range files {
+			if err := db.loadFile(f, only); err != nil {
+				return nil, fmt.Errorf("%s: %w", f, err)
+			}
+		}
+	}
+	db.finish()
 	return db, nil
 }
 
-// LoadDir loads every supported database file directly under dir.
-func (db *DB) LoadDir(dir string) error {
-	ents, err := os.ReadDir(dir)
-	if err != nil {
-		return err
-	}
-	for _, e := range ents {
-		if e.IsDir() || !Supported(e.Name()) {
-			continue
-		}
-		if err := db.LoadFile(filepath.Join(dir, e.Name())); err != nil {
-			return err
-		}
-	}
-	return nil
+// finish makes a filled database ready for lookups.
+func (db *DB) finish() {
+	var wg sync.WaitGroup
+	wg.Go(func() { db.md5.sort(func(a, b *[16]byte) int { return bytes.Compare(a[:], b[:]) }) })
+	wg.Go(func() { db.sha1.sort(func(a, b *[20]byte) int { return bytes.Compare(a[:], b[:]) }) })
+	wg.Go(func() { db.sha256.sort(func(a, b *[32]byte) int { return bytes.Compare(a[:], b[:]) }) })
+	db.pats.finish()
+	wg.Wait()
+	db.names.index, db.names.buf = nil, slices.Clip(db.names.buf)
 }
 
 // Supported reports whether name has a database extension perch loads.
 func Supported(name string) bool {
 	switch strings.ToLower(filepath.Ext(name)) {
-	case ".hdb", ".hsb", ".fp", ".sfp", ".cvd", ".cld":
+	case ".hdb", ".hsb", ".fp", ".sfp", ".ndb", ".ldb", ".ign", ".ign2", ".cvd", ".cld":
 		return true
 	}
 	return false
 }
 
-// LoadFile loads one database file, dispatching on its extension.
-func (db *DB) LoadFile(path string) error {
+func isIgnoreList(name string) bool {
+	ext := strings.ToLower(filepath.Ext(name))
+	return ext == ".ign" || ext == ".ign2"
+}
+
+// loadFile loads the ignore lists of one database file, or all the rest.
+func (db *DB) loadFile(path string, ignoreLists bool) error {
+	ext := strings.ToLower(filepath.Ext(path))
+	container := ext == ".cvd" || ext == ".cld"
+	if !container && isIgnoreList(path) != ignoreLists {
+		return nil
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 	info, before := FileInfo{Path: path}, db.stats
-	switch strings.ToLower(filepath.Ext(path)) {
-	case ".cvd", ".cld":
-		err = db.loadContainer(f, &info)
-	default:
+	if container {
+		err = db.loadContainer(f, &info, ignoreLists)
+	} else {
 		db.stats.Files++
 		err = db.loadLines(filepath.Base(path), f)
 	}
-	if err != nil {
+	if err != nil || ignoreLists {
 		return err
 	}
 	info.Stats = db.stats.sub(before)
@@ -196,7 +223,7 @@ func (db *DB) LoadFile(path string) error {
 // loadContainer reads a .cvd/.cld: a 512-byte ASCII header followed by a tar
 // archive (gzip-compressed for .cvd, plain for .cld). Supported members are
 // parsed; the rest is ignored.
-func (db *DB) loadContainer(f io.Reader, info *FileInfo) error {
+func (db *DB) loadContainer(f io.Reader, info *FileInfo, ignoreLists bool) error {
 	hdr := make([]byte, 512)
 	if _, err := io.ReadFull(f, hdr); err != nil {
 		return fmt.Errorf("clamav: short container header: %w", err)
@@ -225,7 +252,7 @@ func (db *DB) loadContainer(f io.Reader, info *FileInfo) error {
 		if err != nil {
 			return err
 		}
-		if th.Typeflag != tar.TypeReg || !Supported(th.Name) {
+		if th.Typeflag != tar.TypeReg || !Supported(th.Name) || isIgnoreList(th.Name) != ignoreLists {
 			continue
 		}
 		db.stats.Files++
@@ -235,24 +262,58 @@ func (db *DB) loadContainer(f io.Reader, info *FileInfo) error {
 	}
 }
 
-// loadLines parses hash-signature lines. The source name's extension decides
-// whether entries are detections or allowlist entries.
+// loadLines parses the lines of one database file. The extension of its name
+// says what they are.
 func (db *DB) loadLines(name string, r io.Reader) error {
-	allow := false
-	switch strings.ToLower(filepath.Ext(name)) {
-	case ".fp", ".sfp":
-		allow = true
-	}
+	ext := strings.ToLower(filepath.Ext(name))
 	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	sc.Buffer(make([]byte, 0, 64*1024), 4<<20) // logical signatures can be long
 	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
+		line := strings.TrimRight(sc.Text(), "\r")
+		if line == "" || line[0] == '#' {
 			continue
 		}
-		db.addLine(line, allow)
+		switch ext {
+		case ".ign", ".ign2":
+			db.ignore.add(line)
+		case ".ndb":
+			db.addBody(line)
+		case ".ldb":
+			db.addLogical(line)
+		default:
+			db.addLine(strings.TrimSpace(line), ext == ".fp" || ext == ".sfp")
+		}
 	}
 	return sc.Err()
+}
+
+// ignoreList names withdrawn signatures. With checksums, only the versions of
+// the signature whose line has one of these MD5 sums are withdrawn.
+type ignoreList map[string][]string
+
+func (l ignoreList) add(line string) {
+	name, sum := line, ""
+	switch p := strings.Split(line, ":"); len(p) {
+	case 1:
+	case 2:
+		name, sum = p[0], strings.ToLower(p[1])
+	default: // database:line number:name
+		name = p[2]
+	}
+	if old, ok := l[name]; sum == "" || ok && old == nil {
+		l[name] = nil
+	} else {
+		l[name] = append(old, sum)
+	}
+}
+
+func (l ignoreList) has(name, line string) bool {
+	sums, ok := l[name]
+	if !ok || sums == nil {
+		return ok
+	}
+	sum := md5.Sum([]byte(line))
+	return slices.Contains(sums, hex.EncodeToString(sum[:]))
 }
 
 // addLine parses "hash:size:name[:...]" and files it by hash algorithm (chosen
@@ -263,82 +324,77 @@ func (db *DB) addLine(line string, allow bool) {
 		db.stats.Skipped++
 		return
 	}
-	hash := strings.ToLower(strings.TrimSpace(parts[0]))
-	if !isHex(hash) {
+	hash, name := strings.ToLower(strings.TrimSpace(parts[0])), strings.TrimSpace(parts[2])
+	sum, err := hex.DecodeString(hash)
+	if err != nil {
 		db.stats.Skipped++
 		return
 	}
-	var size int64 = -1
-	if s := strings.TrimSpace(parts[1]); s != "" && s != "*" {
-		n, err := strconv.ParseInt(s, 10, 64)
-		if err != nil {
+	size := uint64(anySize)
+	if s := strings.TrimSpace(parts[1]); s != "*" && s != "" {
+		if size, err = strconv.ParseUint(s, 10, 32); err != nil || size == anySize {
 			db.stats.Skipped++
 			return
 		}
-		size = n
 	}
-	name := strings.TrimSpace(parts[2])
 	if allow {
 		db.allow[hash] = struct{}{}
 		db.stats.Allow++
 		return
 	}
-	s := sig{size: size, name: name}
-	switch len(hash) {
-	case 32:
-		db.md5[hash] = append(db.md5[hash], s)
+	if db.ignore.has(name, line) {
+		return
+	}
+	switch len(sum) {
+	case 16:
+		db.md5.add([16]byte(sum), uint32(size), db.names.add(name))
 		db.stats.MD5++
-	case 40:
-		db.sha1[hash] = append(db.sha1[hash], s)
+	case 20:
+		db.sha1.add([20]byte(sum), uint32(size), db.names.add(name))
 		db.stats.SHA1++
-	case 64:
-		db.sha256[hash] = append(db.sha256[hash], s)
+	case 32:
+		db.sha256.add([32]byte(sum), uint32(size), db.names.add(name))
 		db.stats.SHA256++
 	default:
-		db.stats.Skipped++ // PE-section or other hash lengths we can't whole-file match
+		db.stats.Skipped++ // not a checksum we know
 	}
 }
 
 // Match reports the signature name for a file with the given digests and size,
-// or ("", false) if none matches (or the file is allowlisted). Hashes are
-// matched lower-cased; pass "" for any you do not have. Nil-safe.
+// or ("", false) if none matches (or the file is allowlisted). Pass "" for
+// any digest you do not have. Nil-safe.
 func (db *DB) Match(md5, sha1, sha256 string, size int64) (string, bool) {
-	if db == nil {
+	if db == nil || db.Allowed(md5, sha1, sha256) {
 		return "", false
 	}
-	md5, sha1, sha256 = strings.ToLower(md5), strings.ToLower(sha1), strings.ToLower(sha256)
-	for _, h := range []string{md5, sha1, sha256} {
-		if h == "" {
-			continue
-		}
-		if _, ok := db.allow[h]; ok {
-			return "", false // explicitly trusted
+	if b, _ := hex.DecodeString(md5); len(b) == 16 {
+		if n, ok := db.md5.find([16]byte(b), size); ok {
+			return db.names.get(n), true
 		}
 	}
-	for _, c := range []struct {
-		h string
-		m map[string][]sig
-	}{{md5, db.md5}, {sha1, db.sha1}, {sha256, db.sha256}} {
-		if c.h == "" {
-			continue
+	if b, _ := hex.DecodeString(sha1); len(b) == 20 {
+		if n, ok := db.sha1.find([20]byte(b), size); ok {
+			return db.names.get(n), true
 		}
-		for _, s := range c.m[c.h] {
-			if s.size < 0 || s.size == size {
-				return s.name, true
-			}
+	}
+	if b, _ := hex.DecodeString(sha256); len(b) == 32 {
+		if n, ok := db.sha256.find([32]byte(b), size); ok {
+			return db.names.get(n), true
 		}
 	}
 	return "", false
 }
 
-func isHex(s string) bool {
-	if s == "" {
+// Allowed reports whether ClamAV lists a file with one of these digests as a
+// known false positive. Nil-safe.
+func (db *DB) Allowed(digests ...string) bool {
+	if db == nil {
 		return false
 	}
-	for _, c := range s {
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
-			return false
+	for _, h := range digests {
+		if _, ok := db.allow[strings.ToLower(h)]; ok && h != "" {
+			return true
 		}
 	}
-	return true
+	return false
 }

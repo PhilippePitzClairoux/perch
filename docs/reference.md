@@ -101,7 +101,7 @@ dedup: 5m
 
 | cluster | flags |
 |---|---|
-| **scan** (`scanFlags`) | `-scan` `-sweep` `-verify-packages` `-yara` `-clamav` `-scan-workers` `-scan-max-size` `-scan-exclude` |
+| **scan** (`scanFlags`) | `-scan` `-sweep` `-verify-packages` `-yara` `-clamav` `-clamav-update` `-scan-workers` `-scan-max-size` `-scan-exclude` |
 | **respond** (`respondFlags`) | `-respond` `-kill-on` `-respond-severity` `-respond-exclude` `-protect` `-enforce` |
 | **integrity** (`integrityFlags`) | `-integrity` `-integrity-interval` `-ima` |
 | **attest** (`attestFlags`) | `-attest` `-attest-interval` `-attest-seed-file` `-attest-syslog` `-attest-syslog-insecure` |
@@ -141,6 +141,8 @@ Detailed per-flag reference:
 | `-scan` | true | hash and inspect every executed image (and the script, for shebang scripts) |
 | `-sweep` | true | also scan the images of processes already running at startup |
 | `-yara` | | YARA rule files/directories, e.g. `rules/yara` (built in by default; absent only in `make build-pure`) |
+| `-clamav` | | ClamAV databases (files or directories) |
+| `-clamav-update` | 6h | how often to look for new versions of those in `<state-dir>/clamav`; 0 = never |
 | `-verify-packages` | true | check executed system binaries against dpkg md5sums / `rpm -V` |
 | `-scan-workers` `-scan-max-size` `-scan-exclude` | 2, 128 MiB, | scanner tuning |
 | **threat intel** | | |
@@ -234,7 +236,14 @@ perch scan -all -json /srv/upload | jq 'select(.findings)'
 
 ## ClamAV signatures
 
-perch can use ClamAV's signature corpus with **no C dependency**. Point `-clamav` (on `run` or `scan`) at ClamAV hash-signature databases — the whole-file MD5 (`.hdb`) and SHA1/SHA256 (`.hsb`) sets, including those packed inside `.cvd`/`.cld` containers — and matched files raise `CLAMAV_SIGNATURE_MATCH`. The `.fp`/`.sfp` false-positive (allow) lists are honoured, so an allowlisted hash never fires. Matching reuses the digests perch already computes, so it adds no extra I/O.
+perch uses ClamAV's signatures itself, without ClamAV and without a C dependency. Point `-clamav` (on `run` or `scan`) at databases: `.cvd`/`.cld` containers, or the files that are inside them. A match raises `CLAMAV_SIGNATURE_MATCH`, and its `match` detail says what matched:
+
+| `match` | signatures | |
+|---|---|---|
+| `checksum` | `.hdb` (MD5), `.hsb` (SHA-1, SHA-256) | the file is identical to known malware |
+| `content` | `.ndb` (body), `.ldb` (logical, also with regular expressions) | the file contains what is typical of this malware, so new variants match too; now and then a harmless file does as well |
+
+Used are the signatures for ELF files, for text such as scripts (normalized like in ClamAV: lower case, single spaces), and for files of any type. False-positive lists (`.fp`, `.sfp`) and lists of withdrawn signatures (`.ign`, `.ign2`) are honoured. Not used are signatures for other types of files (Windows programs, documents, mail), for PE sections (`.mdb`, `.msb`), bytecode, and a few with features perch does not support: icons, image hashes, macros, look-around in regular expressions, and comparing numbers written as text. perch does not unpack archives or packed programs. `perch clamav stats` counts all of these. A file is compared for at most 30 seconds.
 
 `perch clamav update` downloads and refreshes the official databases from the ClamAV CDN (the same `main.cvd`/`daily.cvd` freshclam uses) into `<state-dir>/clamav`, skipping any the mirror reports unchanged. Each download is **cryptographically verified before it is installed** — perch recomputes the CVD body MD5 and checks the header's RSA signature against ClamAV's published public key (a pure-Go port of freshclam's `cli_versig`), so a poisoned mirror or a TLS-stripping attacker cannot swap in a forged database; a failed check rejects the download. Pass `-skip-verify` to disable it. Then point `-clamav` at that directory:
 
@@ -245,7 +254,9 @@ sudo ./bin/perch run -clamav /var/lib/perch/clamav # use them
 ./bin/perch scan -clamav main.cvd,daily.cvd /usr/bin    # or point at specific files
 ```
 
-The CDN rejects requests with an unrecognised `User-Agent` (HTTP 403); the downloader sends a freshclam-compatible one by default (`-user-agent` to override). Only whole-file hash signatures are used; body/logical signatures (`.ndb`, `.ldb`) and PE section-hash signatures (`.hmb`, `.mdb`, `.msb`) need the full ClamAV matcher and are skipped (counted in the load summary). This covers the large hash-identified-malware subset of the corpus in pure, in-process Go. Point `-clamav` at specific databases if memory matters — the full daily set loads millions of hashes into memory.
+The CDN rejects requests with an unrecognised `User-Agent` (HTTP 403); the downloader sends a freshclam-compatible one by default (`-user-agent` to override).
+
+**Automatic updates.** `perch run` looks for new versions of the databases in `<state-dir>/clamav` every 6 hours (`-clamav-update`, at least `1h`; `0` turns it off). It verifies them as above, refuses versions older than the present one, uses the new signatures without a restart, and checks the programs that are already running against them. Only databases that are already there are updated: the first download is several hundred MB, so it is left to you (`perch clamav update`, or `--clamav` when installing), and perch has to be restarted once after it. Databases elsewhere, such as those of freshclam in `/var/lib/clamav`, are never changed by perch, and are read again when perch restarts. While an update is loaded, both versions are in memory for a moment.
 
 ## Threat intelligence
 
@@ -545,7 +556,7 @@ internal/intel            IoC store, STIX/MISP/OTX/text parsers, OTX client, fee
 internal/dnsnames         DNS: joins questions and answers of programs into events, notices suspicious lookups, and learns the host names of remote addresses (for `dst_host` / Sigma `DestinationHostname`)
 internal/hostwatch        host-wide checks without an event: USB devices, gateway, process names, CPU use, SYN floods, uploads
 internal/scan             image scanner: hashes, YARA (build tag yara), ClamAV hash sigs, dpkg/rpm verification, ELF checks
-internal/clamav           pure-Go ClamAV hash-signature loader + CVD downloader (.hdb/.hsb/.cvd/.cld)
+internal/clamav           ClamAV signatures in pure Go: loader, matcher and downloader
 internal/pathclass        allocation-free path classifier (SYSTEM/HOME/TMP/… + pseudo-fs scan skip)
 internal/response         kill, quarantine, blocklist
 internal/exclude          operator exclusions (allowlist): YAML store + matcher

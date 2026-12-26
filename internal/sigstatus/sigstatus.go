@@ -285,6 +285,24 @@ func (t *Tracker) SetClam(db *clamav.DB) {
 	t.clam, t.clamAt = db.Files(), t.now()
 }
 
+// ReloadClam loads the ClamAV databases again and, if that works, records
+// them in place of those before.
+func (t *Tracker) ReloadClam(load func() (*clamav.DB, error)) (*clamav.DB, error) {
+	if t == nil {
+		return load()
+	}
+	files := newFileSet(t.cfg.ClamPaths, listClam)
+	db, err := load()
+	if err != nil {
+		return nil, err
+	}
+	t.SetClam(db)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.files[Clam], t.changedAt = files, time.Time{}
+	return db, nil
+}
+
 // Report describes the current state of every engine.
 func (t *Tracker) Report() Report {
 	rep := Report{Rules: []Rule{}, Skipped: []Skip{}}
@@ -376,7 +394,18 @@ func (t *Tracker) clamEngine(now time.Time) Engine {
 	configured := len(e.Paths) > 0
 	if configured {
 		e.LoadedAt = t.clamAt
-		e.Notes = append(e.Notes, "only whole-file hash signatures are used")
+		var s clamav.Stats
+		for _, f := range t.clam {
+			s.Body += f.Stats.Body
+			s.Logical += f.Stats.Logical
+			s.Other += f.Stats.Other
+			s.Skipped += f.Stats.Skipped
+		}
+		e.Notes = append(e.Notes, fmt.Sprintf("%d for the contents of files, the rest are checksums", s.Body+s.Logical))
+		if s.Other+s.Skipped > 0 {
+			e.Notes = append(e.Notes, fmt.Sprintf("%d not used: %d for file types perch does not examine, %d of an unsupported kind",
+				s.Other+s.Skipped, s.Other, s.Skipped))
+		}
 	}
 	t.finish(&e, configured, e.Loaded > 0, true)
 	return e

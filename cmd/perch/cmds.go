@@ -43,7 +43,7 @@ func runScan(args []string) error {
 	var (
 		jsonOut   = fs.Bool("json", false, "JSON lines output")
 		yaraPaths = fs.String("yara", "", "YARA rule files or directories (comma separated)")
-		clamPaths = fs.String("clamav", "", "ClamAV hash-signature DBs (.hdb/.hsb/.cvd/.cld) files or dirs, comma separated")
+		clamPaths = fs.String("clamav", "", "ClamAV signature databases (.cvd/.cld/.hdb/.hsb/.ndb/.ldb), files or dirs, comma separated")
 		procsFlag = fs.Bool("procs", false, "scan the images of all running processes")
 		all       = fs.Bool("all", false, "scan every regular file, not only executables, libraries, scripts and modules")
 		noPkg     = fs.Bool("no-packages", false, "skip package-manager integrity checks")
@@ -96,8 +96,8 @@ func runScan(args []string) error {
 	}
 	if clamDB != nil {
 		st := clamDB.Stats()
-		fmt.Fprintf(os.Stderr, "clamav: %d hash signatures (%d md5, %d sha1, %d sha256) from %d file(s)\n",
-			clamDB.Len(), st.MD5, st.SHA1, st.SHA256, st.Files)
+		fmt.Fprintf(os.Stderr, "clamav: %d signatures (%d checksums, %d for contents) from %d file(s)\n",
+			clamDB.Len(), st.MD5+st.SHA1+st.SHA256, st.Body+st.Logical, st.Files)
 	}
 	s := scan.New(scan.Config{Workers: *workers, MaxSize: *maxSize, Intel: mgr.Store, Yara: yr, Clam: clamDB, Packages: !*noPkg})
 
@@ -962,8 +962,8 @@ func runClamav(args []string) error {
 		db, lerr := clamav.Load(dbDir)
 		if lerr == nil {
 			st := db.Stats()
-			fmt.Fprintf(os.Stderr, "loaded %d DB file(s): md5=%d sha1=%d sha256=%d allow=%d skipped=%d\n",
-				st.Files, st.MD5, st.SHA1, st.SHA256, st.Allow, st.Skipped)
+			fmt.Fprintf(os.Stderr, "loaded %d DB file(s): md5=%d sha1=%d sha256=%d body=%d logical=%d allow=%d not used=%d\n",
+				st.Files, st.MD5, st.SHA1, st.SHA256, st.Body, st.Logical, st.Allow, st.Other+st.Skipped)
 			fmt.Fprintf(os.Stderr, "use: perch run -clamav %s   (or: scan -clamav %s PATH)\n", dbDir, dbDir)
 		}
 		if failed {
@@ -988,7 +988,10 @@ func runClamav(args []string) error {
 		fmt.Printf("sha1 sigs   %d\n", st.SHA1)
 		fmt.Printf("sha256 sigs %d\n", st.SHA256)
 		fmt.Printf("allowlist   %d\n", st.Allow)
-		fmt.Printf("skipped     %d  (body/logical/section signatures need the full ClamAV engine)\n", st.Skipped)
+		fmt.Printf("body sigs   %d\n", st.Body)
+		fmt.Printf("logical     %d\n", st.Logical)
+		fmt.Printf("not used    %d  (for file types perch does not examine)\n", st.Other)
+		fmt.Printf("skipped     %d  (of a kind perch does not support)\n", st.Skipped)
 		fmt.Printf("matchable   %d\n", db.Len())
 		return nil
 
