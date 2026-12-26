@@ -123,6 +123,20 @@ limit and no Sigma rules:
 | 36,000 starts (108,000 events) in 3.3 s | 42,038 | 0 |
 | 144,000 starts (432,000 events) in 13 s | 279,966 | 99,967 |
 
+Then the YAML and Sigma rules moved to several goroutines
+(`internal/detect/pipeline.go`). Each event carries a snapshot of its process and
+ancestors, and one goroutine counts and reports the matches in the order of the
+events, so the alerts are the same as before (`TestParallel`). To measure it, perch
+was paused while 108,000 events gathered in the ring buffer. Working through them
+took 10.4 to 10.9 s before and 3.6 to 4.7 s after, three times each on 12 CPUs with
+4 rule goroutines. What limits it now is the main loop: containers, the timeline
+and opening files for the scanner.
+
+The file scanner had a gap of its own. Its queue held 256 files, and a program
+started many times took a place each time. Starts of a file that already waits now
+share one scan (`TestJoin`), and 4,096 files can wait. Skipped files are logged when
+it happens, and no longer every 10 seconds from then on.
+
 A long enough flood still overflows the buffer, and `SENSOR_EVENTS_DROPPED`
 then reports it.
 

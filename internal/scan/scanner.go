@@ -98,6 +98,26 @@ type Scanner struct {
 	Dropped atomic.Uint64
 	wg      sync.WaitGroup
 	pending sync.WaitGroup // queued or in-flight jobs
+
+	// joined holds the results that wait for a job already queued or running
+	// for the same file. A key without results is just such a job.
+	joinMu  sync.Mutex
+	joined  map[joinKey][]Result
+	joiners int // results in joined
+
+	logged uint64 // Dropped when it was last logged
+}
+
+// maxJobs is how many files can wait. Each keeps one or two files open.
+const maxJobs = 4096
+
+// maxJoiners is how many results can wait for the files in the queue.
+const maxJoiners = 65536
+
+// joinKey names a file as seen from one place.
+type joinKey struct {
+	file            FileKey
+	path, container string
 }
 
 type cached struct {
@@ -110,6 +130,7 @@ type job struct {
 	f    *os.File
 	root *container.Root // root directory of the container, or nil
 	res  Result
+	key  *joinKey // set if others can join
 }
 
 func (j job) close() {
@@ -127,7 +148,12 @@ func New(cfg Config) *Scanner {
 	if cfg.MaxSize <= 0 {
 		cfg.MaxSize = 128 << 20
 	}
-	s := &Scanner{cfg: cfg, jobs: make(chan job, 256), cache: map[FileKey]cached{}}
+	size := maxJobs
+	var lim syscall.Rlimit
+	if syscall.Getrlimit(syscall.RLIMIT_NOFILE, &lim) == nil && lim.Cur/4 < maxJobs {
+		size = max(int(lim.Cur/4), 1)
+	}
+	s := &Scanner{cfg: cfg, jobs: make(chan job, size), cache: map[FileKey]cached{}, joined: map[joinKey][]Result{}}
 	if cfg.Packages {
 		s.pkgs = NewPackages()
 	}
@@ -165,14 +191,44 @@ func (s *Scanner) Start(ctx context.Context, handle func(Result)) {
 				case <-ctx.Done():
 					return
 				case j := <-s.jobs:
-					r := s.scanOpen(j.f, j.root, j.res)
-					j.close()
-					handle(r)
+					s.run(j, handle)
 					s.pending.Done()
 				}
 			}
 		}()
 	}
+}
+
+// run scans the file of j and handles the result, also for those that joined.
+func (s *Scanner) run(j job, handle func(Result)) {
+	defer j.close()
+	first := s.scanOpen(j.f, j.root, j.res)
+	handle(first)
+	if j.key == nil {
+		return
+	}
+	for {
+		s.joinMu.Lock()
+		others := s.joined[*j.key]
+		s.joiners -= len(others)
+		if len(others) == 0 {
+			delete(s.joined, *j.key)
+			s.joinMu.Unlock()
+			return
+		}
+		s.joined[*j.key] = nil
+		s.joinMu.Unlock()
+		for _, r := range others {
+			handle(first.as(r))
+		}
+	}
+}
+
+// as returns the verdict on the same file for another process, described by p.
+func (r Result) as(p Result) Result {
+	r.Path, r.PID, r.Comm, r.Reason, r.Deleted = p.Path, p.PID, p.Comm, p.Reason, p.Deleted
+	r.Container = p.Container
+	return r
 }
 
 // Wait blocks until the workers have exited.
@@ -379,8 +435,24 @@ func (s *Scanner) newJob(f *os.File, r Result) job {
 	return j
 }
 
+// submit takes over f. Programs that start often are scanned once for all that
+// come while the file waits, so that they do not fill the queue.
 func (s *Scanner) submit(f *os.File, r Result) {
+	var key *joinKey
+	if r.Reason != "module" { // each load has its own system call
+		if k, _, err := KeyOf(f); err == nil {
+			key = &joinKey{file: k, path: r.Path}
+			if r.Container != nil {
+				key.container = r.Container.ID
+			}
+			if s.join(*key, r) {
+				f.Close()
+				return
+			}
+		}
+	}
 	j := s.newJob(f, r)
+	j.key = key
 	s.pending.Add(1)
 	select {
 	case s.jobs <- j:
@@ -388,7 +460,34 @@ func (s *Scanner) submit(f *os.File, r Result) {
 		s.pending.Done()
 		s.Dropped.Add(1)
 		j.close()
+		if key != nil {
+			s.joinMu.Lock()
+			lost := len(s.joined[*key])
+			s.joiners -= lost
+			delete(s.joined, *key)
+			s.joinMu.Unlock()
+			s.Dropped.Add(uint64(lost))
+		}
 	}
+}
+
+// join adds r to the job for the same file. If there is none it announces one,
+// which the caller has to queue, and returns false.
+func (s *Scanner) join(k joinKey, r Result) bool {
+	s.joinMu.Lock()
+	defer s.joinMu.Unlock()
+	waiting, ok := s.joined[k]
+	if !ok {
+		s.joined[k] = nil
+		return false
+	}
+	if s.joiners >= maxJoiners {
+		s.Dropped.Add(1)
+		return true
+	}
+	s.joiners++
+	s.joined[k] = append(waiting, r)
+	return true
 }
 
 // ScanPath scans one file synchronously.
@@ -420,9 +519,8 @@ func (s *Scanner) scanOpen(f *os.File, root *container.Root, r Result) Result {
 	c, hit := s.cache[key]
 	s.mu.Unlock()
 	if hit && c.gen == gen && r.Reason != "module" {
-		out := c.res
-		out.Path, out.PID, out.Comm, out.Reason, out.Deleted = r.Path, r.PID, r.Comm, r.Reason, r.Deleted
-		out.Class, out.Container = r.Class, r.Container
+		out := c.res.as(r)
+		out.Class = r.Class
 		if c.pkg != pkg { // the same file, seen from elsewhere
 			out.Pkg = s.checkPackage(pkg, f, root, &out)
 		}
@@ -686,9 +784,10 @@ func Findings(r Result) []Alert {
 // Queue returns how many files wait to be scanned, and how many can.
 func (s *Scanner) Queue() (used, size int) { return len(s.jobs), cap(s.jobs) }
 
-// LogStats logs scanner counters.
+// LogStats warns if files were skipped since the last call.
 func (s *Scanner) LogStats() {
-	if d := s.Dropped.Load(); d > 0 {
-		slog.Warn("scanner queue overflow", "dropped", d)
+	if d := s.Dropped.Load(); d > s.logged {
+		slog.Warn("scanner queue overflow: some started programs were not scanned", "new", d-s.logged, "total", d)
+		s.logged = d
 	}
 }
