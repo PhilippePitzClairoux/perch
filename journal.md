@@ -1246,3 +1246,14 @@ Good birdwatchers keep both, and write down which it was.
 
 A dunnock, by the way, is a small brown bird that nearly everyone takes for a
 sparrow. I have never minded.
+
+## Dunnock — 2026-12-25 (the real thing)
+
+I had practised on wooden ducks all day. They were good ducks, and I had carved
+them to be difficult. Then the door opened and there was a real pond.
+
+Most of it went as it had with the wooden ones, which is the pleasant kind of
+dull. But one real duck did something I would never have carved, because it had
+not occurred to me that a duck might.
+
+You can only carve what you already know about ducks.

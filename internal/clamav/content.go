@@ -1,8 +1,10 @@
 package clamav
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -525,14 +527,45 @@ func (db *DB) MatchContent(data []byte) (name string, ok bool, err error) {
 
 var textBufs = sync.Pool{New: func() any { return new([]byte) }}
 
-// isText looks at the start of a file, like ClamAV, for bytes that no text has.
+// isText looks at the start of a file for bytes that no text has. A few of
+// them must not hide a script, so like in ClamAV they are only decisive where
+// they cannot be part of UTF-16 either, and never in a file that begins with #!.
 func isText(data []byte) bool {
-	for _, b := range data[:min(len(data), 4096)] {
-		if b < 0x20 && (b < 7 || b > 13) && b != 0x1b || b == 0x7f {
+	if len(data) == 0 || bytes.HasPrefix(data, []byte("#!")) {
+		return len(data) > 0
+	}
+	data = data[:min(len(data), 4096)]
+	return !slices.ContainsFunc(data, notText) || isUTF16(data)
+}
+
+func notText(b byte) bool {
+	return b < 0x20 && (b < 7 || b > 13) && b != 0x1b || b == 0x7f
+}
+
+func isUTF16(data []byte) bool {
+	if len(data) < 2 {
+		return false
+	}
+	high, low := 0, 1 // big endian, unless it says otherwise
+	little := data[0] == 0xff && data[1] == 0xfe
+	marked := little || data[0] == 0xfe && data[1] == 0xff
+	if little {
+		high, low = 1, 0
+	}
+	bad := 0
+	for i := 2; i+1 < len(data); i += 2 {
+		h, l := data[i+high], data[i+low]
+		if h == 0xff && l == 0xfe {
 			return false
 		}
+		if h == 0 && notText(l) {
+			if !marked {
+				return false
+			}
+			bad++
+		}
 	}
-	return len(data) > 0
+	return bad < max(len(data)/2, 1)
 }
 
 // normalize is how ClamAV simplifies text before it looks for signatures:

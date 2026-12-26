@@ -160,7 +160,7 @@ func (u *clamUpdater) check(ctx context.Context) (wait time.Duration) {
 		case ctx.Err() != nil:
 			return 0
 		case r.Err != "":
-			slog.Warn("ClamAV update failed; the signatures there are stay in use", "database", r.Name, "err", r.Err)
+			slog.Warn("ClamAV update failed; the previous signatures stay in use", "database", r.Name, "err", r.Err)
 		case r.Updated:
 			slog.Info("ClamAV signatures updated", "database", r.Name, "from", r.OldVersion, "to", r.Version)
 			updated = true

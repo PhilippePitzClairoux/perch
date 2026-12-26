@@ -258,6 +258,8 @@ perch uses ClamAV's signatures itself, without ClamAV and without a C dependency
 
 Used are the signatures for ELF files, for text such as scripts (normalized like in ClamAV: lower case, single spaces), and for files of any type. False-positive lists (`.fp`, `.sfp`) and lists of withdrawn signatures (`.ign`, `.ign2`) are honoured. Not used are signatures for other types of files (Windows programs, documents, mail), for PE sections (`.mdb`, `.msb`), bytecode, and a few with features perch does not support: icons, image hashes, macros, look-around in regular expressions, and comparing numbers written as text. perch does not unpack archives or packed programs. `perch clamav stats` counts all of these. A file is compared for at most 30 seconds.
 
+With the databases of December 2026, perch uses 542,000 checksums and 41,000 content signatures; 373,000 signatures are not used, nearly all of them for Windows programs. Loading them takes about 7 seconds and 200 MB of memory, and twice that for a moment during an update.
+
 `perch clamav update` downloads and refreshes the official databases from the ClamAV CDN (the same `main.cvd`/`daily.cvd` freshclam uses) into `<state-dir>/clamav`, skipping any the mirror reports unchanged. Each download is **cryptographically verified before it is installed** — perch recomputes the CVD body MD5 and checks the header's RSA signature against ClamAV's published public key (a pure-Go port of freshclam's `cli_versig`), so a poisoned mirror or a TLS-stripping attacker cannot swap in a forged database; a failed check rejects the download. Pass `-skip-verify` to disable it. Then point `-clamav` at that directory:
 
 ```sh

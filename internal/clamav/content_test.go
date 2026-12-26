@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -32,12 +33,12 @@ func TestBody(t *testing.T) {
 		want           bool
 	}{
 		{"*", hx("evil"), "\x01 an evil file", true},
-		{"*", hx("evil"), "\x01 an Evil file", false},
+		{"*", hx("evil"), "\x01 an Evil file\x00\x00\x00", false},
 		{"0", "01" + hx("evil"), "\x01evil", true},
-		{"0", hx("evil"), "\x01evil", false},
+		{"0", hx("evil"), "\x01evil\x00\x00\x00", false},
 		{"EOF-4", hx("evil"), "\x01evil", true},
 		{"1,3", hx("evil"), "\x01...evil", true},
-		{"1,2", hx("evil"), "\x01...evil", false},
+		{"1,2", hx("evil"), "\x01...evil\x00\x00\x00", false},
 		{"*", hx("ab") + "??" + hx("cd"), "\x01abxcd", true},
 		{"*", hx("abc") + "{2-3}" + hx("def"), "\x01abc..def", true},
 		{"*", hx("abc") + "{2-3}" + hx("def"), "\x01abc....def", false},
@@ -45,7 +46,7 @@ func TestBody(t *testing.T) {
 		{"*", hx("abc") + "*" + hx("def"), "\x01def abc", false},
 		{"*", hx("abc") + "*" + hx("def"), "\x01def abc def", true},
 		{"*", hx("ab") + "(" + hx("X") + "|" + hx("YZ") + ")" + hx("cd"), "\x01abYZcd", true},
-		{"*", hx("ab") + "!(" + hx("X") + "|" + hx("Y") + ")" + hx("cd"), "\x01abYcd", false},
+		{"*", hx("ab") + "!(" + hx("X") + "|" + hx("Y") + ")" + hx("cd"), "\x01abYcd\x00\x00", false},
 		{"*", hx("ab") + "!(" + hx("X") + "|" + hx("Y") + ")" + hx("cd"), "\x01abZcd", true},
 		{"EP+0", hx("evil"), "\x01evil", false}, // no ELF file
 	} {
@@ -80,8 +81,8 @@ func TestLogical(t *testing.T) {
 		{"Target:0;1;" + a + ";0/b{3}\\d/", "\x01bbb7", false}, // the trigger is missing
 		{"Target:0;0&1;" + a + ";0(>>5#il2#>258)", "\x01aaaa1\x03\x01", true},
 		{"Target:0;0&1;" + a + ";0(>>5#il2#>258)", "\x01aaaa1\x02\x01", false},
-		{"Target:0,FileSize:1-5;0;" + a, "\x01aaaa1", false},
-		{"Target:7;0;" + a, "\x01aaaa1", false}, // not text
+		{"Target:0,FileSize:1-5;0;" + a, "\x01aaaa1\x00\x00", false},
+		{"Target:7;0;" + a, "\x01aaaa1\x00\x00", false}, // not text
 		{"Target:7;0;" + hx("aaaa1 b"), "#!AAAA1 \t\n B", true},
 	} {
 		db := loadText(t, map[string]string{"a.ldb": "Bad;Engine:81-255," + x.sig + "\n"})
@@ -135,4 +136,27 @@ func FuzzMatch(f *testing.F) {
 		db.finish()
 		db.MatchContent(data)
 	})
+}
+
+// A stray byte must not keep a script from being compared as text.
+func TestTextWithOddBytes(t *testing.T) {
+	const script = "echo evil   PAYLOAD here\n"
+	for name, c := range map[string]struct {
+		data string
+		want bool
+	}{
+		"plain":       {script, true},
+		"zero at end": {script + "\x00", true},
+		"zero first":  {"\x00" + script, true},
+		"delete":      {script + "\x7f", true},
+		"control":     {script + strings.Repeat("\x01", 50), true},
+		"utf-16":      {"\xff\xfee\x00c\x00h\x00o\x00\n\x00", true},
+		"zeros":       {script + strings.Repeat("\x00", 500), false},
+		"#! zeros":    {"#!/bin/sh\n" + script + strings.Repeat("\x00", 500), true},
+		"empty":       {"", false},
+	} {
+		if got := isText([]byte(c.data)); got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
 }
