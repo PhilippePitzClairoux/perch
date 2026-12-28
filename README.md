@@ -96,7 +96,7 @@ sudo ./bin/perch run -config '' -rules rules    # in one terminal
 An event takes this path:
 
 1. **Kernel sensors.** Small eBPF programs run when a process starts or ends, a connection opens, a DNS message passes, or a file or system call of interest is used. They filter on the spot. For example, every system call is counted, but only a short list is reported one by one, and files are reported only under sensitive paths.
-2. **Transfer.** What remains goes to the perch program through a ring buffer, a fast queue shared by kernel and program. If it ever overflows, perch reports the gap.
+2. **Transfer.** What remains goes to the perch program through a ring buffer, a fast queue shared by kernel and program. From there they wait in memory until perch gets to them, so a burst, such as when the computer boots or wakes up, only delays them. If the ring buffer ever overflows, perch reports the gap.
 3. **Context.** perch adds what the kernel event lacks: the parent processes, the container, and the names an address was looked up by.
 4. **Recording.** The event is written to the timeline.
 5. **Rules.** Built-in, YAML, Sigma, threat intelligence and baseline rules all look at the event. Some match it alone; others count or compare over time. The YAML and Sigma rules, which are by far the most, are compared on several processor cores at once, but results are counted and reported in the order of the events.

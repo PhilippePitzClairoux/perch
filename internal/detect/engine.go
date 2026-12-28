@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/perch/perch/internal/event"
@@ -191,6 +192,7 @@ type Engine struct {
 	seen map[string]time.Time
 
 	alerts chan Alert
+	lost   atomic.Uint64
 
 	// exclude, if set, marks an alert as an operator exclusion. It must be
 	// safe for concurrent use (it is read on the event path).
@@ -503,8 +505,12 @@ func (e *Engine) fire(m Meta, f *Finding, h *event.Header, ev event.Event, procs
 	select {
 	case e.alerts <- a:
 	default: // never block the event pipeline on a slow consumer
+		e.lost.Add(1)
 	}
 }
+
+// Lost returns how many alerts were dropped because too many waited in Alerts.
+func (e *Engine) Lost() uint64 { return e.lost.Load() }
 
 // containerOnly reports whether ev touches only files of container ct itself.
 func (e *Engine) containerOnly(ct *event.Containment, ev event.Event) bool {

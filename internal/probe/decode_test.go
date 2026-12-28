@@ -42,7 +42,7 @@ func execRecord(t testing.TB) []byte {
 }
 
 func TestDecode(t *testing.T) {
-	p := &Probe{bootTime: time.Unix(1000, 0)}
+	p := &Probe{clock: clock{boot: time.Unix(1000, 0)}}
 
 	ev, err := p.decode(execRecord(t))
 	if err != nil {
@@ -111,7 +111,7 @@ func TestDecode(t *testing.T) {
 }
 
 func BenchmarkDecodeExec(b *testing.B) {
-	p := &Probe{bootTime: time.Now()}
+	p := &Probe{clock: newClock()}
 	raw := execRecord(b)
 	b.ReportAllocs()
 	for b.Loop() {

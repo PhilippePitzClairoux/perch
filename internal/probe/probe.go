@@ -132,12 +132,12 @@ type SensitivePath struct {
 
 // Probe owns the loaded eBPF objects and attached links.
 type Probe struct {
-	objs     coreObjects
-	links    []link.Link
-	reader   *ringbuf.Reader
-	bootTime time.Time
-	dns      *dnsnames.Tracker
-	libc     libcHook
+	objs   coreObjects
+	links  []link.Link
+	reader *ringbuf.Reader
+	clock  clock
+	dns    *dnsnames.Tracker
+	libc   libcHook
 
 	// LSMHooks and TraceHooks count the hooks attached to the BPF LSM and,
 	// instead or for lack of an LSM hook, to fentry and kprobes.
@@ -166,7 +166,7 @@ func Load(cfg Config) (*Probe, error) {
 
 	spec.Maps["events"].MaxEntries = ringSize
 
-	p := &Probe{bootTime: BootTime(), dns: dnsnames.NewTracker()}
+	p := &Probe{clock: newClock(), dns: dnsnames.NewTracker()}
 	core := spec.Copy()
 	for _, h := range append(slices.Clip(hooks), dnsHooks...) {
 		delete(core.Programs, h.lsm)
@@ -430,6 +430,7 @@ func (p *Probe) Run(out chan<- event.Event) error {
 			}
 			return fmt.Errorf("ringbuf read: %w", err)
 		}
+		p.clock.adjust()
 		ev, err := p.decode(rec.RawSample)
 		if err != nil {
 			slog.Debug("decode", "err", err)
@@ -671,7 +672,7 @@ func addStrings(s *event.Syscall, strs map[int]string) {
 	}
 }
 
-func (p *Probe) hdr(h *perchEventHdr) event.Header { return header(p.bootTime, h) }
+func (p *Probe) hdr(h *perchEventHdr) event.Header { return header(p.clock.boot, h) }
 
 func header(boot time.Time, h *perchEventHdr) event.Header {
 	return event.Header{
@@ -733,12 +734,41 @@ func KernelDev(stDev uint64) uint64 {
 }
 
 // BootTime returns the wall-clock time corresponding to CLOCK_BOOTTIME 0.
+//
+// It has no monotonic reading (Round removes it). That clock stands still while
+// the computer sleeps, unlike CLOCK_BOOTTIME, so with it every event after a night
+// of sleep would seem to lie hours in the future when compared with time.Now.
 func BootTime() time.Time {
+	now := time.Now().Round(0)
 	var ts unix.Timespec
 	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &ts); err != nil {
-		return time.Now()
+		return now
 	}
-	return time.Now().Add(-time.Duration(ts.Nano()))
+	return now.Add(-time.Duration(ts.Nano()))
+}
+
+// clock turns the kernel's timestamps into wall-clock time.
+type clock struct {
+	boot    time.Time // when CLOCK_BOOTTIME was 0
+	checked time.Time
+}
+
+func newClock() clock { return clock{boot: BootTime(), checked: time.Now()} }
+
+// maxClockError is how far event times may be off before they are corrected.
+// Less is not worth it: a correction can put events in the wrong order.
+const maxClockError = 100 * time.Millisecond
+
+// adjust follows the wall clock when it is set, which mostly happens soon after
+// a boot or a sleep. It looks once a second.
+func (c *clock) adjust() {
+	if time.Since(c.checked) < time.Second {
+		return
+	}
+	c.checked = time.Now()
+	if boot := BootTime(); boot.Sub(c.boot).Abs() > maxClockError {
+		c.boot = boot
+	}
 }
 
 // ProgramIDs returns the kernel ids of the attached sensor programs, for

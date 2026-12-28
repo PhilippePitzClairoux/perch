@@ -137,6 +137,27 @@ started many times took a place each time. Starts of a file that already waits n
 share one scan (`TestJoin`), and 4,096 files can wait. Skipped files are logged when
 it happens, and no longer every 10 seconds from then on.
 
+**Follow-up (2026-12-27).** Bursts at boot and after sleep had problems of their own:
+
+- The sensors were attached before the signatures were loaded, but nobody read the
+  ring buffer until afterwards. Events are now read from the moment the sensors are
+  attached, into a queue in memory that grows as needed, up to 400,000 events
+  (`internal/backlog`). With 5.5 million ClamAV signatures to load and 90,000
+  program starts (270,000 events) meanwhile, 134,767 events were lost before and
+  none after. The queue took about 150 MB at its fullest.
+- That loss was not reported, because the first integrity check took the counter
+  as it was then for normal (`TestDropsAtStartup`).
+- Event times were compared by a clock that stands still during sleep. Until perch
+  had been awake for as long as the computer had slept, new events seemed to lie in
+  the future: processes that had ended were never forgotten, and new ones were left
+  out of the search for hidden processes and of `SYSCALL_FLOOD`
+  (`TestEventTimeWithoutMonotonicClock`). Event times now also follow the wall
+  clock when it is set, as often happens soon after a boot.
+- While perch catches up, its own test event is late as well. `SENSOR_BLIND` now
+  waits longer in that case, but not forever (`TestCanaryBehind`).
+- More than 1,024 waiting alerts were dropped without a word. Now 50,000 can wait,
+  and a loss beyond that is logged.
+
 A long enough flood still overflows the buffer, and `SENSOR_EVENTS_DROPPED`
 then reports it.
 

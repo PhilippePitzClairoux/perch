@@ -1325,3 +1325,17 @@ mornings when you only came into the kitchen for a cup.
 
 Write on the lid how much is inside. Then leave it closed until it is opened,
 and remember, the next day, how you found it.
+
+## Wryneck — 2026-12-27 (the swift's clock)
+
+A common swift can stay in the air for ten months without once sitting down. It
+eats up there, and drinks, and seems to doze while gliding. When it comes back to
+its hole under the roof, nobody tells it what day it is.
+
+I like to imagine it was given a watch that only runs while it sits. It would land
+in May and find it was still last July, and everyone it met would seem to be
+speaking from the future. The swift would be quite calm about this. The watch is
+working perfectly, after all.
+
+There is no wrong clock in that story, only two honest ones and somebody who
+subtracts the one from the other.

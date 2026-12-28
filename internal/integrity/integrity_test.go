@@ -56,6 +56,48 @@ func TestFileTamperAndCanary(t *testing.T) {
 	}
 }
 
+// What is lost before the baseline, while perch starts, is not normal.
+func TestDropsAtStartup(t *testing.T) {
+	s := &sink{got: map[string]*detect.Finding{}}
+	m := New(Config{Drops: func() uint64 { return 7 }}, s.raise)
+	m.Baseline()
+	m.checkDrops()
+	if s.got[MetaDropped.ID] == nil {
+		t.Fatal("events lost at startup not reported")
+	}
+}
+
+// During a burst the canary is late, which is not blindness unless it lasts.
+func TestCanaryBehind(t *testing.T) {
+	s := &sink{got: map[string]*detect.Finding{}}
+	behind := true
+	m := New(Config{Behind: func() bool { return behind }}, s.raise)
+	m.pending = 1
+	for range 9 {
+		m.checkCanary()
+	}
+	if s.got[MetaBlind.ID] != nil {
+		t.Fatal("reported while perch was catching up")
+	}
+	m.checkCanary()
+	if s.got[MetaBlind.ID] == nil {
+		t.Fatal("not reported although perch never caught up")
+	}
+	delete(s.got, MetaBlind.ID)
+	m.checkCanary()
+	if s.got[MetaBlind.ID] != nil {
+		t.Fatal("reported twice")
+	}
+	m.canarySeen.Store(1)
+	m.checkCanary()
+	behind, m.pending = false, 2
+	m.checkCanary()
+	m.checkCanary()
+	if s.got[MetaBlind.ID] == nil {
+		t.Fatal("not reported again after it had recovered")
+	}
+}
+
 func itoa(n uint64) string { return fmtUint(n) }
 
 func TestSelfProtectionRules(t *testing.T) {

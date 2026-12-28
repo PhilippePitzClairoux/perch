@@ -95,6 +95,9 @@ type Config struct {
 	// Drops returns the cumulative count of events the kernel dropped
 	// because a ring buffer was full. Growth signals a telemetry blind spot.
 	Drops func() uint64
+	// Behind reports whether events wait that were not handled yet. The canary
+	// may be among them, so it then gets more time.
+	Behind func() bool
 	// IMA enables consuming the kernel's IMA runtime measurement log to detect
 	// files re-measured with a changed hash. No-op where IMA is not available.
 	IMA bool
@@ -118,6 +121,7 @@ type Monitor struct {
 	canarySeen atomic.Uint64
 	pending    uint64
 	misses     int
+	blind      bool // reported
 	lastDrops  uint64
 	mu         sync.Mutex
 }
@@ -202,9 +206,7 @@ func (m *Monitor) Baseline() {
 		}
 	}
 	m.taint = readTaint()
-	if m.cfg.Drops != nil {
-		m.lastDrops = m.cfg.Drops()
-	}
+	// lastDrops stays 0: what was lost while perch started has to be reported too.
 	if st, err := os.Stat("/etc/ld.so.preload"); err == nil && st.Size() > 0 {
 		data, _ := os.ReadFile("/etc/ld.so.preload")
 		m.raise(MetaPreload, &detect.Finding{Key: "preload",
@@ -362,12 +364,19 @@ func (m *Monitor) fireCanary() {
 
 func (m *Monitor) checkCanary() {
 	if m.pending == 0 || m.canarySeen.Load() >= m.pending {
-		m.misses = 0
+		m.misses, m.blind = 0, false
 		return
 	}
 	m.misses++
-	// One miss can be an overloaded ring buffer; two in a row is blindness.
-	if m.misses == 2 {
+	// One miss can be an overloaded ring buffer; two in a row is blindness. If
+	// perch is working through a burst, events are late, not missing. But it has
+	// to get there at some point.
+	limit := 2
+	if m.cfg.Behind != nil && m.cfg.Behind() {
+		limit = 10
+	}
+	if m.misses >= limit && !m.blind {
+		m.blind = true
 		m.raise(MetaBlind, &detect.Finding{Key: "canary",
 			Message: fmt.Sprintf("canary exec #%d not observed within %s: exec telemetry is not arriving", m.pending, m.cfg.Interval)})
 	}

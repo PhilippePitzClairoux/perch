@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"time"
 	"unsafe"
 
 	"github.com/cilium/ebpf"
@@ -31,9 +30,9 @@ type Enforcer struct {
 	progs []*ebpf.Program
 	links []link.Link
 	// Skipped lists hooks that could not be attached on this kernel.
-	Skipped  []string
-	reader   *ringbuf.Reader
-	bootTime time.Time
+	Skipped []string
+	reader  *ringbuf.Reader
+	clock   clock
 }
 
 // LSMAvailable reports whether the running kernel has BPF in its active
@@ -64,7 +63,7 @@ func LoadEnforcer(cfg EnforceConfig) (*Enforcer, error) {
 	if err := setCommon(spec, false); err != nil {
 		return nil, err
 	}
-	e := &Enforcer{bootTime: BootTime()}
+	e := &Enforcer{clock: newClock()}
 	if err := spec.LoadAndAssign(&e.objs, nil); err != nil {
 		return nil, fmt.Errorf("load enforce maps: %w", err)
 	}
@@ -219,10 +218,11 @@ func (e *Enforcer) Run(out chan<- event.Event) error {
 		if err := load(rec.RawSample, &ev); err != nil {
 			continue
 		}
+		e.clock.adjust()
 		// enforceEventHdr and perchEventHdr are the same C struct.
 		h := (*perchEventHdr)(unsafe.Pointer(&ev.Hdr))
 		out <- &event.Enforce{
-			Header: header(e.bootTime, h),
+			Header: header(e.clock.boot, h),
 			Action: event.EnforceAction(ev.Action),
 			Arg:    ev.Arg,
 			Dev:    ev.Dev,

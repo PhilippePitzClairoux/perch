@@ -28,6 +28,7 @@ import (
 	"github.com/cilium/ebpf"
 
 	"github.com/perch/perch/internal/attest"
+	"github.com/perch/perch/internal/backlog"
 	"github.com/perch/perch/internal/behavior"
 	"github.com/perch/perch/internal/clamav"
 	"github.com/perch/perch/internal/container"
@@ -245,6 +246,17 @@ func runMonitor(args []string) error {
 	if err != nil {
 		return err
 	}
+	// Read events from now on, although the main loop starts much later: loading
+	// signatures can take longer than the ring buffer lasts, above all while the
+	// computer boots.
+	sensed := make(chan event.Event, 1024)
+	events := backlog.New(sensed, maxBacklog) // from the sensors to the main loop
+	var prodWG sync.WaitGroup                 // closing sensed only after every producer returned
+	prodWG.Go(func() {
+		if err := p.Run(sensed); err != nil {
+			slog.Error("event reader stopped", "err", err)
+		}
+	})
 
 	// ---- BPF LSM enforcer
 	var enf *probe.Enforcer
@@ -527,6 +539,7 @@ func runMonitor(args []string) error {
 				}
 				return d
 			},
+			Behind: func() bool { return events.Len() > 0 },
 		}, func(m detect.Meta, f *detect.Finding) {
 			engine.Raise(m, f, &event.Header{PID: uint32(os.Getpid()), Comm: "perch", Time: time.Now()})
 		})
@@ -626,8 +639,7 @@ func runMonitor(args []string) error {
 		"sensitive_paths", len(cfg.SensitivePaths), "scan", scanner != nil, "yara_rules", yr.Count(),
 		"intel_indicators", intelMgr.Store().Len(), "enforcer", enf != nil, "respond", *rsp.actions, "protect", enf != nil && *rsp.protect)
 
-	events := make(chan event.Event, 8192) // from the sensors to the main loop
-	var perf *perfmon.Monitor              // feeds the console's Performance tab
+	var perf *perfmon.Monitor // feeds the console's Performance tab
 	if guiOn {
 		perf = newPerfMonitor(p, enf, scanner, events, *cf.dns)
 		integWG.Add(1)
@@ -765,7 +777,7 @@ func runMonitor(args []string) error {
 	alertWG.Add(1)
 	go func() {
 		defer alertWG.Done()
-		for a := range engine.Alerts() {
+		for a := range backlog.New(engine.Alerts(), maxAlertBacklog).Out() {
 			tlStore.AppendAlert(a) // recorded even when excluded, for audit
 			if a.Excluded {
 				// A known false positive: show it, but marked INFO, and never
@@ -797,25 +809,16 @@ func runMonitor(args []string) error {
 		close(fileActs)
 	}()
 
-	// ---- producers: closing events only after every producer returned
-	var prodWG sync.WaitGroup
-	prodWG.Add(1)
-	go func() {
-		defer prodWG.Done()
-		if err := p.Run(events); err != nil {
-			slog.Error("event reader stopped", "err", err)
-		}
-	}()
 	if enf != nil {
 		prodWG.Add(1)
 		go func() {
 			defer prodWG.Done()
-			if err := enf.Run(events); err != nil {
+			if err := enf.Run(sensed); err != nil {
 				slog.Error("enforcer reader stopped", "err", err)
 			}
 		}()
 	}
-	go func() { prodWG.Wait(); close(events) }()
+	go func() { prodWG.Wait(); close(sensed) }()
 
 	watch := hostwatch.New(procs, func(p proc.Process) bool {
 		return p.PID == uint32(os.Getpid()) || p.Container != nil && !*cf.inContainers
@@ -951,11 +954,12 @@ func runMonitor(args []string) error {
 	memoryTick := time.NewTicker(5 * time.Minute)
 	defer memoryTick.Stop()
 	var memoryWG sync.WaitGroup
+	var lostAlerts uint64 // already reported
 	engine.Start(ruleWorkers())
 loop:
 	for {
 		select {
-		case ev, ok := <-events:
+		case ev, ok := <-events.Out():
 			if !ok {
 				break loop
 			}
@@ -1018,6 +1022,10 @@ loop:
 
 		case <-gcTick.C:
 			engine.GC()
+			if n := engine.Lost(); n > lostAlerts {
+				slog.Warn("too many alerts at once: some were lost", "count", n-lostAlerts)
+				lostAlerts = n
+			}
 			if !closing {
 				if *cf.dns {
 					p.HookLibc()
@@ -1088,16 +1096,23 @@ loop:
 // serviceUnit is the systemd unit that scripts/install.sh installs.
 const serviceUnit = "/etc/systemd/system/perch.service"
 
+// maxBacklog bounds the events that wait for the main loop. It handles more than
+// 10,000 per second. Beyond this, the ring buffer fills up as well.
+const maxBacklog = 400_000
+
+// maxAlertBacklog bounds the alerts that wait to be recorded and responded to.
+const maxAlertBacklog = 50_000
+
 // ruleWorkers returns how many goroutines compare events with the YAML and
 // Sigma rules. The main loop and the sensors' reader need a core as well, and the
 // computer has other work to do.
 func ruleWorkers() int { return min(max(runtime.GOMAXPROCS(0)/2, 1), 4) }
 
 // newPerfMonitor measures what perch and its eBPF programs cost.
-func newPerfMonitor(p *probe.Probe, enf *probe.Enforcer, sc *scan.Scanner, events chan event.Event, dns bool) *perfmon.Monitor {
+func newPerfMonitor(p *probe.Probe, enf *probe.Enforcer, sc *scan.Scanner, events *backlog.Queue[event.Event], dns bool) *perfmon.Monitor {
 	cfg := perfmon.Config{
 		Programs: p.StatPrograms(dns), Hooks: map[string]perfmon.Hook{}, Ring: p.Ring,
-		Queue: func() (int, int) { return len(events), cap(events) },
+		Queue: func() (int, int) { return events.Len(), events.Limit() },
 		Drops: p.Drops,
 	}
 	if enf != nil {
