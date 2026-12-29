@@ -1438,6 +1438,12 @@ function incidentCard(i) {
   const n = (i.signals || []).length;
   card.appendChild(el("div", "muted", `${fmtTime(i.first)} – ${fmtTime(i.last)} · ${n} signal${n === 1 ? "" : "s"}, ${i.alerts} alert${i.alerts === 1 ? "" : "s"}`));
   if ((i.chain || []).length) card.appendChild(el("div", null, "programs: " + i.chain.join(" › ")));
+  const kinds = new Map();
+  for (const s of i.signals || []) kinds.set(s.kind, (kinds.get(s.kind) || 0) + 1);
+  const k = el("div", "app-row");
+  k.appendChild(el("span", "muted", "about:"));
+  for (const [name, c] of kinds) k.appendChild(el("span", "badge", c > 1 ? `${name} ×${c}` : name));
+  card.appendChild(k);
   if ((i.tactics || []).length) {
     const t = el("div", "app-row");
     t.appendChild(el("span", "muted", "ATT&CK:"));
@@ -1452,9 +1458,12 @@ function incidentCard(i) {
     const tr = el("tr", s.excluded ? "excluded-signal" : null);
     tr.appendChild(cell(fmtTime(s.first), "nowrap"));
     const sev = el("td"); sev.appendChild(el("span", "badge sev-" + s.severity, s.severity)); tr.appendChild(sev);
+    tr.appendChild(cell(s.kind, "nowrap muted"));
     const what = el("td");
+    if (s.why) what.title = "belongs to the incident: " + s.why;
     what.appendChild(find(el("div", null, s.name), [["rule", s.rule], ["pid", s.pid], ["comm", s.comm]]));
     what.appendChild(el("div", "muted", s.message + (s.count > 1 ? ` (${s.count} times)` : "") + (s.excluded ? " (excluded)" : "")));
+    if (s.why && s.why !== "same chain of programs") what.appendChild(el("div", "muted", "↳ " + s.why));
     tr.appendChild(what);
     const go = el("td", "nowrap");
     go.appendChild(appButton("timeline", "show these alerts on the timeline", () =>

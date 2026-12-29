@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"net/netip"
 	"os"
 	"path"
 	"slices"
@@ -18,6 +19,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/net/publicsuffix"
+
 	"github.com/perch/perch/internal/detect"
 	"github.com/perch/perch/internal/event"
 	"github.com/perch/perch/internal/mitre"
@@ -25,8 +28,12 @@ import (
 )
 
 const (
-	// quiet is how long after its last signal an incident takes up new ones.
-	quiet = time.Hour
+	// Links hold for this long after the last alert with them. Process numbers
+	// are used again at some point.
+	processesHold = 4 * time.Hour
+	othersHold    = 24 * time.Hour
+	// together is how close in time an alert about the whole computer has to be.
+	together = 5 * time.Minute
 	// keep is how long an incident is remembered after its last signal.
 	keep = 90 * 24 * time.Hour
 
@@ -56,6 +63,14 @@ type Signal struct {
 	Comm     string    `json:"comm,omitempty"`
 	MITRE    []string  `json:"mitre,omitempty"`
 	Excluded bool      `json:"excluded,omitempty"`
+	// Kind is what it is about: program, network, DNS, file, malware, kernel or
+	// computer.
+	Kind string `json:"kind"`
+	// Why says what connects it with the others; empty for the first.
+	Why string `json:"why,omitempty"`
+	// Loose signals are only connected by time. They explain, and count for
+	// neither severity nor title.
+	Loose bool `json:"loose,omitempty"`
 }
 
 // Incident is a group of signals that belong together.
@@ -70,6 +85,7 @@ type Incident struct {
 	Alerts    int                `json:"alerts"` // all, also those that say the same
 	Signals   []Signal           `json:"signals"`
 	Tactics   []string           `json:"tactics"` // in the order they were seen
+	Kinds     []string           `json:"kinds"`   // of the signals
 	Chain     []string           `json:"chain"`   // programs that led to the first signal, outermost first
 	Container *event.Containment `json:"container,omitempty"`
 	// Links are what other signals are recognised by: processes and files.
@@ -81,6 +97,9 @@ type Tracker struct {
 	file   string
 	self   uint32 // process of perch, whose own checks have nothing in common
 	OnOpen func(Incident)
+	// Names returns the names an address was looked up by (may be nil). It
+	// connects a DNS lookup with the connection that followed.
+	Names func(netip.Addr) []string
 
 	mu     sync.Mutex
 	next   int
@@ -140,6 +159,12 @@ func bootID() string {
 // Add takes up an alert.
 func (t *Tracker) Add(a *detect.Alert) {
 	links, chain := t.linksOf(a)
+	if a.PID == 0 || a.PID == t.self {
+		if aboutPerch[a.Rule.ID] {
+			return
+		}
+		links = append(links, wholeComputer)
+	}
 	if len(links) == 0 {
 		return
 	}
@@ -159,13 +184,15 @@ func (t *Tracker) Add(a *detect.Alert) {
 // add returns the incident if it became one just now.
 func (t *Tracker) add(a *detect.Alert, links, chain []string) *Incident {
 	var g *Incident
+	sig := signalOf(a)
+	sig.Kind = t.kindOf(a)
 	for _, l := range links {
 		o := t.byLink[l]
-		if o == nil || o == g || a.Time.Sub(o.Last) > quiet {
+		if o == nil || o == g || a.Time.Sub(o.Links[l]) > holds(l) {
 			continue
 		}
 		if g == nil {
-			g = o
+			g, sig.Why = o, why(l)
 			continue
 		}
 		// The alert connects two groups. An incident that the user may have
@@ -173,7 +200,19 @@ func (t *Tracker) add(a *detect.Alert, links, chain []string) *Incident {
 		if g.ID == 0 && o.ID != 0 || g.ID != 0 && o.ID != 0 && o.ID < g.ID {
 			g, o = o, g
 		}
-		t.merge(g, o)
+		t.merge(g, o, why(l), false)
+	}
+	if slices.Contains(links, wholeComputer) && (g == nil || sig.Why == why(wholeComputer)) {
+		// It has no program, so what happens at the same time is the best hint.
+		if o := t.current(a.Time); o != nil && o != g {
+			if g != nil && g.ID == 0 {
+				t.merge(o, g, why(wholeComputer), true)
+			}
+			if g == nil || g.ID == 0 {
+				g, sig.Why = o, why(wholeComputer)
+			}
+		}
+		sig.Loose = g != nil && slices.ContainsFunc(g.Signals, func(s Signal) bool { return s.PID != 0 && s.PID != t.self })
 	}
 	if g == nil {
 		if len(t.groups) >= maxGroups {
@@ -185,20 +224,45 @@ func (t *Tracker) add(a *detect.Alert, links, chain []string) *Incident {
 		g = &Incident{Status: Open, First: a.Time, Last: a.Time, Chain: chain, Container: a.Container, Links: map[string]time.Time{}}
 		t.groups = append(t.groups, g)
 	}
-	g.signal(signalOf(a))
+	if len(g.Chain) == 0 {
+		g.Chain = chain
+	}
+	g.signal(sig)
 	for _, l := range links {
+		if l == wholeComputer && sig.Loose {
+			continue // or one such alert after another would never let it end
+		}
 		if _, ok := g.Links[l]; ok || len(g.Links) < maxLinks {
 			g.Links[l] = a.Time
 			t.byLink[l] = g
 		}
 	}
 	g.assess()
-	if g.ID == 0 && g.enough() {
-		g.ID = t.next
-		t.next++
-		return g
+	if g.ID != 0 || !g.enough() {
+		return nil
 	}
-	return nil
+	g.ID = t.next
+	t.next++
+	// What the computer itself showed just before belongs to the story as well.
+	if o := t.byLink[wholeComputer]; o != nil && o != g && o.ID == 0 && a.Time.Sub(o.Links[wholeComputer]) <= together {
+		t.merge(g, o, why(wholeComputer), true)
+		g.assess()
+	}
+	return g
+}
+
+// current returns the most severe open incident of this moment.
+func (t *Tracker) current(now time.Time) (best *Incident) {
+	active := func(g *Incident) bool {
+		return slices.ContainsFunc(g.Signals, func(s Signal) bool { return !s.Loose && now.Sub(s.Last) <= together })
+	}
+	for _, g := range t.groups {
+		if g.ID != 0 && g.Status == Open && now.Sub(g.Last) <= together && active(g) &&
+			(best == nil || cmp.Or(cmp.Compare(rank(g.Severity), rank(best.Severity)), g.Last.Compare(best.Last)) > 0) {
+			best = g
+		}
+	}
+	return best
 }
 
 func signalOf(a *detect.Alert) Signal {
@@ -235,13 +299,23 @@ func (g *Incident) signal(s Signal) {
 	}
 }
 
-func (t *Tracker) merge(into, from *Incident) {
-	for _, s := range from.Signals {
+// merge moves the signals of a group into another one, for the reason given.
+func (t *Tracker) merge(into, from *Incident, why string, loose bool) {
+	for i, s := range from.Signals {
+		if i == 0 && s.Why == "" {
+			s.Why = why
+		}
+		s.Loose = s.Loose || loose
 		into.signal(s)
 	}
 	slices.SortStableFunc(into.Signals, func(a, b Signal) int { return a.First.Compare(b.First) })
 	if len(from.Signals) > 0 && len(into.Signals) > 0 && into.Signals[0].First.Equal(from.Signals[0].First) {
-		into.Chain = from.Chain
+		if !loose {
+			into.Signals[0].Why = ""
+		}
+		if len(from.Chain) > 0 {
+			into.Chain = from.Chain
+		}
 	}
 	for l, at := range from.Links {
 		if len(into.Links) < maxLinks {
@@ -283,7 +357,7 @@ func family(rule string) string {
 // ones that are not about the same moment, of which one is of medium severity
 // and not excluded.
 func (g *Incident) enough() bool {
-	serious := slices.ContainsFunc(g.Signals, func(s Signal) bool { return !s.Excluded && rank(s.Severity) >= rank("medium") })
+	serious := slices.ContainsFunc(g.Signals, func(s Signal) bool { return !s.Excluded && !s.Loose && rank(s.Severity) >= rank("medium") })
 	if !serious {
 		return false
 	}
@@ -303,12 +377,18 @@ const broad = 4
 
 // assess works out title, severity and tactics from the signals.
 func (g *Incident) assess() {
-	g.Tactics = []string{}
+	g.Tactics, g.Kinds = []string{}, []string{}
 	top := -1
 	kinds := map[string]bool{}
 	for i, s := range g.Signals {
 		kinds[s.Rule] = true
+		if !slices.Contains(g.Kinds, s.Kind) {
+			g.Kinds = append(g.Kinds, s.Kind)
+		}
 		for _, id := range s.MITRE {
+			if s.Loose {
+				break
+			}
 			// The first technique is what the rule is mainly about.
 			if tech, ok := mitre.Lookup(id); ok && len(tech.Tactics) > 0 {
 				if !slices.ContainsFunc(tech.Tactics, func(x string) bool { return slices.Contains(g.Tactics, x) }) {
@@ -317,7 +397,7 @@ func (g *Incident) assess() {
 				break
 			}
 		}
-		if s.Excluded {
+		if s.Excluded || s.Loose {
 			continue
 		}
 		if top < 0 || rank(s.Severity) > rank(g.Signals[top].Severity) {
@@ -344,7 +424,7 @@ func (g *Incident) assess() {
 func (g *Incident) public() Incident {
 	c := *g
 	c.Links = nil
-	c.Signals, c.Tactics, c.Chain = slices.Clone(g.Signals), slices.Clone(g.Tactics), slices.Clone(g.Chain)
+	c.Signals, c.Tactics, c.Chain, c.Kinds = slices.Clone(g.Signals), slices.Clone(g.Tactics), slices.Clone(g.Chain), slices.Clone(g.Kinds)
 	return c
 }
 
@@ -420,20 +500,21 @@ func (t *Tracker) clean(now time.Time) {
 		}
 	}
 	for _, g := range slices.Clone(t.groups) {
-		idle := now.Sub(g.Last)
-		if g.ID == 0 && idle > quiet || idle > keep || g.ID != 0 && extra > 0 {
+		for l, at := range g.Links {
+			if now.Sub(at) > holds(l) {
+				delete(g.Links, l)
+				if t.byLink[l] == g {
+					delete(t.byLink, l)
+				}
+				t.dirty = true
+			}
+		}
+		if g.ID == 0 && len(g.Links) == 0 || now.Sub(g.Last) > keep || g.ID != 0 && extra > 0 {
 			if g.ID != 0 {
 				extra--
 			}
 			t.remove(g)
 			t.dirty = true
-		} else if idle > quiet && len(g.Links) > 0 {
-			for l := range g.Links {
-				if t.byLink[l] == g {
-					delete(t.byLink, l)
-				}
-			}
-			g.Links, t.dirty = map[string]time.Time{}, true
 		}
 	}
 }
@@ -494,15 +575,87 @@ func separates(p detect.ProcInfo) bool {
 	return separators[name] || separators[p.Comm] || strings.HasPrefix(p.Comm, "tmux")
 }
 
-// linksOf returns what connects an alert with others: the process, those that
-// led to it, and files that are not part of the system. chain names the
-// programs, outermost first.
-func (t *Tracker) linksOf(a *detect.Alert) (links, chain []string) {
-	if a.PID == t.self {
-		return nil, nil
+// wholeComputer links alerts that are about no program, such as a hidden
+// kernel module, a DNS tunnel or a new USB device.
+const wholeComputer = "h:"
+
+// aboutPerch are alerts on the state of perch that say nothing about an attack.
+var aboutPerch = map[string]bool{"ATTEST_SINK_UNREACHABLE": true, "ATTEST_SINK_RECOVERED": true, "SENSOR_EVENTS_DROPPED": true}
+
+// holds returns how long a link connects alerts.
+func holds(link string) time.Duration {
+	switch link[:2] {
+	case "p:", "c:":
+		return processesHold
+	case wholeComputer:
+		return together
 	}
+	return othersHold
+}
+
+// why says in words what a link stands for.
+func why(link string) string {
+	_, what, _ := strings.Cut(link, ":")
+	switch link[:2] {
+	case "p:":
+		return "same chain of programs"
+	case "f:":
+		_, file, _ := strings.Cut(what, ":")
+		return "same file " + file
+	case "s:":
+		return "same file content"
+	case "n:":
+		return "same address " + what
+	case "d:":
+		return "same domain " + what
+	case "c:":
+		return "same container"
+	}
+	return "around the same time"
+}
+
+// kindOf says what an alert is about.
+func (t *Tracker) kindOf(a *detect.Alert) string {
+	id := a.Rule.ID
+	switch {
+	case family(id) == "content":
+		return "malware"
+	case strings.HasPrefix(id, "DNS_"):
+		return "DNS"
+	}
+	switch id {
+	case "SYN_FLOOD", "LARGE_UPLOAD", "DEFAULT_GATEWAY_CHANGED", "GATEWAY_MAC_CHANGED", "PORT_SCAN", "BEACONING":
+		return "network"
+	case "BINARY_MODIFIED", "UNPACKAGED_SYSTEM_BINARY", "PACKED_EXECUTABLE", "PADDED_EXECUTABLE", "EMBEDDED_PAYLOAD":
+		return "file"
+	case "UNSIGNED_KERNEL_MODULE", "HIDDEN_KERNEL_MODULE", "KERNEL_TAINTED":
+		return "kernel"
+	}
+	switch a.Event.(type) {
+	case *event.Net:
+		return "network"
+	case *event.DNS:
+		return "DNS"
+	case *event.File:
+		return "file"
+	case *event.Syscall, *event.Security:
+		return "kernel"
+	}
+	if a.PID == 0 || a.PID == t.self {
+		return "computer"
+	}
+	return "program"
+}
+
+// linksOf returns what connects an alert with others: the process, those that
+// led to it, files that are not part of the system, the container, and who it
+// is in contact with. chain names the programs, outermost first.
+func (t *Tracker) linksOf(a *detect.Alert) (links, chain []string) {
 	lineage := a.AncestryInfo
-	if len(lineage) == 0 && a.PID > 1 {
+	if a.PID == t.self {
+		lineage = nil // one of perch's own checks
+	}
+	if len(lineage) == 0 && a.PID > 1 && a.PID != t.self {
 		lineage = []detect.ProcInfo{{PID: a.PID, Comm: a.Comm, Exe: a.Exe}}
 	}
 	for i, p := range lineage {
@@ -524,7 +677,23 @@ func (t *Tracker) linksOf(a *detect.Alert) (links, chain []string) {
 	if a.Container != nil {
 		where = a.Container.ID
 	}
-	files := map[string]bool{ownFile(a.Exe): true}
+	files := map[string]bool{}
+	if a.PID != t.self {
+		files[ownFile(a.Exe)] = true
+	}
+	remote := map[string]bool{}
+	address := func(ip netip.Addr, port uint16) {
+		// Everybody asks the same DNS server.
+		if ip = ip.Unmap(); port == 53 || !ip.IsGlobalUnicast() {
+			return
+		}
+		remote["n:"+ip.String()] = true
+		if t.Names != nil {
+			for _, name := range t.Names(ip) {
+				remote[domainLink(name)] = true
+			}
+		}
+	}
 	for _, k := range []string{"path", "script"} {
 		s, _ := a.Details[k].(string)
 		files[ownFile(s)] = true
@@ -536,12 +705,46 @@ func (t *Tracker) linksOf(a *detect.Alert) (links, chain []string) {
 		}
 	case *event.Exec:
 		files[ownFile(e.Filename)] = true
+	case *event.Net:
+		if e.Dir != event.NetListen {
+			address(e.Dst, e.DstPort)
+		}
+	case *event.DNS:
+		remote[domainLink(e.Query)] = true
+	}
+	for _, k := range []string{"domain", "indicator"} {
+		s, _ := a.Details[k].(string)
+		if ip, err := netip.ParseAddr(s); err == nil {
+			address(ip, 0)
+		} else {
+			remote[domainLink(s)] = true
+		}
+	}
+	if path, _ := a.Details["path"].(string); ownFile(path) != "" {
+		if sum, _ := a.Details["sha256"].(string); sum != "" {
+			links = append(links, "s:"+sum)
+		}
 	}
 	delete(files, "")
 	for _, f := range slices.Sorted(maps.Keys(files)) {
 		links = append(links, "f:"+where+":"+f)
 	}
+	delete(remote, "")
+	links = append(links, slices.Sorted(maps.Keys(remote))...)
+	if where != "" {
+		links = append(links, "c:"+where)
+	}
 	return links, chain
+}
+
+// domainLink links the names of one owner, such as a.example.com and
+// b.example.com, but not the customers of a hosting company.
+func domainLink(name string) string {
+	d, err := publicsuffix.EffectiveTLDPlusOne(strings.ToLower(strings.TrimSuffix(name, ".")))
+	if err != nil || strings.ContainsAny(d, "/: ") || strings.HasSuffix(d, ".arpa") {
+		return ""
+	}
+	return "d:" + d
 }
 
 // ownFile returns the path of a file unless it is part of the system: that two

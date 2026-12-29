@@ -1366,3 +1366,10 @@ the same direction.
 
 You cannot see that by looking at the shape. You have to wait, and see who moves
 with whom.
+
+## Bittern — 2026-12-29 (the kitchen table)
+
+The baker saw a van. The neighbour heard a dog. The postman noticed that a gate
+was open which is always shut. Each went home and thought nothing of it.
+
+Most mysteries are not short of witnesses. They are short of a table.

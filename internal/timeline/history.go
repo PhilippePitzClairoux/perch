@@ -2,6 +2,7 @@ package timeline
 
 import (
 	"encoding/json"
+	"net/netip"
 	"slices"
 	"time"
 
@@ -61,17 +62,45 @@ func (s *Store) RecentAlerts(since time.Time, max int, fn func(*detect.Alert)) e
 			AncestryInfo []detect.ProcInfo `json:"ancestry_info"`
 			Details      map[string]any    `json:"details"`
 			Event        struct {
-				Filename string `json:"filename"`
+				Type     string     `json:"type"`
+				Filename string     `json:"filename"`
+				Path     string     `json:"path"`
+				Path2    string     `json:"path2"`
+				Op       string     `json:"op"`
+				Modify   bool       `json:"modify"`
+				Flags    int32      `json:"flags"`
+				Query    string     `json:"query"`
+				Dir      string     `json:"dir"`
+				Dst      netip.Addr `json:"dst"`
+				DstPort  uint16     `json:"dst_port"`
 			} `json:"event"`
 		}
 		json.Unmarshal(r.Raw, &raw)
 		sev, _ := detect.ParseSeverity(r.Severity)
-		if _, ok := raw.Details["path"]; !ok && raw.Event.Filename != "" {
-			raw.Details = map[string]any{"path": raw.Event.Filename}
+		var ev event.Event
+		switch e := raw.Event; e.Type {
+		case "exec":
+			ev = &event.Exec{Filename: e.Filename}
+		case "file":
+			ev = &event.File{Path: e.Path, Path2: e.Path2, Op: e.Op, Modify: e.Modify, Flags: e.Flags}
+		case "dns":
+			ev = &event.DNS{Query: e.Query}
+		case "syscall":
+			ev = &event.Syscall{}
+		case "security":
+			ev = &event.Security{}
+		case "net":
+			n := &event.Net{Dst: e.Dst, DstPort: e.DstPort}
+			for _, d := range []event.NetDir{event.NetConnect, event.NetAccept, event.NetListen} {
+				if d.String() == e.Dir {
+					n.Dir = d
+				}
+			}
+			ev = n
 		}
 		out = append(out, &detect.Alert{Time: r.Time, Rule: detect.Meta{ID: r.Type, Name: raw.Rule.Name, MITRE: r.MITRE}, Severity: sev,
 			Message: r.Summary, PID: r.PID, PPID: r.PPID, UID: r.UID, Comm: r.Comm, Exe: raw.Exe, AncestryInfo: raw.AncestryInfo,
-			Details: raw.Details, Container: r.Container, Excluded: r.Excluded})
+			Details: raw.Details, Event: ev, Container: r.Container, Excluded: r.Excluded})
 		return true
 	})
 	slices.SortStableFunc(out, func(a, b *detect.Alert) int { return a.Time.Compare(b.Time) })

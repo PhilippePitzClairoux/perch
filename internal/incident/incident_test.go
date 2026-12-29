@@ -1,6 +1,7 @@
 package incident
 
 import (
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -65,7 +66,7 @@ func TestGrouping(t *testing.T) {
 		{"excluded ones count", []*detect.Alert{excluded(alert(0, "SHELL", high, "11:/bin/sh "+web, "")), alert(9, "TMP", med, "12:/tmp/x "+web, "")},
 			"php-fpm: tmp, and 1 more"},
 		{"but not alone", []*detect.Alert{excluded(alert(0, "SHELL", high, "11:/bin/sh "+web, "")), excluded(alert(9, "TMP", med, "12:/tmp/x "+web, ""))}, ""},
-		{"much later", []*detect.Alert{alert(0, "SHELL", high, "11:/bin/sh "+web, ""), alert(3700, "TMP", med, "12:/tmp/x "+web, "")}, ""},
+		{"much later", []*detect.Alert{alert(0, "SHELL", high, "11:/bin/sh "+web, ""), alert(5*3600, "TMP", med, "12:/tmp/x "+web, "")}, ""},
 		{"two become one", []*detect.Alert{alert(0, "A", med, "11:/bin/sh"+init1, "/tmp/x"), alert(1, "B", med, "11:/bin/sh"+init1, ""),
 			alert(2, "A", med, "21:/bin/sh"+init1, "/tmp/y"), alert(3, "B", med, "21:/bin/sh"+init1, ""), alert(4, "C", high, "21:/bin/sh"+init1, "/tmp/x")},
 			"sh: c, and 2 more"},
@@ -80,6 +81,77 @@ func TestGrouping(t *testing.T) {
 		}
 		if s := strings.Join(got, "|"); s != tc.want {
 			t.Errorf("%s: %q, want %q", tc.name, s, tc.want)
+		}
+	}
+}
+
+func with(a *detect.Alert, f func(*detect.Alert)) *detect.Alert { f(a); return a }
+
+func contacts(a *detect.Alert, dst string, port uint16) *detect.Alert {
+	a.Event = &event.Net{Dir: event.NetConnect, Dst: netip.MustParseAddr(dst), DstPort: port}
+	return a
+}
+
+func about(a *detect.Alert, key, value string) *detect.Alert {
+	a.Details = map[string]any{key: value}
+	return a
+}
+
+// Alerts of all kinds can belong together.
+func TestKinds(t *testing.T) {
+	one, two := "11:/usr/bin/a"+init1, "50:/usr/bin/b"+init1
+	in := func(a *detect.Alert) { a.Container = &event.Containment{ID: "c"} }
+	for _, tc := range []struct {
+		name   string
+		alerts []*detect.Alert
+		want   string // kind and reason of each signal
+	}{
+		{"address", []*detect.Alert{contacts(alert(0, "A", med, one, ""), "203.0.113.7", 443), contacts(alert(9, "B", med, two, ""), "203.0.113.7", 80)},
+			"network|network: same address 203.0.113.7"},
+		{"DNS server", []*detect.Alert{contacts(alert(0, "A", med, one, ""), "9.9.9.9", 53), contacts(alert(9, "B", med, two, ""), "9.9.9.9", 53)}, ""},
+		{"domain, then its address", []*detect.Alert{about(alert(0, "DNS_TUNNEL", high, one, ""), "domain", "evil.example"), contacts(alert(9, "B", med, two, ""), "198.51.100.1", 443)},
+			"DNS|network: same domain evil.example"},
+		{"customers of a host", []*detect.Alert{about(alert(0, "DNS_A", high, one, ""), "domain", "a.github.io"), about(alert(9, "DNS_B", med, two, ""), "domain", "b.github.io")}, ""},
+		{"content", []*detect.Alert{with(alert(0, "YARA_MATCH:X", high, one, "/tmp/a"), func(a *detect.Alert) { a.Details["sha256"] = "00" }),
+			with(alert(9, "PACKED_EXECUTABLE", med, two, "/tmp/b"), func(a *detect.Alert) { a.Details["sha256"] = "00" })}, "malware|file: same file content"},
+		{"container", []*detect.Alert{with(alert(0, "A", med, one, ""), in), with(alert(9, "B", med, two, ""), in)}, "program|program: same container"},
+		{"computer after", []*detect.Alert{alert(0, "A", med, one, ""), alert(9, "B", med, one, ""), alert(60, "HIDDEN_KERNEL_MODULE", high, "99:/perch", "")},
+			"program|program: same chain of programs|kernel: around the same time"},
+		{"computer before", []*detect.Alert{alert(0, "DNS_TUNNEL", high, "0:", ""), alert(9, "A", med, one, ""), alert(20, "B", med, one, "")},
+			"DNS: around the same time|program|program: same chain of programs"},
+		{"computer alone", []*detect.Alert{alert(0, "KERNEL_TAINTED", med, "99:/perch", ""), alert(60, "HIDDEN_PROCESS", high, "99:/perch", "")},
+			"kernel|computer: around the same time"},
+		{"too long ago", []*detect.Alert{alert(0, "KERNEL_TAINTED", med, "99:/perch", ""), alert(600, "HIDDEN_PROCESS", high, "99:/perch", "")}, ""},
+		{"one program and the computer", []*detect.Alert{alert(0, "A", med, one, ""), alert(9, "DNS_TUNNEL", high, "0:", "")}, ""},
+		{"no endless story", []*detect.Alert{alert(0, "A", med, one, ""), alert(9, "B", med, one, ""), alert(200, "DNS_X", med, "0:", ""), alert(400, "DNS_Y", med, "0:", "")},
+			"program|program: same chain of programs|DNS: around the same time"},
+		{"state of perch", []*detect.Alert{alert(0, "SENSOR_EVENTS_DROPPED", med, "99:/perch", ""), alert(9, "HIDDEN_PROCESS", high, "99:/perch", "")}, ""},
+	} {
+		tr, _ := New("", 99)
+		tr.Names = func(ip netip.Addr) []string {
+			if ip == netip.MustParseAddr("198.51.100.1") {
+				return []string{"www.evil.example"}
+			}
+			return nil
+		}
+		for _, a := range tc.alerts {
+			tr.Add(a)
+		}
+		var got []string
+		for _, i := range tr.List() {
+			for _, s := range i.Signals {
+				line := s.Kind
+				if s.Why != "" {
+					line += ": " + s.Why
+				}
+				got = append(got, line)
+			}
+			if strings.HasPrefix(tc.name, "computer ") && tc.name != "computer alone" && (i.Severity != "medium" || !strings.HasPrefix(i.Title, "a: ")) {
+				t.Errorf("%s: what is only close in time decides: %s %q", tc.name, i.Severity, i.Title)
+			}
+		}
+		if s := strings.Join(got, "|"); s != tc.want {
+			t.Errorf("%s:\n got %q\nwant %q", tc.name, s, tc.want)
 		}
 	}
 }

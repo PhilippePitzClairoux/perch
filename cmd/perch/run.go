@@ -439,6 +439,7 @@ func runMonitor(args []string) error {
 	}
 
 	incidents, newIncidents := incident.New(filepath.Join(*cf.stateDir, "db", "docs", "incidents.json.gz"), uint32(os.Getpid()))
+	incidents.Names = namesOf
 
 	// ---- applications
 	var applications *apps.Manager

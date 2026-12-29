@@ -46,9 +46,9 @@ func runIncidents(args []string) error {
 	const at = "2006-01-02 15:04:05"
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 	if *id == 0 {
-		fmt.Fprintln(w, "ID\tSEVERITY\tSTATUS\tLAST\tALERTS\tINCIDENT")
+		fmt.Fprintln(w, "ID\tSEVERITY\tSTATUS\tLAST\tALERTS\tKINDS\tINCIDENT")
 		for _, i := range list {
-			fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%d\t%q\n", i.ID, i.Severity, i.Status, i.Last.Local().Format(at), i.Alerts, i.Title)
+			fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%d\t%s\t%q\n", i.ID, i.Severity, i.Status, i.Last.Local().Format(at), i.Alerts, strings.Join(i.Kinds, ", "), i.Title)
 		}
 		return w.Flush()
 	}
@@ -62,7 +62,10 @@ func runIncidents(args []string) error {
 		if s.Excluded {
 			more += " (excluded)"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%q%s\n", s.First.Local().Format(at), s.Severity, s.Rule, s.Message, more)
+		if s.Why != "" {
+			more += " [" + s.Why + "]"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%q%s\n", s.First.Local().Format(at), s.Severity, s.Kind, s.Rule, s.Message, more)
 	}
 	return w.Flush()
 }

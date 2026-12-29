@@ -268,13 +268,23 @@ A match raises the same `YARA_MATCH`, `CLAMAV_SIGNATURE_MATCH` or `INTEL_FILE_HA
 
 An alert is a **signal**: it proves little by itself. An **incident** combines signals that belong together. The **Incidents** page of the console and `perch incidents` list them, with the signals in order, the programs that led to them and the ATT&CK tactics.
 
-- **What belongs together.** Alerts about the same process, its parents or what it started, and alerts about the same file that is not part of the system. So `php-fpm > sh > /tmp/x` is one chain. Parents that start unrelated programs do not count: systemd, cron, logins over SSH, the desktop, terminals and container engines. The first alert that connects two incidents makes them one.
-- **When it is an incident.** With at least two different signals from separate moments, of which one is of severity medium or above. Several signatures that match one file are one signal, and so are several rules about one action. A signal joins if it comes within an hour of the last one.
+- **What belongs together.** Alerts of every kind (programs, files, network, DNS, malware, kernel, the computer itself) that have something in common. Each signal says what:
+
+  | in common | for up to |
+  |---|---|
+  | **the chain of programs:** the same process, its parents or what it started, such as `php-fpm > sh > /tmp/x` | 4 hours |
+  | **a container** | 4 hours |
+  | **a file** that is not part of the system, by path or content | 24 hours |
+  | **a server:** the same address, or a domain and its addresses (DNS servers do not count) | 24 hours |
+  | **the moment:** alerts about no program, such as a hidden kernel module, a DNS tunnel or a new USB device, join the most severe incident of the same 5 minutes | 5 minutes |
+
+  Parents that start unrelated programs do not count: systemd, cron, logins over SSH, the desktop, terminals and container engines. The first alert that connects two incidents makes them one.
+- **When it is an incident.** With at least two different signals from separate moments, of which one is of severity medium or above. Several signatures that match one file are one signal, and so are several rules about one action. Signals that only share the moment do not count for this, nor for severity and title. But several alerts about the computer itself can make an incident of their own.
 - **Excluded alerts** count as signals, since the harmless part of a chain can be what explains the rest. But they cannot make an incident without at least one alert that is not excluded.
 - **Severity** is that of the worst signal that is not excluded, or high if the signals cover four or more ATT&CK tactics.
 - **Closing.** Mark an incident as resolved or as a false alarm. What happens afterwards is another incident. If the same false alarm comes back, exclude its alerts.
 - **Kept** for 90 days, in `<state-dir>/db/docs/incidents.json.gz`. The first start also searches the last 7 days of the timeline. A new incident is written to the log as well.
-- **What it does not do.** Incidents trigger no [response](#active-response), and two programs that only contacted the same server are not combined.
+- **What it does not do.** Incidents trigger no [response](#active-response). Alerts about the state of perch itself, such as lost events, are left out.
 
 ## Applications
 
@@ -719,7 +729,7 @@ internal/store            embedded SQLite storage engine (log.go, github.com/mat
 internal/localname        the console's name in /etc/hosts (-gui-name)
 internal/localcert        the console's certificate, and the trust store of the system (-gui-tls, -gui-trust)
 internal/timeline         durable, SQLite-backed timeline on internal/store (full-history deep search across the live DB + archives) + in-memory index + trends series (incl. persisted vulnerability-count history) + read-only SQL endpoint (/api/query over events and inventory snapshot tables, powering the Trends charts) + local web GUI (12 tabs); legacy single-file NDJSON mode retained
-internal/incident         combines alerts into incidents, by process lineage and files
+internal/incident         combines alerts into incidents, by processes, files, containers, servers and time
 internal/apps             applications that accept connections, their folders and the answers about them; definitions/*.yml describe them
 internal/deps             dependency inventory: system packages (dpkg/rpm/apk/pacman) + container images (docker/podman/containerd/cri); persisted gzip to db/docs/deps.json.gz; vulnerability scanning (vuln.go): OSV is always the matcher (osv.go, cvss.go/cvss4.go, osvver.go/langver.go), image components come from trivy's CycloneDX SBOM or the pure-Go container-socket reader (imagepkgs.go), language lockfiles via lockfiles.go, docker-compose discovery via compose.go (passive: no build/pull)
 internal/browser          visited-URL history: reads browser history databases (Chromium family + Firefox) with a pure-Go read-only SQLite reader (sqlite.go, incl. WAL overlay + overflow pages); per-user/-browser/-profile; persisted gzip to db/docs/browser.json.gz
