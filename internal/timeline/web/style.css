@@ -211,12 +211,23 @@ button.mini:hover { border-color: var(--crit); color: var(--crit); }
 .sugg-count { grid-area: count; color: var(--muted); }
 .sugg-btns { grid-area: btn; align-self: center; display: flex; flex-direction: column; gap: 6px; }
 .sugg .mini:hover { border-color: var(--accent); color: var(--accent); }
-#view-apps > p { margin: 10px 16px 0; }
-#alist { flex: 1; overflow: auto; min-height: 0; padding: 10px 16px 16px; }
+#view-apps > p, #view-incidents > p { margin: 10px 16px 0; }
+.cards { flex: 1; overflow: auto; min-height: 0; padding: 10px 16px 16px; }
 .app { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
 .app-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .app-row code { word-break: break-all; }
 .app-name { font-weight: 700; }
+.app summary { cursor: pointer; }
+.signals { width: 100%; border-collapse: collapse; }
+.signals td { padding: 3px 10px 3px 0; vertical-align: top; }
+.signals td:last-child { width: 100%; word-break: break-word; }
+.signals tr.excluded-signal { opacity: .6; }
+.app .badge.sev-critical, .app .badge.sev-high, .app .badge.sev-medium, .app .badge.sev-low, .app .badge.sev-info { color: #0e1116; border-color: transparent; }
+.app .badge.sev-critical { background: var(--crit); }
+.app .badge.sev-high { background: var(--high); }
+.app .badge.sev-medium { background: var(--med); }
+.app .badge.sev-low { background: var(--low); }
+.app .badge.sev-info { background: var(--info); }
 .app-question { border-left: 3px solid var(--med); padding: 4px 10px; display: flex; flex-direction: column; gap: 6px; }
 .app .mini.best { border-color: var(--accent); color: var(--accent); }
 .app .badge { background: var(--panel2); color: var(--muted); border: 1px solid var(--border); }

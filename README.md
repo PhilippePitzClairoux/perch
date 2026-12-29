@@ -54,6 +54,7 @@ perch is not a manager for many machines, a firewall or a replacement for update
 **Investigation**
 
 - A web console with a searchable timeline of every event, alert and response
+- Incidents, which combine the alerts about one chain of programs or one file into a story
 - Views of processes, connections, contacted hosts, DNS lookups and trends
 - A list of the applications that accept connections, with their folders. perch asks about those it is not sure of, and you can [add others in YAML](docs/reference.md#add-an-application)
 - An inventory of packages and container images, with their known vulnerabilities

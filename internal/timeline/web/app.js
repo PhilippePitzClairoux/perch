@@ -358,6 +358,7 @@ function refresh() {
   else if (view === "processes") return loadProcesses();
   else if (view === "connections") return loadConnections();
   else if (view === "hosts") return loadHosts();
+  else if (view === "incidents") return loadIncidents();
   else if (view === "apps") return loadApps();
   else if (view === "dns") return loadDNS();
   else if (view === "trends") return loadTrends();
@@ -1411,6 +1412,75 @@ function renderHosts() {
   const nf = hostData.filter((h) => h.foreign).length;
   $("hmeta").textContent = `${list.length} of ${hostData.length} host${hostData.length === 1 ? "" : "s"} (${nf} foreign)`;
 }
+
+// ----------------------------------------------------------- incidents
+let incidentData = [];
+const openIncidents = new Set(); // those whose signals are shown
+async function loadIncidents() {
+  try {
+    const r = await api("/api/incidents");
+    if (!r.ok) throw new Error();
+    incidentData = (await r.json()).incidents || [];
+  } catch { $("imeta").textContent = "connection lost"; return; }
+  renderIncidents();
+}
+async function setIncident(i, status) {
+  const [ok, msg] = await post("/api/incidents", { id: i.id, status });
+  if (ok) { await loadIncidents(); loadAttention(); } else $("imeta").textContent = msg;
+}
+function incidentCard(i) {
+  const card = el("div", "app"), head = el("div", "app-row");
+  head.appendChild(el("span", "badge sev-" + i.severity, i.severity));
+  head.appendChild(el("span", "app-name", `#${i.id} ${i.title}`));
+  if (i.status !== "open") head.appendChild(el("span", "badge", i.status));
+  if (i.container) head.appendChild(containerBadge(i.container));
+  card.appendChild(head);
+  const n = (i.signals || []).length;
+  card.appendChild(el("div", "muted", `${fmtTime(i.first)} – ${fmtTime(i.last)} · ${n} signal${n === 1 ? "" : "s"}, ${i.alerts} alert${i.alerts === 1 ? "" : "s"}`));
+  if ((i.chain || []).length) card.appendChild(el("div", null, "programs: " + i.chain.join(" › ")));
+  if ((i.tactics || []).length) {
+    const t = el("div", "app-row");
+    t.appendChild(el("span", "muted", "ATT&CK:"));
+    for (const x of i.tactics) t.appendChild(el("span", "badge", x.replace(/-/g, " ")));
+    card.appendChild(t);
+  }
+  const more = el("details"), table = el("table", "signals"), body = el("tbody");
+  more.open = openIncidents.has(i.id);
+  more.addEventListener("toggle", () => { if (more.open) openIncidents.add(i.id); else openIncidents.delete(i.id); });
+  more.appendChild(el("summary", null, "signals"));
+  for (const s of i.signals || []) {
+    const tr = el("tr", s.excluded ? "excluded-signal" : null);
+    tr.appendChild(cell(fmtTime(s.first), "nowrap"));
+    const sev = el("td"); sev.appendChild(el("span", "badge sev-" + s.severity, s.severity)); tr.appendChild(sev);
+    const what = el("td");
+    what.appendChild(find(el("div", null, s.name), [["rule", s.rule], ["pid", s.pid], ["comm", s.comm]]));
+    what.appendChild(el("div", "muted", s.message + (s.count > 1 ? ` (${s.count} times)` : "") + (s.excluded ? " (excluded)" : "")));
+    tr.appendChild(what);
+    const go = el("td", "nowrap");
+    go.appendChild(appButton("timeline", "show these alerts on the timeline", () =>
+      goTimeline({ field: "type", value: s.rule }, ...(s.pid ? [{ field: "pid", value: s.pid }] : []))));
+    tr.insertBefore(go, what);
+    body.appendChild(tr);
+  }
+  table.appendChild(body); more.appendChild(table); card.appendChild(more);
+  const foot = el("div", "app-row");
+  if (i.status === "open") foot.append(
+    appButton("resolved", "you dealt with it; what happens from now on is another incident", () => setIncident(i, "resolved")),
+    appButton("false alarm", "it was harmless; what happens from now on is another incident", () => setIncident(i, "false alarm")));
+  else foot.appendChild(appButton("open again", "", () => setIncident(i, "open")));
+  card.appendChild(foot);
+  return card;
+}
+function renderIncidents() {
+  const q = $("iq").value.trim().toLowerCase(), closed = $("iclosed").checked;
+  const want = incidentData.filter((i) => (closed || i.status === "open") && (!q || JSON.stringify(i).toLowerCase().includes(q)));
+  const list = $("ilist"); list.textContent = "";
+  for (const i of want.slice(0, 200)) list.appendChild(incidentCard(i));
+  const open = incidentData.filter((i) => i.status === "open").length;
+  $("imeta").textContent = incidentData.length ? `${want.length} shown · ${open} open, ${incidentData.length - open} closed` + (want.length > 200 ? " · only the first 200 are listed" : "") : "No incidents so far.";
+}
+$("iq").addEventListener("input", renderIncidents);
+$("iclosed").addEventListener("change", renderIncidents);
 
 // -------------------------------------------------------- applications
 let appData = null; // {enabled, apps}

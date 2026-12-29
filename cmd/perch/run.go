@@ -38,6 +38,7 @@ import (
 	"github.com/perch/perch/internal/event"
 	"github.com/perch/perch/internal/exclude"
 	"github.com/perch/perch/internal/hostwatch"
+	"github.com/perch/perch/internal/incident"
 	"github.com/perch/perch/internal/integrity"
 	"github.com/perch/perch/internal/intel"
 	"github.com/perch/perch/internal/localauth"
@@ -437,6 +438,8 @@ func runMonitor(args []string) error {
 			"contents", st.Body+st.Logical, "allow", st.Allow, "not_used", st.Other+st.Skipped)
 	}
 
+	incidents, newIncidents := incident.New(filepath.Join(*cf.stateDir, "db", "docs", "incidents.json.gz"), uint32(os.Getpid()))
+
 	// ---- applications
 	var applications *apps.Manager
 	if *sf.apps {
@@ -774,6 +777,7 @@ func runMonitor(args []string) error {
 				Auth:                auth,
 				Settings:            settings,
 				Apps:                applications,
+				Incidents:           incidents,
 				VulnScan:            *vf.scan,
 				VulnScanHost:        *vf.scanHost,
 				VulnNative:          *vf.native,
@@ -801,6 +805,15 @@ func runMonitor(args []string) error {
 
 	settings.started()
 
+	if newIncidents && tlStore != nil { // what happened before there were incidents
+		if err := tlStore.RecentAlerts(time.Now().Add(-7*24*time.Hour), 50000, incidents.Add); err != nil {
+			slog.Warn("the timeline could not be searched for incidents", "err", err)
+		}
+	}
+	incidents.OnOpen = func(i incident.Incident) {
+		slog.Warn("incident", "id", i.ID, "severity", i.Severity, "title", i.Title)
+	}
+
 	// ---- automatic exclusion suggestions from the live alert stream
 	var sugg *suggest.Tracker
 	if *bf.suggest {
@@ -823,6 +836,7 @@ func runMonitor(args []string) error {
 		defer alertWG.Done()
 		for a := range backlog.New(engine.Alerts(), maxAlertBacklog).Out() {
 			tlStore.AppendAlert(a) // recorded even when excluded, for audit
+			incidents.Add(&a)
 			if a.Excluded {
 				// A known false positive: show it, but marked INFO, and never
 				// act on it. -show-excluded expands it to the full alert detail.
@@ -1089,6 +1103,7 @@ loop:
 
 		case <-gcTick.C:
 			engine.GC()
+			incidents.Save(time.Now())
 			if n := engine.Lost(); n > lostAlerts {
 				slog.Warn("too many alerts at once: some were lost", "count", n-lostAlerts)
 				lostAlerts = n
@@ -1157,6 +1172,7 @@ loop:
 	memoryWG.Wait()
 	saveMemory(memory.Doc())
 	alertWG.Wait()
+	incidents.Save(time.Now())
 	if restarting {
 		return errRestart
 	}

@@ -20,6 +20,7 @@ documentation and its own commit.
 |---|---|---|
 | 1 | Scan files written to startup locations and web folders | done |
 | 2 | Applications page and parser | done |
+| – | Incidents: alerts that belong together, combined (asked for on 2026-12-29) | done |
 | 3 | YARA rules of Elastic and signature-base, with updates | open |
 | 4 | YAML sequences, with the web break-in and foothold chains | open |
 | 5 | File age and "host contacted before", with the dropper and theft chains | open |
@@ -75,6 +76,9 @@ would change nothing.
 ### 4. Sequences
 
 - In YAML, extended as detections need it.
+- Incidents (`internal/incident`) already link alerts through processes and
+  files, without an order. Sequences look for a known pattern instead, and can
+  use the same links. The alert of a sequence is a signal like any other.
 - A step is an event or an alert of another rule, YARA matches included.
   **Excluded alerts count too.** Sequences have exclusions of their own, which
   can match the values of any step and are created from the alert.

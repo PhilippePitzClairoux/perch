@@ -74,6 +74,7 @@ Blocking executables and `-protect` need the BPF LSM: the kernel must have `CONF
 | `perch-beacon enroll\|run\|verify\|watch` | standalone dead-man's-switch heartbeat for hosts without the eBPF sensor (e.g. a Raspberry Pi): `enroll` mints a seed, `run` emits a forward-secure signed liveness/integrity beacon to syslog/file, `verify` replays a chain and alarms on a break or silence, `watch` continuously watches a peer's chain for mutual watch (two hosts guard each other) and alarms on silence or tamper. Build with `make beacon-tpm` to add `run -tpm`, which folds a TPM PCR quote (unforgeable by a ring-0 adversary) into each heartbeat, and makes `verify` check those quotes (pin AK + PCR digest, TOFU) |
 | `perch report [-timeline FILE] [-top N] [-json]` | summarise a timeline NDJSON file: record/kind/severity counts, time span, and the top rules and processes (read-only; safe against a live file) |
 | `perch ps [-tree] [-sort cpu\|mem\|pid\|threads] [-n N]` | snapshot the live process tree from `/proc` (pid, ppid, user, state, threads, RSS, CPU, command) |
+| `perch incidents [-all] [-id N] [-json]` | list the [incidents](#incidents), or the signals of one |
 | `perch apps [-json] [-definitions DIR]` | list the applications that accept connections, and their folders; also tries out your own definitions |
 | `perch doctor` | preflight readiness checks: root/caps, kernel, BPF LSM, inotify budget, sensitive-path capacity, YARA, tracefs; non-zero exit on a hard failure |
 | `perch version [-json]` | print build version, VCS revision, Go toolchain and whether YARA is compiled in |
@@ -262,6 +263,18 @@ A match raises the same `YARA_MATCH`, `CLAMAV_SIGNATURE_MATCH` or `INTEL_FILE_HA
 - **Cost.** These scans have a queue of their own and run one after the other, so that they never delay the scan of a program that was started. Up to 50,000 files can wait; perch logs a warning if there are more.
 - **What it does not see.** Files that were there before perch started (use `perch scan -all /var/www` for these), files over `-scan-max-size`, startup locations inside containers, folders that are moved into place inside a container, and what a program adds later to a file that it keeps open.
 - **Turn it off.** Set `scan-written: false`.
+
+## Incidents
+
+An alert is a **signal**: it proves little by itself. An **incident** combines signals that belong together. The **Incidents** page of the console and `perch incidents` list them, with the signals in order, the programs that led to them and the ATT&CK tactics.
+
+- **What belongs together.** Alerts about the same process, its parents or what it started, and alerts about the same file that is not part of the system. So `php-fpm > sh > /tmp/x` is one chain. Parents that start unrelated programs do not count: systemd, cron, logins over SSH, the desktop, terminals and container engines. The first alert that connects two incidents makes them one.
+- **When it is an incident.** With at least two different signals from separate moments, of which one is of severity medium or above. Several signatures that match one file are one signal, and so are several rules about one action. A signal joins if it comes within an hour of the last one.
+- **Excluded alerts** count as signals, since the harmless part of a chain can be what explains the rest. But they cannot make an incident without at least one alert that is not excluded.
+- **Severity** is that of the worst signal that is not excluded, or high if the signals cover four or more ATT&CK tactics.
+- **Closing.** Mark an incident as resolved or as a false alarm. What happens afterwards is another incident. If the same false alarm comes back, exclude its alerts.
+- **Kept** for 90 days, in `<state-dir>/db/docs/incidents.json.gz`. The first start also searches the last 7 days of the timeline. A new incident is written to the log as well.
+- **What it does not do.** Incidents trigger no [response](#active-response), and two programs that only contacted the same server are not combined.
 
 ## Applications
 
@@ -706,6 +719,7 @@ internal/store            embedded SQLite storage engine (log.go, github.com/mat
 internal/localname        the console's name in /etc/hosts (-gui-name)
 internal/localcert        the console's certificate, and the trust store of the system (-gui-tls, -gui-trust)
 internal/timeline         durable, SQLite-backed timeline on internal/store (full-history deep search across the live DB + archives) + in-memory index + trends series (incl. persisted vulnerability-count history) + read-only SQL endpoint (/api/query over events and inventory snapshot tables, powering the Trends charts) + local web GUI (12 tabs); legacy single-file NDJSON mode retained
+internal/incident         combines alerts into incidents, by process lineage and files
 internal/apps             applications that accept connections, their folders and the answers about them; definitions/*.yml describe them
 internal/deps             dependency inventory: system packages (dpkg/rpm/apk/pacman) + container images (docker/podman/containerd/cri); persisted gzip to db/docs/deps.json.gz; vulnerability scanning (vuln.go): OSV is always the matcher (osv.go, cvss.go/cvss4.go, osvver.go/langver.go), image components come from trivy's CycloneDX SBOM or the pure-Go container-socket reader (imagepkgs.go), language lockfiles via lockfiles.go, docker-compose discovery via compose.go (passive: no build/pull)
 internal/browser          visited-URL history: reads browser history databases (Chromium family + Firefox) with a pure-Go read-only SQLite reader (sqlite.go, incl. WAL overlay + overflow pages); per-user/-browser/-profile; persisted gzip to db/docs/browser.json.gz

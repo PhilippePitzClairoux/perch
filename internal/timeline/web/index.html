@@ -23,6 +23,7 @@
   <div class="brand"><img src="icon.svg" alt="">perch</div>
   <nav class="tabs" id="nav" aria-label="pages">
     <button class="tab active" data-view="timeline">Timeline</button>
+    <button class="tab" data-view="incidents">Incidents</button>
     <button class="tab" data-view="exclusions">Exclusions</button>
     <div class="menu">
       <button class="tab menu-title" aria-expanded="false">Activity</button>
@@ -204,6 +205,17 @@
   </div>
 </section>
 
+<!-- ========================= INCIDENTS ========================= -->
+<section class="view hidden" id="view-incidents">
+  <p class="muted">An alert is a signal. Different signals about the same chain of programs, or the same file, make an incident.</p>
+  <div class="filters">
+    <input id="iq" type="search" placeholder="Filter incidents (rule, program, message, container)…" autocomplete="off">
+    <label class="chk"><input type="checkbox" id="iclosed"> show closed</label>
+  </div>
+  <div id="imeta" class="meta" role="status"></div>
+  <div id="ilist" class="suggestions cards"></div>
+</section>
+
 <!-- ======================== APPLICATIONS ======================= -->
 <section class="view hidden" id="view-apps">
   <p class="muted">Programs that accept network connections, and their folders. What is written to the folders of web applications is scanned, and a shell that one of them starts raises an alert.</p>
@@ -213,7 +225,7 @@
     <label class="chk"><input type="checkbox" id="aservices"> show other services</label>
   </div>
   <div id="ameta" class="meta" role="status"></div>
-  <div id="alist" class="suggestions"></div>
+  <div id="alist" class="suggestions cards"></div>
 </section>
 
 <!-- =========================== TRENDS ========================== -->

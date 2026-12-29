@@ -25,6 +25,7 @@ import (
 	"github.com/perch/perch/internal/browser"
 	"github.com/perch/perch/internal/deps"
 	"github.com/perch/perch/internal/exclude"
+	"github.com/perch/perch/internal/incident"
 	"github.com/perch/perch/internal/netmon"
 	"github.com/perch/perch/internal/perfmon"
 	"github.com/perch/perch/internal/sigstatus"
@@ -102,6 +103,9 @@ type Options struct {
 
 	// Settings, if set, serves perch's configuration at /api/settings.
 	Settings Settings
+
+	// Incidents combines alerts, for /api/incidents (optional).
+	Incidents *incident.Tracker
 
 	// Apps lists the applications for /api/apps (optional).
 	Apps *apps.Manager
@@ -212,6 +216,7 @@ func NewServer(store *Store, addr string, opt Options) *Server {
 	mux.HandleFunc("/api/browser", s.handleBrowser)
 	mux.HandleFunc("/api/hosts", s.handleHosts)
 	mux.HandleFunc("/api/apps", s.handleApps)
+	mux.HandleFunc("/api/incidents", s.handleIncidents)
 	mux.HandleFunc("/api/dns", s.handleDNS)
 	mux.HandleFunc("/api/signatures", s.handleSignatures)
 	mux.HandleFunc("/api/rule", s.handleRule)
@@ -1172,6 +1177,29 @@ func (s *Server) handleSuggestionDismiss(w http.ResponseWriter, r *http.Request)
 }
 
 // decodeJSON reads a small JSON body into v, rejecting oversize or junk input.
+// handleIncidents lists the incidents, or closes or reopens one (POST).
+func (s *Server) handleIncidents(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		var req struct {
+			ID     int    `json:"id"`
+			Status string `json:"status"`
+		}
+		if err := decodeJSON(w, r, &req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if s.opt.Incidents == nil {
+			http.Error(w, "alerts are not combined into incidents", http.StatusServiceUnavailable)
+			return
+		}
+		if err := s.opt.Incidents.SetStatus(req.ID, req.Status); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+	writeJSON(w, map[string]any{"incidents": s.opt.Incidents.List()})
+}
+
 // handleApps lists the applications, or takes an answer about one (POST).
 func (s *Server) handleApps(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {

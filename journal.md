@@ -1357,3 +1357,12 @@ mark and promised to come back.
 
 It is a good mark, the question mark. It is the only one on the form that admits
 somebody else might know.
+
+## Bittern — 2026-12-29 (constellations)
+
+The stars of the Plough really do know each other, or most of them: five of the
+seven drift through space together. The two at the ends only happen to stand in
+the same direction.
+
+You cannot see that by looking at the shape. You have to wait, and see who moves
+with whom.
