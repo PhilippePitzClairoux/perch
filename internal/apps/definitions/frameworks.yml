@@ -1,0 +1,85 @@
+# Servers and frameworks that run a web application, in several languages.
+id: python-web
+name: Python web application
+kind: web
+match:
+  program: ['python*', 'pypy*', gunicorn, uwsgi, 'uwsgi*', uvicorn, hypercorn]
+  command: '(?:^|[/\s])(?:gunicorn|uwsgi|uvicorn|hypercorn|daphne|waitress-serve|flask|fastapi)(?:\s|$)|manage\.py\s+runserver|-m\s*(?:flask|uvicorn|gunicorn|fastapi)\b'
+folders:
+  - arg: '--(?:chdir|app-dir|chdir2|wsgi-file)[= ](\S+)'
+  - working_dir: true
+---
+id: node-web
+name: Node.js web application
+kind: web
+match:
+  program: [node, nodejs, bun, deno]
+  command: '(?:^|[/\s])(?:next|nuxt|nest|express|remix-serve|pm2|next-server)(?:\s|$|/)'
+folders:
+  - script: true
+  - working_dir: true
+---
+id: ruby-web
+name: Ruby web application
+kind: web
+match:
+  program: ['ruby*', puma, unicorn]
+  command: '(?:^|[/\s])(?:puma|unicorn|passenger|thin|rackup|rails)(?:[:\s]|$)'
+folders:
+  - working_dir: true
+---
+id: php-server
+name: PHP web server
+kind: web
+match:
+  program: ['php', 'php[0-9]*']
+  command: '\s-S\s|\bartisan\s+serve\b'
+folders:
+  - arg: '\s-t\s*(\S+)'
+  - working_dir: true
+---
+id: tomcat
+name: Tomcat
+kind: web
+match:
+  program: [java]
+  command: 'org\.apache\.catalina|-Dcatalina\.base='
+folders:
+  - arg: '-Dcatalina\.base=(\S+)'
+---
+id: jetty
+name: Jetty
+kind: web
+match:
+  program: [java]
+  command: '-Djetty\.(?:base|home)='
+folders:
+  - arg: '-Djetty\.base=(\S+)'
+  - working_dir: true
+---
+id: java-app
+name: Java application
+kind: web
+match:
+  program: [java]
+  command: '\s-jar\s'
+folders:
+  - arg: '\s-jar\s+(\S+)'
+---
+id: dotnet
+name: ASP.NET application
+kind: web
+match:
+  program: [dotnet, mono, 'mod-mono-server*']
+folders:
+  - script: true
+  - working_dir: true
+---
+id: perl-web
+name: Perl web application
+kind: web
+match:
+  program: ['perl*', starman, plackup]
+  command: '(?:^|[/\s])(?:starman|plackup|hypnotoad|morbo|twiggy)(?:\s|$)|\bdaemon\b'
+folders:
+  - working_dir: true

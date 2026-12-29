@@ -120,6 +120,8 @@ type Ctx struct {
 	PrevKnown bool
 	// Hostnames returns the names an address was resolved from (may be nil).
 	Hostnames func(netip.Addr) []string
+	// Server tells which processes belong to a web application (may be nil).
+	Server func(pid uint32) bool
 	// Fields is where the YAML rules keep what they looked up for this event,
 	// so that it is done once and not by every rule.
 	Fields any
@@ -200,7 +202,12 @@ type Engine struct {
 	private func(pid uint32, paths ...string) bool
 
 	hostnames func(netip.Addr) []string
+	server    func(pid uint32) bool
 }
+
+// SetServer installs the check whether a process belongs to a web application
+// that is not known by its name. Call it before the first Handle.
+func (e *Engine) SetServer(fn func(pid uint32) bool) { e.server = fn }
 
 // SetExclude installs the exclusion predicate (hot-swappable via the closure).
 func (e *Engine) SetExclude(fn func(*Alert) (bool, string)) { e.exclude = fn }
@@ -354,7 +361,7 @@ func (e *Engine) Handle(ev event.Event) {
 		return
 	}
 	prev, known := e.procs.Observe(ev)
-	c := &Ctx{Procs: e.procs, Prev: prev, PrevKnown: known, Hostnames: e.hostnames}
+	c := &Ctx{Procs: e.procs, Prev: prev, PrevKnown: known, Hostnames: e.hostnames, Server: e.server}
 
 	// Correlation state shared by several rules.
 	switch x := ev.(type) {

@@ -211,6 +211,18 @@ button.mini:hover { border-color: var(--crit); color: var(--crit); }
 .sugg-count { grid-area: count; color: var(--muted); }
 .sugg-btns { grid-area: btn; align-self: center; display: flex; flex-direction: column; gap: 6px; }
 .sugg .mini:hover { border-color: var(--accent); color: var(--accent); }
+#view-apps > p { margin: 10px 16px 0; }
+#alist { flex: 1; overflow: auto; min-height: 0; padding: 10px 16px 16px; }
+.app { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
+.app-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.app-row code { word-break: break-all; }
+.app-name { font-weight: 700; }
+.app-question { border-left: 3px solid var(--med); padding: 4px 10px; display: flex; flex-direction: column; gap: 6px; }
+.app .mini.best { border-color: var(--accent); color: var(--accent); }
+.app .badge { background: var(--panel2); color: var(--muted); border: 1px solid var(--border); }
+.app .badge.app-ok { color: var(--event); }
+.app .badge.app-part { color: var(--med); }
+.app .badge.app-off { color: var(--high); }
 .sugg-actions { display: flex; gap: 8px; margin: 4px 0 8px; }
 button.ghost { color: var(--muted); }
 button.ghost:hover { border-color: var(--muted); color: var(--fg); }

@@ -202,10 +202,29 @@ func (webShellRule) OnExec(c *Ctx, e *event.Exec) *Finding {
 		return nil
 	}
 	pn := procName(parent)
-	if !servers[pn] && !servers[imageName(parent.Comm)] {
+	if !servers[pn] && !servers[imageName(parent.Comm)] && !c.inServer(parent) {
 		return nil
 	}
 	return &Finding{Message: fmt.Sprintf("%s(%d) spawned %s: %s", pn, parent.PID, filepath.Base(e.Filename), e.Cmdline())}
+}
+
+// inServer reports whether p is a web application, or one of the workers that
+// the application made of itself.
+func (c *Ctx) inServer(p proc.Process) bool {
+	if c.Server == nil {
+		return false
+	}
+	for range 4 {
+		if c.Server(p.PID) {
+			return true
+		}
+		up, ok := c.Procs.Get(p.PPID)
+		if !ok || up.Exe == "" || up.Exe != p.Exe || isShell(p.Exe) {
+			return false
+		}
+		p = up
+	}
+	return false
 }
 
 // --------------------------------------------------- suspicious cmdlines

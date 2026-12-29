@@ -1348,3 +1348,12 @@ depends on nobody asking the reeds, one by one, what they are doing there.
 
 I like the bird anyway. It never claims to be a reed. It only declines to bring
 the matter up.
+
+## Bittern — 2026-12-29 (the census taker)
+
+Went from door to door today asking who lives here. Most gave a name. One said
+only "Python", which is less a name than a language, so I wrote down a question
+mark and promised to come back.
+
+It is a good mark, the question mark. It is the only one on the form that admits
+somebody else might know.

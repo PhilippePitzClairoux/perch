@@ -27,6 +27,7 @@ import (
 
 	"github.com/cilium/ebpf"
 
+	"github.com/perch/perch/internal/apps"
 	"github.com/perch/perch/internal/attest"
 	"github.com/perch/perch/internal/backlog"
 	"github.com/perch/perch/internal/behavior"
@@ -436,6 +437,33 @@ func runMonitor(args []string) error {
 			"contents", st.Body+st.Logical, "allow", st.Allow, "not_used", st.Other+st.Skipped)
 	}
 
+	// ---- applications
+	var applications *apps.Manager
+	if *sf.apps {
+		defs, err := apps.Load(appDefinitions(*sf.appDefs, *cf.stateDir))
+		if err != nil {
+			slog.Warn("definitions of applications", "err", err)
+		}
+		applications = apps.New(apps.Config{
+			Definitions: defs, File: filepath.Join(*cf.stateDir, "db", "docs", "apps.json.gz"), Script: scan.ScriptArgs,
+			Container: func(pid uint32) *event.Containment {
+				if p, ok := procs.Get(pid); ok {
+					return p.Container
+				}
+				return nil
+			},
+			OnFolders: func(folders []string) {
+				if !*sf.enabled || !*sf.written {
+					return
+				}
+				if err := p.SetFolders(folders); err != nil {
+					slog.Warn("folders of applications", "err", err)
+				}
+			},
+		})
+		engine.SetServer(applications.IsServer)
+	}
+
 	// ---- scanner
 	var scanner *scan.Scanner
 	var writtenScan *scan.WrittenScanner
@@ -466,8 +494,8 @@ func runMonitor(args []string) error {
 		scanner.Start(ctx, handleScan)
 		if *sf.written {
 			inWeb := scan.UnderAny(webFolders)
-			writtenScan = scan.NewWrittenScanner(scanner, func(path string) bool {
-				return inWeb(path) || detect.StartupFile(path)
+			writtenScan = scan.NewWrittenScanner(scanner, func(path string, c *event.Containment) bool {
+				return inWeb(path) || c == nil && detect.StartupFile(path) || applications.Watches(path, c)
 			}, handleScan)
 		}
 	}
@@ -745,6 +773,7 @@ func runMonitor(args []string) error {
 				Perf:                perf,
 				Auth:                auth,
 				Settings:            settings,
+				Apps:                applications,
 				VulnScan:            *vf.scan,
 				VulnScanHost:        *vf.scanHost,
 				VulnNative:          *vf.native,
@@ -906,6 +935,9 @@ func runMonitor(args []string) error {
 		scanWG.Add(1)
 		go func() { defer scanWG.Done(); memScan.Run(ctx) }()
 	}
+	if applications != nil {
+		scanWG.Go(func() { applications.Run(ctx, time.Minute) })
+	}
 	if writtenScan != nil {
 		scanWG.Go(func() { writtenScan.Run(ctx) })
 	}
@@ -965,6 +997,13 @@ func runMonitor(args []string) error {
 	defer sampleTick.Stop()
 	defer gcTick.Stop()
 
+	var configured []string
+	for _, sp := range cfg.SensitivePaths {
+		configured = append(configured, sp.Prefix)
+	}
+	configured = append(configured, cfg.Sockets...)
+	inConfigured := scan.UnderAny(configured)
+
 	rates := detect.NewRateMonitor(engine, *cf.rateLimit)
 	prevGlobal, _ := p.SyscallCounts()
 
@@ -1000,6 +1039,12 @@ loop:
 			}
 			if printEv[h.Type] && (*cf.pidFilter == 0 || h.PID == uint32(*cf.pidFilter)) {
 				printer.Event(ev)
+			}
+			// Installing dependencies writes tens of thousands of files, which
+			// nothing but the watch on the application asked for.
+			if f, ok := ev.(*event.File); ok && apps.InDependencies(f.Path) && !inConfigured(f.Path) && (f.Path2 == "" || !inConfigured(f.Path2)) {
+				procs.Observe(ev)
+				continue
 			}
 			tlStore.AppendEvent(ev)
 			engine.Handle(ev)

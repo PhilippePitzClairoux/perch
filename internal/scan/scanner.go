@@ -320,7 +320,7 @@ func (s *Scanner) SubmitExec(e *event.Exec) {
 		s.submitScript(filename, path, e)
 	}
 	// Or the script is an argument of the interpreter: python3 tool.py
-	for _, script := range scriptArgs(filename, e.Args) {
+	for _, script := range ScriptArgs(filename, e.Args) {
 		if s.submitScript(script, path, e) {
 			break
 		}
@@ -373,9 +373,9 @@ func absolute(path string, e *event.Exec) string {
 
 var interpreter = regexp.MustCompile(`^(?:((?:ba|da|z|k|mk)?sh|busybox)|(python|pypy)[0-9.]*|(perl|ruby|lua|luajit)[0-9.]*|(php|node|nodejs|bun|deno|pwsh|Rscript)[0-9.]*)$`)
 
-// scriptArgs returns the arguments that may be the script which the interpreter
+// ScriptArgs returns the arguments that may be the script which the interpreter
 // exe runs. An option can have a value, so there may be two candidates.
-func scriptArgs(exe string, args []string) (out []string) {
+func ScriptArgs(exe string, args []string) (out []string) {
 	m := interpreter.FindStringSubmatch(filepath.Base(exe))
 	if m == nil || len(args) < 2 {
 		return nil

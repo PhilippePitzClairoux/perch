@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/perch/perch/internal/apps"
 	"github.com/perch/perch/internal/browser"
 	"github.com/perch/perch/internal/deps"
 	"github.com/perch/perch/internal/exclude"
@@ -101,6 +102,9 @@ type Options struct {
 
 	// Settings, if set, serves perch's configuration at /api/settings.
 	Settings Settings
+
+	// Apps lists the applications for /api/apps (optional).
+	Apps *apps.Manager
 }
 
 // exclusionsChanged notifies the monitor that the exclusions file was written,
@@ -207,6 +211,7 @@ func NewServer(store *Store, addr string, opt Options) *Server {
 	mux.HandleFunc("/api/vulns/history", s.handleVulnHistory)
 	mux.HandleFunc("/api/browser", s.handleBrowser)
 	mux.HandleFunc("/api/hosts", s.handleHosts)
+	mux.HandleFunc("/api/apps", s.handleApps)
 	mux.HandleFunc("/api/dns", s.handleDNS)
 	mux.HandleFunc("/api/signatures", s.handleSignatures)
 	mux.HandleFunc("/api/rule", s.handleRule)
@@ -1167,6 +1172,30 @@ func (s *Server) handleSuggestionDismiss(w http.ResponseWriter, r *http.Request)
 }
 
 // decodeJSON reads a small JSON body into v, rejecting oversize or junk input.
+// handleApps lists the applications, or takes an answer about one (POST).
+func (s *Server) handleApps(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		if s.opt.Apps == nil {
+			http.Error(w, "applications are not looked for (see -applications)", http.StatusServiceUnavailable)
+			return
+		}
+		var ans apps.Answer
+		if err := decodeJSON(w, r, &ans); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := s.opt.Apps.Answer(ans); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+	list := s.opt.Apps.List()
+	if list == nil {
+		list = []apps.App{}
+	}
+	writeJSON(w, map[string]any{"enabled": s.opt.Apps != nil, "apps": list})
+}
+
 func decodeJSON(w http.ResponseWriter, r *http.Request, v any) error {
 	return decodeLargeJSON(w, r, v, 64*1024)
 }

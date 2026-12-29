@@ -358,6 +358,7 @@ function refresh() {
   else if (view === "processes") return loadProcesses();
   else if (view === "connections") return loadConnections();
   else if (view === "hosts") return loadHosts();
+  else if (view === "apps") return loadApps();
   else if (view === "dns") return loadDNS();
   else if (view === "trends") return loadTrends();
   else if (view === "deps") return loadDeps();
@@ -1410,6 +1411,92 @@ function renderHosts() {
   const nf = hostData.filter((h) => h.foreign).length;
   $("hmeta").textContent = `${list.length} of ${hostData.length} host${hostData.length === 1 ? "" : "s"} (${nf} foreign)`;
 }
+
+// -------------------------------------------------------- applications
+let appData = null; // {enabled, apps}
+async function loadApps() {
+  // A folder that is being typed must not be lost to a refresh.
+  if (document.activeElement && document.activeElement.classList.contains("app-folder")) return;
+  try {
+    const r = await api("/api/apps");
+    if (!r.ok) throw new Error();
+    appData = await r.json();
+  } catch { $("ameta").textContent = "connection lost"; return; }
+  renderApps();
+}
+async function answerApp(app, what, value) {
+  const [ok, msg] = await post("/api/apps", { key: app.key, what, value });
+  if (document.activeElement) document.activeElement.blur();
+  if (ok) { await loadApps(); loadAttention(); } else $("ameta").textContent = msg;
+}
+function appButton(label, title, act) {
+  const b = el("button", "mini", label);
+  b.type = "button"; b.title = title;
+  b.addEventListener("click", act);
+  return b;
+}
+function appQuestion(app, q) {
+  const box = el("div", "app-question");
+  box.appendChild(el("div", null, q.text));
+  const row = el("div", "app-row");
+  (q.options || []).forEach((o, i) => {
+    const b = appButton(o.label, i ? "" : "the best guess", () => answerApp(app, o.what, o.value));
+    if (!i && q.options.length > 1) b.classList.add("best");
+    row.appendChild(b);
+  });
+  if (q.folder) {
+    const form = el("form", "app-row"), input = el("input", "app-folder");
+    input.type = "text"; input.placeholder = "/another/folder"; input.setAttribute("aria-label", "folder of " + app.name);
+    const go = el("button", "mini", "Watch it");
+    form.append(input, go);
+    form.addEventListener("submit", (e) => { e.preventDefault(); if (input.value.trim()) answerApp(app, "watch", input.value.trim()); });
+    row.appendChild(form);
+  }
+  box.appendChild(row);
+  return box;
+}
+function appCard(app) {
+  const card = el("div", "app"), head = el("div", "app-row");
+  head.appendChild(el("span", "app-name", app.name));
+  const status = { "watched": "ok", "partly watched": "part", "not watched": "off" }[app.status];
+  head.appendChild(el("span", "badge" + (status ? " app-" + status : ""), app.status === "no need" ? "nothing to watch" : app.status));
+  if ((app.review || []).length) head.appendChild(el("span", "badge app-part", "to review"));
+  if (!(app.pids || []).length) head.appendChild(el("span", "badge", "not running"));
+  card.appendChild(head);
+  const where = app.container ? "container " + app.container : app.unit || app.program;
+  const ports = app.ports || [];
+  const facts = [where, ports.length ? (ports.length > 1 ? "ports " : "port ") + ports.join(", ") + (app.public ? "" : " (this computer only)") : ""];
+  const line = el("div", "muted", facts.filter(Boolean).join(" · "));
+  line.title = app.command;
+  card.appendChild(line);
+  for (const q of app.review || []) card.appendChild(appQuestion(app, q));
+  if (app.kind !== "service") for (const f of app.folders || []) {
+    const row = el("div", "app-row");
+    row.appendChild(el("code", f.watch ? null : "muted", f.path));
+    row.appendChild(el("span", "muted", (f.watch ? "watched" : "not watched") + " · from " + f.source + (f.note ? " · " + f.note : "")));
+    if (f.watch) row.appendChild(appButton("stop watching", "do not scan what is written there", () => answerApp(app, "unwatch", f.path)));
+    else if (!/^holds more/.test(f.note || "")) row.appendChild(appButton("watch", "scan what is written there", () => answerApp(app, "watch", f.path)));
+    card.appendChild(row);
+  }
+  const foot = el("div", "app-row");
+  if (app.kind === "service") foot.appendChild(appButton("this is a web application", "watch its folders", () => answerApp(app, "kind", "web")));
+  else if (app.decided) foot.appendChild(appButton("not a web application", "stop watching its folders", () => answerApp(app, "kind", "service")));
+  foot.appendChild(appButton("forget my answers", "go back to what perch finds by itself", () => answerApp(app, "forget", "")));
+  card.appendChild(foot);
+  return card;
+}
+function renderApps() {
+  if (!appData) return;
+  const list = $("alist"); list.textContent = "";
+  if (!appData.enabled) { $("ameta").textContent = "Applications are not looked for. Turn on “applications” in the Settings tab."; return; }
+  const q = $("aq").value.trim().toLowerCase(), review = $("areview").checked, services = $("aservices").checked;
+  const want = appData.apps.filter((a) => (!review || (a.review || []).length) && (services || a.kind !== "service") &&
+    (!q || [a.name, a.unit, a.container, a.program, ...(a.ports || []), ...(a.folders || []).map((f) => f.path)].some((v) => String(v || "").toLowerCase().includes(q))));
+  for (const a of want) list.appendChild(appCard(a));
+  const n = appData.apps.filter((a) => (a.review || []).length).length, other = appData.apps.filter((a) => a.kind === "service").length;
+  $("ameta").textContent = `${want.length} of ${appData.apps.length} applications, ${n} to review` + (services || !other ? "" : `, ${other} other service${other === 1 ? "" : "s"} hidden`);
+}
+for (const [id, ev] of [["aq", "input"], ["areview", "change"], ["aservices", "change"]]) $(id).addEventListener(ev, renderApps);
 
 // -------------------------------------------------------------- trends
 const SVGNS = "http://www.w3.org/2000/svg";

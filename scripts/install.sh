@@ -96,7 +96,7 @@ put_tree() {
 
 say "directories in $state"
 install -d -m 0700 "$state"
-install -d -m 0755 "$state"/{rules,rules/yara,sigma,clamav}
+install -d -m 0755 "$state"/{rules,rules/yara,sigma,clamav,applications}
 install -d -m 0700 "$state"/{db,intel,quarantine,vulndb}
 
 say "binary $bin"

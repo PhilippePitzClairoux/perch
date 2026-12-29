@@ -19,7 +19,7 @@ documentation and its own commit.
 | | step | status |
 |---|---|---|
 | 1 | Scan files written to startup locations and web folders | done |
-| 2 | Applications page and parser | open |
+| 2 | Applications page and parser | done |
 | 3 | YARA rules of Elastic and signature-base, with updates | open |
 | 4 | YAML sequences, with the web break-in and foothold chains | open |
 | 5 | File age and "host contacted before", with the dropper and theft chains | open |
@@ -54,6 +54,12 @@ documentation and its own commit.
 - The answers are used for detection too: a program marked as a web application
   counts as a server in the rules, whatever its name is.
 - Vulnerabilities for each application come later.
+
+As built: containers are watched by the path inside them, which also covers
+folders that are not mounted from the host. The systemd unit only gives an
+application its name, since its folder is the working folder of the process.
+Applications that share a folder get a note, not a question, because the answer
+would change nothing.
 
 ### 3. Rules of others
 

@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/perch/perch/internal/event"
-	"github.com/perch/perch/internal/pathclass"
 )
 
 const (
@@ -34,19 +33,23 @@ const (
 // programs.
 type WrittenScanner struct {
 	files          *Scanner
-	wanted         func(path string) bool
+	wanted         func(path string, c *event.Containment) bool
 	handle         func(Result)
 	limit          int
 	quiet, recheck time.Duration
 
 	mu      sync.Mutex
-	waiting map[string]*written
+	waiting map[writtenKey]*written
 	dropped uint64
 	logged  uint64
 }
 
+// writtenKey names a file as seen from the host or in a container.
+type writtenKey struct{ path, container string }
+
 // written is a file that waits.
 type written struct {
+	in      *event.Containment // the container it was written in, or nil
 	pid     uint32
 	comm    string
 	first   time.Time // when it was reported
@@ -56,15 +59,14 @@ type written struct {
 
 // NewWrittenScanner returns a scanner for the written files that are wanted.
 // Results go to handle, one at a time.
-func NewWrittenScanner(files *Scanner, wanted func(path string) bool, handle func(Result)) *WrittenScanner {
+func NewWrittenScanner(files *Scanner, wanted func(path string, c *event.Containment) bool, handle func(Result)) *WrittenScanner {
 	return &WrittenScanner{files: files, wanted: wanted, handle: handle, limit: maxWritten, quiet: writtenQuiet, recheck: writtenRecheck,
-		waiting: map[string]*written{}}
+		waiting: map[writtenKey]*written{}}
 }
 
 // Observe notes the file that e changed. It does not block or open files.
 func (w *WrittenScanner) Observe(e *event.File) {
-	// The paths of a container are not those of the host.
-	if e.Container != nil || e.PID == uint32(os.Getpid()) || !e.Write() {
+	if e.PID == uint32(os.Getpid()) || !e.Write() {
 		return
 	}
 	path := e.Path
@@ -75,27 +77,36 @@ func (w *WrittenScanner) Observe(e *event.File) {
 	default: // the content is the same, or gone
 		return
 	}
-	w.add(path, e.PID, e.Comm, time.Now())
+	w.add(path, written{in: e.Container, pid: e.PID, comm: e.Comm}, time.Now())
 }
 
-func (w *WrittenScanner) add(path string, pid uint32, comm string, now time.Time) {
-	if !filepath.IsAbs(path) || !w.wanted(path) || pathclass.SkipScan(path) || w.files.excluded(path) {
+func (w *WrittenScanner) add(path string, x written, now time.Time) {
+	if !filepath.IsAbs(path) || !w.wanted(path, x.in) || w.files.skip(path, false, x.in) {
 		return
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if old, ok := w.waiting[path]; ok {
+	key := x.key(path)
+	if old, ok := w.waiting[key]; ok {
 		if old.scanned != nil { // written again after it was scanned
 			old.first, old.scanned = now, nil
 		}
-		old.pid, old.comm, old.due = pid, comm, now.Add(w.quiet)
+		old.in, old.pid, old.comm, old.due = x.in, x.pid, x.comm, now.Add(w.quiet)
 		return
 	}
 	if len(w.waiting) >= w.limit {
 		w.dropped++
 		return
 	}
-	w.waiting[path] = &written{pid: pid, comm: comm, first: now, due: now.Add(w.quiet)}
+	x.first, x.due, x.scanned = now, now.Add(w.quiet), nil
+	w.waiting[key] = &x
+}
+
+func (x *written) key(path string) writtenKey {
+	if x.in != nil {
+		return writtenKey{path, x.in.ID}
+	}
+	return writtenKey{path: path}
 }
 
 // Run scans until ctx is done.
@@ -114,36 +125,39 @@ func (w *WrittenScanner) Run(ctx context.Context) {
 
 // scanDue scans the files whose time has come.
 func (w *WrittenScanner) scanDue(ctx context.Context, now time.Time) {
-	due := map[string]written{}
+	due := map[writtenKey]written{}
 	w.mu.Lock()
-	for path, x := range w.waiting {
+	for key, x := range w.waiting {
 		if !x.due.After(now) {
-			due[path] = *x
-			delete(w.waiting, path)
+			due[key] = *x
+			delete(w.waiting, key)
 		}
 	}
 	w.mu.Unlock()
-	for path, x := range due {
+	for key, x := range due {
 		if ctx.Err() != nil {
 			return
 		}
-		w.scan(ctx, path, x)
+		w.scan(ctx, key.path, x)
 	}
 }
 
 func (w *WrittenScanner) scan(ctx context.Context, path string, x written) {
-	// O_NONBLOCK: opening a named pipe would wait for its other end.
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	f, err := w.open(path, x)
 	if err != nil {
 		return // removed again, as temporary files are
 	}
-	f := os.NewFile(uintptr(fd), path)
-	defer f.Close()
+	// Closes f, and has the root directory for a file in a container.
+	j := w.files.newJob(f, Result{Path: path, PID: x.pid, Comm: x.comm, Reason: "written", Container: x.in})
+	defer j.close()
 	key, st, err := KeyOf(f)
 	if err != nil {
 		return
 	}
 	if st.IsDir() {
+		if x.in != nil {
+			return // its files have no path here to look for them
+		}
 		w.addFolder(ctx, path, x)
 		return
 	}
@@ -161,7 +175,7 @@ func (w *WrittenScanner) scan(ctx context.Context, path string, x written) {
 		}
 	}
 	if st.Size() > 0 {
-		w.handle(w.files.scanOpen(f, nil, Result{Path: path, PID: x.pid, Comm: x.comm, Reason: "written"}))
+		w.handle(w.files.scanOpen(f, j.root, j.res))
 	}
 	if x.scanned == nil {
 		x.scanned, x.due = &key, time.Now().Add(w.recheck)
@@ -169,12 +183,20 @@ func (w *WrittenScanner) scan(ctx context.Context, path string, x written) {
 	}
 }
 
+func (w *WrittenScanner) open(path string, x written) (*os.File, error) {
+	if x.in != nil {
+		return w.files.cfg.Containers.Open(x.in, x.pid, path)
+	}
+	// O_NONBLOCK: opening a named pipe would wait for its other end.
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+}
+
 // again puts a file back, unless it was reported anew meanwhile.
 func (w *WrittenScanner) again(path string, x written) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if _, ok := w.waiting[path]; !ok && len(w.waiting) < w.limit {
-		w.waiting[path] = &x
+	if _, ok := w.waiting[x.key(path)]; !ok && len(w.waiting) < w.limit {
+		w.waiting[x.key(path)] = &x
 	}
 }
 
@@ -187,7 +209,7 @@ func (w *WrittenScanner) addFolder(ctx context.Context, dir string, x written) {
 			return ctx.Err()
 		}
 		if err == nil && d.Type().IsRegular() {
-			w.add(path, x.pid, x.comm, now)
+			w.add(path, x, now)
 		}
 		return nil
 	})

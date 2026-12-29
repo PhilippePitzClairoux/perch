@@ -44,6 +44,7 @@
       <button class="tab menu-title" aria-expanded="false">Detection</button>
       <div class="menu-items">
         <button class="tab" data-view="signatures">Signatures</button>
+        <button class="tab" data-view="apps">Applications</button>
         <button class="tab" data-view="deps">Dependencies</button>
       </div>
     </div>
@@ -201,6 +202,18 @@
       <tbody id="hrows"></tbody>
     </table>
   </div>
+</section>
+
+<!-- ======================== APPLICATIONS ======================= -->
+<section class="view hidden" id="view-apps">
+  <p class="muted">Programs that accept network connections, and their folders. What is written to the folders of web applications is scanned, and a shell that one of them starts raises an alert.</p>
+  <div class="filters">
+    <input id="aq" type="search" placeholder="Filter applications (name, unit, container, port, folder)…" autocomplete="off">
+    <label class="chk"><input type="checkbox" id="areview"> to review only</label>
+    <label class="chk"><input type="checkbox" id="aservices"> show other services</label>
+  </div>
+  <div id="ameta" class="meta" role="status"></div>
+  <div id="alist" class="suggestions"></div>
 </section>
 
 <!-- =========================== TRENDS ========================== -->

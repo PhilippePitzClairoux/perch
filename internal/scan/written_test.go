@@ -19,7 +19,7 @@ func writtenFixture(t *testing.T) (*WrittenScanner, string, func() []string) {
 	dir := t.TempDir()
 	var mu sync.Mutex
 	var got []string
-	w := NewWrittenScanner(New(Config{MaxSize: 1 << 10}), UnderAny([]string{dir + "/"}), func(r Result) {
+	w := NewWrittenScanner(New(Config{MaxSize: 1 << 10}), inFolder(dir+"/"), func(r Result) {
 		mu.Lock()
 		defer mu.Unlock()
 		if r.Reason != "written" || r.PID != 7 || r.Comm != "cp" || r.Hashes == nil {
@@ -36,6 +36,11 @@ func writtenFixture(t *testing.T) (*WrittenScanner, string, func() []string) {
 		slices.Sort(out)
 		return out
 	}
+}
+
+func inFolder(dir string) func(string, *event.Containment) bool {
+	in := UnderAny([]string{dir})
+	return func(path string, c *event.Containment) bool { return c == nil && in(path) }
 }
 
 func fileEvent(op, path, path2 string) *event.File {
@@ -86,7 +91,7 @@ func TestWrittenFiles(t *testing.T) {
 	w.Observe(fileEvent("open", in("pipe"), ""))
 	w.Observe(fileEvent("open", in("gone"), ""))
 
-	// Not wanted: elsewhere, only read, another kind of change, in a container
+	// Not wanted: elsewhere, only read, another kind of change, a container that is not
 	write(t, in("quiet"), "quiet")
 	w.Observe(fileEvent("open", "/etc/hostname", ""))
 	read := fileEvent("open", in("quiet"), "")
@@ -116,7 +121,7 @@ func TestWrittenSlowly(t *testing.T) {
 }
 
 func TestWrittenOverflow(t *testing.T) {
-	w := NewWrittenScanner(New(Config{}), UnderAny([]string{"/w/"}), nil)
+	w := NewWrittenScanner(New(Config{}), inFolder("/w/"), nil)
 	w.limit = 2
 	for _, p := range []string{"/w/1", "/w/2", "/w/2", "/w/3"} {
 		w.Observe(fileEvent("open", p, ""))
@@ -133,5 +138,20 @@ func TestWrittenFindings(t *testing.T) {
 	out := Findings(r)
 	if len(out) != 1 || out[0].Finding.Message != "/var/www/x.php, written by php-fpm, matches ClamAV signature Php.Shell" {
 		t.Errorf("%+v", out)
+	}
+}
+
+// The same path in two places is two files.
+func TestWrittenInContainers(t *testing.T) {
+	w := NewWrittenScanner(New(Config{}), func(string, *event.Containment) bool { return true }, nil)
+	for _, id := range []string{"", "a", "b", "b"} {
+		e := fileEvent("open", "/app/x.php", "")
+		if id != "" {
+			e.Container = &event.Containment{ID: id}
+		}
+		w.Observe(e)
+	}
+	if len(w.waiting) != 3 {
+		t.Errorf("%d waiting, want 3", len(w.waiting))
 	}
 }

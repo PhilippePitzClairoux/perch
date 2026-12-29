@@ -1,0 +1,45 @@
+# Programs written in these languages can be anything, so perch asks. The more
+# precise definitions in the other files are tried first.
+id: python
+name: Python program
+kind: ask
+match:
+  program: ['python*', 'pypy*']
+folders:
+  - script: true
+  - working_dir: true
+---
+id: node
+name: Node.js program
+kind: ask
+match:
+  program: [node, nodejs, bun, deno]
+folders:
+  - script: true
+  - working_dir: true
+---
+id: ruby
+name: Ruby program
+kind: ask
+match:
+  program: ['ruby*']
+folders:
+  - script: true
+  - working_dir: true
+---
+id: perl
+name: Perl program
+kind: ask
+match:
+  program: ['perl*']
+folders:
+  - script: true
+  - working_dir: true
+---
+id: java
+name: Java program
+kind: ask
+match:
+  program: [java]
+folders:
+  - working_dir: true

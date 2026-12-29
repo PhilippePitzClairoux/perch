@@ -1,0 +1,46 @@
+# Web servers. Their configuration names the folders of the sites.
+id: nginx
+name: nginx
+kind: web
+match:
+  program: [nginx, openresty, angie, freenginx]
+folders:
+  - config: [/etc/nginx/nginx.conf, /etc/nginx/conf.d/*.conf, /etc/nginx/sites-enabled/*, /etc/nginx/http.d/*.conf]
+    find: '(?m)(?:^|[{;])\s*(?:root|alias)\s+["'']?([^"'';\s]+)'
+---
+id: apache
+name: Apache
+kind: web
+match:
+  program: [apache2, httpd]
+folders:
+  - config: [/etc/apache2/apache2.conf, /etc/apache2/sites-enabled/*, /etc/apache2/conf-enabled/*, /etc/httpd/conf/httpd.conf, /etc/httpd/conf.d/*.conf, /usr/local/apache2/conf/httpd.conf]
+    find: '(?mi)^\s*(?:DocumentRoot\s+|(?:Script)?Alias\s+\S+\s+)["'']?([^"''\s]+)'
+---
+id: caddy
+name: Caddy
+kind: web
+match:
+  program: [caddy]
+folders:
+  - config: [/etc/caddy/Caddyfile, /etc/caddy/conf.d/*]
+    find: '(?m)^\s*root\s+(?:\*\s+)?["'']?(/[^"''\s]+)'
+---
+id: lighttpd
+name: lighttpd
+kind: web
+match:
+  program: [lighttpd]
+folders:
+  - config: [/etc/lighttpd/lighttpd.conf, /etc/lighttpd/conf-enabled/*.conf]
+    find: '(?m)^\s*server\.document-root\s*=\s*"([^"]+)"'
+---
+id: php-fpm
+name: PHP-FPM
+kind: web
+match:
+  program: ['php-fpm*']
+folders:
+  - config: [/etc/php/*/fpm/pool.d/*.conf, /etc/php-fpm.d/*.conf, /usr/local/etc/php-fpm.d/*.conf]
+    find: '(?m)^\s*chdir\s*=\s*(\S+)'
+  - working_dir: true

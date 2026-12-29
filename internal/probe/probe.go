@@ -11,6 +11,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unsafe"
 
@@ -138,6 +139,10 @@ type Probe struct {
 	clock  clock
 	dns    *dnsnames.Tracker
 	libc   libcHook
+
+	pathMu    sync.Mutex
+	pathModes map[string]uint8 // asked for in the Config
+	pathsNow  map[string]uint8 // in the kernel
 
 	// LSMHooks and TraceHooks count the hooks attached to the BPF LSM and,
 	// instead or for lack of an LSM hook, to fentry and kprobes.
@@ -286,18 +291,16 @@ func (p *Probe) configure(cfg Config) error {
 	for _, path := range cfg.Sockets {
 		modes[path] |= uint8(perchPathModePATH_SOCKET)
 	}
+	p.pathModes = maps.Clone(modes)
 	inheritModes(modes)
+	p.pathsNow = modes
 	if len(modes) > maxSensitivePaths {
 		return fmt.Errorf("%d sensitive path prefixes, at most %d are supported "+
 			"(reduce -paths/-write-paths or the number of file-rule paths; are you loading a large third-party rule corpus?)",
 			len(modes), maxSensitivePaths)
 	}
 	for path, mode := range modes {
-		var key perchPathKey
-		key.Prefixlen = uint32(len(path) * 8)
-		for i := range len(path) {
-			key.Path[i] = int8(path[i])
-		}
+		key := pathKey(path)
 		if err := p.objs.SensitivePaths.Put(&key, mode); err != nil {
 			if errors.Is(err, unix.ENOSPC) {
 				return fmt.Errorf("sensitive path %s: the kernel sensitive-paths map is full "+
@@ -307,6 +310,58 @@ func (p *Probe) configure(cfg Config) error {
 		}
 	}
 	return nil
+}
+
+func pathKey(path string) (key perchPathKey) {
+	key.Prefixlen = uint32(len(path) * 8)
+	for i := range len(path) {
+		key.Path[i] = int8(path[i])
+	}
+	return key
+}
+
+// SetFolders reports what is written under these path prefixes, besides what
+// the Config asks for, and no longer under those of the last call. It uses at
+// most half of the space for prefixes.
+func (p *Probe) SetFolders(prefixes []string) error {
+	p.pathMu.Lock()
+	defer p.pathMu.Unlock()
+	var errs []error
+	want := maps.Clone(p.pathModes)
+	for _, path := range prefixes {
+		if len(path) == 0 || len(path) >= 256 {
+			errs = append(errs, fmt.Errorf("invalid folder %q", path))
+			continue
+		}
+		if _, ok := want[path]; !ok && len(want) >= max(len(p.pathModes), maxSensitivePaths/2) {
+			errs = append(errs, fmt.Errorf("too many folders to watch: %s and later ones are left out", path))
+			break
+		}
+		want[path] |= uint8(perchPathModePATH_WRITE)
+	}
+	inheritModes(want)
+	for path := range p.pathsNow {
+		if _, ok := want[path]; !ok {
+			key := pathKey(path)
+			if err := p.objs.SensitivePaths.Delete(&key); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
+				errs = append(errs, fmt.Errorf("stop watching %s: %w", path, err))
+				continue
+			}
+			delete(p.pathsNow, path)
+		}
+	}
+	for path, mode := range want {
+		if p.pathsNow[path] == mode {
+			continue
+		}
+		key := pathKey(path)
+		if err := p.objs.SensitivePaths.Put(&key, mode); err != nil {
+			errs = append(errs, fmt.Errorf("watch %s: %w", path, err))
+			continue
+		}
+		p.pathsNow[path] = mode
+	}
+	return errors.Join(errs...)
 }
 
 // inheritModes adds to each prefix the modes of the shorter ones it is under,

@@ -74,6 +74,7 @@ Blocking executables and `-protect` need the BPF LSM: the kernel must have `CONF
 | `perch-beacon enroll\|run\|verify\|watch` | standalone dead-man's-switch heartbeat for hosts without the eBPF sensor (e.g. a Raspberry Pi): `enroll` mints a seed, `run` emits a forward-secure signed liveness/integrity beacon to syslog/file, `verify` replays a chain and alarms on a break or silence, `watch` continuously watches a peer's chain for mutual watch (two hosts guard each other) and alarms on silence or tamper. Build with `make beacon-tpm` to add `run -tpm`, which folds a TPM PCR quote (unforgeable by a ring-0 adversary) into each heartbeat, and makes `verify` check those quotes (pin AK + PCR digest, TOFU) |
 | `perch report [-timeline FILE] [-top N] [-json]` | summarise a timeline NDJSON file: record/kind/severity counts, time span, and the top rules and processes (read-only; safe against a live file) |
 | `perch ps [-tree] [-sort cpu\|mem\|pid\|threads] [-n N]` | snapshot the live process tree from `/proc` (pid, ppid, user, state, threads, RSS, CPU, command) |
+| `perch apps [-json] [-definitions DIR]` | list the applications that accept connections, and their folders; also tries out your own definitions |
 | `perch doctor` | preflight readiness checks: root/caps, kernel, BPF LSM, inotify budget, sensitive-path capacity, YARA, tracefs; non-zero exit on a hard failure |
 | `perch version [-json]` | print build version, VCS revision, Go toolchain and whether YARA is compiled in |
 | `perch stop` | stop a running monitor through its control socket (needed with `-protect`) |
@@ -102,7 +103,7 @@ dedup: 5m
 
 | cluster | flags |
 |---|---|
-| **scan** (`scanFlags`) | `-scan` `-sweep` `-memory-scan` `-memory-scan-interval` `-verify-packages` `-yara` `-clamav` `-clamav-update` `-scan-workers` `-scan-max-size` `-scan-exclude` `-scan-written` `-web-paths` |
+| **scan** (`scanFlags`) | `-scan` `-sweep` `-memory-scan` `-memory-scan-interval` `-verify-packages` `-yara` `-clamav` `-clamav-update` `-scan-workers` `-scan-max-size` `-scan-exclude` `-scan-written` `-web-paths` `-applications` `-application-definitions` |
 | **respond** (`respondFlags`) | `-respond` `-respond-preview` `-respond-min-alerts` `-respond-severity` `-respond-learn` `-kill-on` `-respond-exclude` `-protect` `-enforce` |
 | **integrity** (`integrityFlags`) | `-integrity` `-integrity-interval` `-ima` |
 | **attest** (`attestFlags`) | `-attest` `-attest-interval` `-attest-seed-file` `-attest-syslog` `-attest-syslog-insecure` |
@@ -150,6 +151,8 @@ Detailed per-flag reference:
 | `-scan-workers` `-scan-max-size` `-scan-exclude` | 2, 128 MiB, | scanner tuning |
 | `-scan-written` | true | scan files written to web folders and startup locations, see [Written files](#written-files) |
 | `-web-paths` | `/var/www`, `/srv/www`, `/srv/http`, `/usr/share/nginx/html` | folders of web sites |
+| `-applications` | true | find applications and their folders, see [Applications](#applications) |
+| `-application-definitions` | `<state-dir>/applications` | folder with your own definitions |
 | **threat intel** | | |
 | `-intel` | | IoC files/dirs: STIX 2.1 bundles, MISP event JSON, OTX pulse JSON, text/CSV lists |
 | `-intel-url` | | feeds to download (cached in the state dir, refreshed every `-intel-refresh`) |
@@ -257,8 +260,39 @@ A match raises the same `YARA_MATCH`, `CLAMAV_SIGNATURE_MATCH` or `INTEL_FILE_HA
 
 - **When.** A file is scanned once it was left alone for 2 seconds (at most a minute after it was reported), and again after 30 seconds if it changed meanwhile. A folder that is moved into place is scanned with all that is in it.
 - **Cost.** These scans have a queue of their own and run one after the other, so that they never delay the scan of a program that was started. Up to 50,000 files can wait; perch logs a warning if there are more.
-- **What it does not see.** Files that were there before perch started (use `perch scan -all /var/www` for these), files over `-scan-max-size`, files written from inside a container, and what a program adds later to a file that it keeps open.
+- **What it does not see.** Files that were there before perch started (use `perch scan -all /var/www` for these), files over `-scan-max-size`, startup locations inside containers, folders that are moved into place inside a container, and what a program adds later to a file that it keeps open.
 - **Turn it off.** Set `scan-written: false`.
+
+## Applications
+
+Many web applications are not in one of the usual web folders. perch therefore looks once a minute which programs accept TCP connections, on the host and in containers, and works out what they are and where their files are. The **Applications** page of the console (under Detection) lists them; `perch apps` prints the same list without your answers.
+
+- **What it is for.** Files written to the folders of web applications are [scanned](#written-files), except in `node_modules`, `venv`, `.venv` and `.git`. And a program that is known to be a web application counts as a server: if it starts a shell, `SERVER_SPAWNED_SHELL` is raised, whatever the program is called.
+- **To review.** perch asks where only you know the answer, and marks the page: whether a Python program is a web application, which folder it is in if that was not found or is too broad, whether to scan a folder of data, and whether a new port or folder is expected (after the first day). Until you answer, perch goes by its best guess for the scans, but raises no shell alerts on a guess.
+- **Never watched as a whole:** `/`, home folders, `/opt`, system folders and the like. Name a folder in them instead.
+- **Left out:** desktop programs, and programs of a user that only this computer can reach, unless a definition says what they are. Servers that only listen on a Unix socket are not found.
+- **Turn it off.** Set `applications: false`.
+
+### Add an application
+
+What perch knows about applications is in YAML files ([shipped ones](../internal/apps/definitions)). Put your own into `/var/lib/perch/applications/`, one or more to a file, separated by `---`. One with the `id` of a shipped definition takes its place. Try it with `sudo perch apps`, then restart perch.
+
+```yaml
+id: gitea
+name: Gitea
+kind: web                    # web: runs or serves what is in its folders
+match:                       # service: does not. ask: perch asks you
+  program: [gitea, 'gitea-*']  # file name of the program, with * and ?
+  command: '\sweb(\s|$)'     # and/or a regular expression for the command line
+folders:                     # every source that finds something counts
+  - config: [/etc/gitea/app.ini]           # files, with * and ?
+    find: '(?m)^\s*APP_DATA_PATH\s*=\s*(\S+)'   # the group (…) is the folder
+  - arg: '--work-path[= ](\S+)'            # the same, for the command line
+  - path: [/var/lib/gitea/custom]          # fixed folders
+  - script: true                           # folder of the script it runs
+  - working_dir: true                      # folder it was started in
+  - program_dir: true                      # folder of the program, if nothing else was found
+```
 
 ## Process memory
 
@@ -672,6 +706,7 @@ internal/store            embedded SQLite storage engine (log.go, github.com/mat
 internal/localname        the console's name in /etc/hosts (-gui-name)
 internal/localcert        the console's certificate, and the trust store of the system (-gui-tls, -gui-trust)
 internal/timeline         durable, SQLite-backed timeline on internal/store (full-history deep search across the live DB + archives) + in-memory index + trends series (incl. persisted vulnerability-count history) + read-only SQL endpoint (/api/query over events and inventory snapshot tables, powering the Trends charts) + local web GUI (12 tabs); legacy single-file NDJSON mode retained
+internal/apps             applications that accept connections, their folders and the answers about them; definitions/*.yml describe them
 internal/deps             dependency inventory: system packages (dpkg/rpm/apk/pacman) + container images (docker/podman/containerd/cri); persisted gzip to db/docs/deps.json.gz; vulnerability scanning (vuln.go): OSV is always the matcher (osv.go, cvss.go/cvss4.go, osvver.go/langver.go), image components come from trivy's CycloneDX SBOM or the pure-Go container-socket reader (imagepkgs.go), language lockfiles via lockfiles.go, docker-compose discovery via compose.go (passive: no build/pull)
 internal/browser          visited-URL history: reads browser history databases (Chromium family + Firefox) with a pure-Go read-only SQLite reader (sqlite.go, incl. WAL overlay + overflow pages); per-user/-browser/-profile; persisted gzip to db/docs/browser.json.gz
 internal/sysmon           /proc snapshots for the process-tree and connections GUI tabs (+ inter-socket peer pairing)

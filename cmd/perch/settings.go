@@ -36,7 +36,7 @@ var settingGroups = []struct {
 	{"Active response", []string{"respond", "respond-preview", "respond-min-alerts", "respond-severity", "respond-learn", "respond-exclude", "kill-on", "enforce"}},
 	{"Self-protection", []string{"protect", "integrity", "integrity-interval", "ima"}},
 	{"What to watch", []string{"containers", "dns", "lsm", "watch", "paths", "resolve-hosts", "browser"}},
-	{"File scanning", []string{"scan", "sweep", "memory-scan", "memory-scan-interval", "verify-packages", "scan-workers", "scan-max-size", "scan-exclude", "scan-written", "web-paths"}},
+	{"File scanning", []string{"scan", "sweep", "memory-scan", "memory-scan-interval", "verify-packages", "scan-workers", "scan-max-size", "scan-exclude", "scan-written", "web-paths", "applications", "application-definitions"}},
 	{"Threat intelligence", []string{"intel", "intel-url", "intel-refresh", "otx-key-file", "otx-days"}},
 	{"Vulnerabilities", []string{"vuln-scan", "vuln-scan-host", "vuln-interval", "vuln-native", "vuln-allow-pull", "vuln-compose-root", "trivy-path"}},
 	{"Behaviour baselines", []string{"behavior", "behavior-min-obs", "behavior-min-age", "behavior-stall-span", "behavior-state"}},

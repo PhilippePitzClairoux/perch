@@ -34,7 +34,7 @@ func TestScriptArgs(t *testing.T) {
 		"/usr/bin/shred x":                   "",
 	} {
 		args := strings.Fields(cmd)
-		got := scriptArgs(args[0], args)
+		got := ScriptArgs(args[0], args)
 		want := strings.Fields(want)
 		if i := slices.Index(want, "-x"); i >= 0 {
 			want = want[:i]

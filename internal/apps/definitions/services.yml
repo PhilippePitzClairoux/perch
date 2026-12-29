@@ -1,0 +1,31 @@
+# Known services whose folders hold data, not code that they run.
+id: database
+name: Database
+kind: service
+match:
+  program: [postgres, mysqld, mariadbd, mongod, redis-server, valkey-server, memcached, influxd, clickhouse, etcd, slapd]
+---
+id: remote-access
+name: Remote access
+kind: service
+match:
+  program: [sshd, 'sshd-*', dropbear, xrdp, Xvnc, x11vnc, tailscaled]
+---
+id: container-engine
+name: Container engine
+kind: service
+match:
+  program: [dockerd, docker-proxy, containerd, podman, rootlessport, kubelet, slirp4netns, pasta]
+---
+id: search-engine
+name: Search engine
+kind: service
+match:
+  program: [java]
+  command: 'org\.(?:elasticsearch|opensearch|apache\.(?:kafka|zookeeper|cassandra))\.'
+---
+id: perch
+name: perch
+kind: service
+match:
+  program: [perch, perch-beacon]

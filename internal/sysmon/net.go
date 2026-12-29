@@ -48,6 +48,37 @@ func Connections() []Conn {
 	return out
 }
 
+// maxNamespaces is how many network namespaces Namespaces looks into.
+const maxNamespaces = 256
+
+// Namespaces returns the TCP sockets of the other network namespaces, such as
+// those of containers, that are wanted by their name.
+func Namespaces(want func(ns string) bool) [][]Conn {
+	ents, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var owners map[uint64]Owner
+	var out [][]Conn
+	for _, e := range ents {
+		if _, err := strconv.Atoi(e.Name()); err != nil {
+			continue
+		}
+		ns, err := os.Readlink("/proc/" + e.Name() + "/ns/net")
+		if err != nil || seen[ns] || !want(ns) || len(seen) >= maxNamespaces {
+			continue
+		}
+		seen[ns] = true
+		if owners == nil {
+			owners = socketOwners()
+		}
+		dir := "/proc/" + e.Name() + "/net/"
+		out = append(out, append(parseNet(dir+"tcp", "tcp", true, owners), parseNet(dir+"tcp6", "tcp6", true, owners)...))
+	}
+	return out
+}
+
 // pairPeers links the two ends of a connection when both are present in the
 // snapshot (both endpoints in this namespace, e.g. a loopback pair). A socket
 // A(local=L, remote=R) is the peer of a socket B(local=R, remote=L).

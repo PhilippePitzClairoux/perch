@@ -53,6 +53,8 @@ func main() {
 		err = runClamav(args)
 	case "deps", "dependencies":
 		err = runDeps(args)
+	case "apps", "applications":
+		err = runApps(args)
 	case "browser", "browse", "history":
 		err = runBrowser(args)
 	case "vulndb":
@@ -96,6 +98,7 @@ commands:
   intel        update | stats | lookup VALUE
   clamav       update | stats  (download and inspect ClamAV signature databases)
   deps         inventory system packages and container images (docker/podman/k8s); -vuln scans for CVEs
+  apps         list the applications that accept connections, and their folders
   browser      list URLs visited from browsers (Chrome/Chromium/Edge/Brave/Vivaldi/Opera, Firefox)
   vulndb       sync | info  (manage the offline OSV database for the embedded scanner)
   rules        keygen | sign | verify  (signed provenance for rule packs)
