@@ -318,7 +318,7 @@ func (r *record) questions(a *App) []*Question {
 	}
 	if len(a.Folders) == 0 {
 		out = append(out, &Question{Text: "perch could not find the folder of this application. Where is it?", Folder: true,
-			Options: []Answer{{What: AnswerKind, Value: KindService, Label: "It has none"}}})
+			Options: []Answer{{What: AnswerKind, Value: KindService, Label: "No folders"}}})
 	}
 	if folders, ports := r.news(); len(folders)+len(ports) > 0 && len(a.PIDs) > 0 {
 		var what []string

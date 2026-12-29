@@ -1373,3 +1373,9 @@ The baker saw a van. The neighbour heard a dog. The postman noticed that a gate
 was open which is always shut. Each went home and thought nothing of it.
 
 Most mysteries are not short of witnesses. They are short of a table.
+
+## Bittern — 2026-12-29 (doors)
+
+Some doors say "push" and have a handle that says "pull". People believe the
+handle. A name is only the second thing a door tells you, but it is the one you
+read aloud when you ask someone else to open it.

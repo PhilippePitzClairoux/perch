@@ -314,8 +314,8 @@ document.addEventListener("click", (e) => { if (!e.target.closest("#nav .menu"))
 window.addEventListener("popstate", () => setView(pageOfAddress(), true));
 
 // --- marks on the pages with a problem. Opening a page settles its mark until
-// there is more of the problem.
-let attention = {}; // by page: {count, text}
+// there is more of the problem, unless it is one to deal with (keep).
+let attention = {}; // by page: {count, text, keep}
 function showAttention() {
   let seen = {};
   try { seen = JSON.parse(localStorage.getItem("perch-seen")) || {}; } catch { /* as if nothing was */ }
@@ -324,7 +324,7 @@ function showAttention() {
     const v = t.dataset.view, a = attention[v];
     if (!a) continue;
     if (v === view || a.count < seen[v]) seen[v] = a.count;
-    const on = a.count > (seen[v] || 0);
+    const on = a.count > (a.keep ? 0 : seen[v] || 0);
     t.classList.toggle("attention", on);
     t.title = on ? a.text : "";
   }
@@ -341,7 +341,7 @@ async function loadAttention() {
   const headers = { "X-Perch-Background": "1", "X-Perch-Session": sessionStorage.getItem("perch-session") || "" };
   try { const r = await fetch("/api/attention", { headers }); if (r.ok) { attention = await r.json(); showAttention(); } } catch { /* next time */ }
 }
-setInterval(loadAttention, 60000);
+setInterval(loadAttention, 15000);
 
 // liveRefresh keeps slow views, such as a search through millions of events,
 // from loading all the time: it waits ten times as long as the last one took.
@@ -415,7 +415,7 @@ function showFilters() {
     pill.appendChild(name); pill.appendChild(x); box.appendChild(pill);
   }
   if (tlFilters.length > 1) {
-    const all = el("button", "pill-all", "remove all"); all.type = "button";
+    const all = el("button", "pill-all", "Remove all"); all.type = "button";
     all.addEventListener("click", () => { tlFilters = []; changed(); });
     box.appendChild(all);
   }
@@ -587,10 +587,10 @@ async function loadTimeline(whileTyping) {
     if (r.excluded) tr.classList.add("excluded-row");
     tr.addEventListener("click", (ev) => { if ((ev.ctrlKey || ev.metaKey) && tr.pickBox) pickAlert(r, !picked.has(r.seq)); else selectRecord(r, tr); });
     tr.pick = () => selectRecord(r, tr);
-    if (r.kind === "alert") tr.menu = () => [{ label: "Create exclusion from alert…", fn: () => prefillExclusionFromRecord(r) },
+    if (r.kind === "alert") tr.menu = () => [{ label: "Add exclusion…", fn: () => prefillExclusionFromRecord(r) },
       ...((r.type || "").startsWith("MEMORY_MATCH") ? [{ label: "Do not scan the memory of this program…", fn: () => prefillExclusionFromRecord(r, true) }] : []),
-      ...(picked.size > 1 ? [{ label: `Create one exclusion for the ${picked.size} selected alerts…`, fn: () => prefillFromPicked() }] : [])];
-    else if (causeOf(r)) tr.menu = () => [{ label: "Create exclusion from the alerts behind this…", fn: () => prefillFromCause(r) }];
+      ...(picked.size > 1 ? [{ label: `Add one exclusion for all ${picked.size} selected…`, fn: () => prefillFromPicked() }] : [])];
+    else if (causeOf(r)) tr.menu = () => [{ label: "Add exclusion for the alerts behind this…", fn: () => prefillFromCause(r) }];
     if (selected === r.seq) tr.classList.add("sel");
     rows.appendChild(tr);
   }
@@ -620,7 +620,7 @@ function showPicked() {
   const button = (text, fn) => { const b = el("button", null, text); b.type = "button"; b.addEventListener("click", fn); bar.appendChild(b); };
   const elsewhere = [...picked.keys()].filter((s) => !shownAlerts.some((r) => r.seq === s)).length;
   bar.appendChild(el("span", null, n + (n === 1 ? " alert" : " alerts") + " selected" + (elsewhere ? ` (${elsewhere} not in the list below)` : "")));
-  button(n === 1 ? "Create exclusion…" : `Create one exclusion for all ${n}…`, () => prefillFromPicked());
+  button(n === 1 ? "Add exclusion…" : `Add one exclusion for all ${n}…`, () => prefillFromPicked());
   if (shownAlerts.some((r) => !picked.has(r.seq))) button(`Select all ${shownAlerts.length} shown`, () => { for (const r of shownAlerts) picked.set(r.seq, r); showPicked(); });
   button("Clear selection", () => { picked.clear(); showPicked(); });
 }
@@ -743,12 +743,12 @@ function selectRecord(r, tr) {
   copyBtn.addEventListener("click", () => copyRecordJSON(r, copyBtn));
   body.appendChild(copyBtn);
   if (r.kind === "alert") {
-    const ex = el("button", "mini", "Create exclusion from alert…");
+    const ex = el("button", "mini", "Add exclusion…");
     ex.title = "open the Exclusions tab with an add form prefilled from this alert";
     ex.addEventListener("click", () => prefillExclusionFromRecord(r));
     body.appendChild(ex);
   } else if (causeOf(r)) {
-    const ex = el("button", "mini", "Create exclusion from the alerts behind this…");
+    const ex = el("button", "mini", "Add exclusion for the alerts behind this…");
     ex.title = "open the Exclusions tab with an add form filled in from the alerts that led to this";
     ex.addEventListener("click", () => prefillFromCause(r));
     body.appendChild(ex);
@@ -802,10 +802,10 @@ function selectRecord(r, tr) {
   const pre = el("pre", "raw hidden");
   try { pre.textContent = JSON.stringify(raw !== null ? raw : r.raw, null, 2); }
   catch { pre.textContent = typeof r.raw === "string" ? r.raw : JSON.stringify(r.raw, null, 2); }
-  const rawBtn = el("button", "disclose", "\u25B6 show raw");
+  const rawBtn = el("button", "disclose", "\u25B6 Show raw");
   rawBtn.addEventListener("click", () => {
     const hidden = pre.classList.toggle("hidden");
-    rawBtn.textContent = (hidden ? "\u25B6 show raw" : "\u25BC hide raw");
+    rawBtn.textContent = (hidden ? "\u25B6 Show raw" : "\u25BC Hide raw");
   });
   body.appendChild(rawBtn);
   body.appendChild(pre);
@@ -890,8 +890,8 @@ function renderInvestigation(box, r, steps) {
       const c = el("code", "step-cmd", fillStep(part, v, shellWord).text);
       li.appendChild(c);
       if (/\s/.test(part)) {
-        const copy = el("button", "step-copy", "copy"); copy.type = "button"; copy.title = "copy this command";
-        copy.addEventListener("click", () => copyText(c.textContent, () => { copy.textContent = "copied"; setTimeout(() => { copy.textContent = "copy"; }, 1200); }));
+        const copy = el("button", "step-copy", "Copy"); copy.type = "button"; copy.title = "copy this command";
+        copy.addEventListener("click", () => copyText(c.textContent, () => { copy.textContent = "Copied ✓"; setTimeout(() => { copy.textContent = "Copy"; }, 1200); }));
         li.appendChild(copy);
       }
     });
@@ -926,7 +926,7 @@ async function renderFields(body, r) {
     if (f && String(v).length < 2000) d.appendChild(filterButtons({ field: name, value: v }));
     tbl.appendChild(k); tbl.appendChild(d);
   }
-  const show = () => { tbl.classList.toggle("hidden", !fieldsOpen); btn.textContent = (fieldsOpen ? "▼ hide" : "▶ show") + " all " + rows.length + " fields"; };
+  const show = () => { tbl.classList.toggle("hidden", !fieldsOpen); btn.textContent = (fieldsOpen ? "▼ Hide" : "▶ Show") + " all " + rows.length + " fields"; };
   btn.addEventListener("click", () => { fieldsOpen = !fieldsOpen; show(); });
   show(); box.appendChild(btn); box.appendChild(tbl);
 }
@@ -947,7 +947,7 @@ function renderAncestry(body, anc) {
   const parents = anc.slice(1);
   if (!parents.length) return;
   const noun = parents.length === 1 ? "parent process" : "parent processes";
-  const btn = el("button", "disclose", "\u25B6 show " + parents.length + " " + noun);
+  const btn = el("button", "disclose", "\u25B6 Show " + parents.length + " " + noun);
   const wrap = el("div", "anc-parents hidden");
   const tbl = el("table", "ancestry");
   const head = el("tr"), thead = el("thead"), rows = el("tbody");
@@ -974,7 +974,7 @@ function renderAncestry(body, anc) {
   wrap.appendChild(tbl);
   btn.addEventListener("click", () => {
     const hidden = wrap.classList.toggle("hidden");
-    btn.textContent = (hidden ? "\u25B6 show " : "\u25BC hide ") + parents.length + " " + noun;
+    btn.textContent = (hidden ? "\u25B6 Show " : "\u25BC Hide ") + parents.length + " " + noun;
   });
   body.appendChild(btn);
   body.appendChild(wrap);
@@ -1466,7 +1466,7 @@ function incidentCard(i) {
     if (s.why && s.why !== "same chain of programs") what.appendChild(el("div", "muted", "↳ " + s.why));
     tr.appendChild(what);
     const go = el("td", "nowrap");
-    go.appendChild(appButton("timeline", "show these alerts on the timeline", () =>
+    go.appendChild(appButton("Show on timeline", "show these alerts on the timeline", () =>
       goTimeline({ field: "type", value: s.rule }, ...(s.pid ? [{ field: "pid", value: s.pid }] : []))));
     tr.insertBefore(go, what);
     body.appendChild(tr);
@@ -1474,9 +1474,9 @@ function incidentCard(i) {
   table.appendChild(body); more.appendChild(table); card.appendChild(more);
   const foot = el("div", "app-row");
   if (i.status === "open") foot.append(
-    appButton("resolved", "you dealt with it; what happens from now on is another incident", () => setIncident(i, "resolved")),
-    appButton("false alarm", "it was harmless; what happens from now on is another incident", () => setIncident(i, "false alarm")));
-  else foot.appendChild(appButton("open again", "", () => setIncident(i, "open")));
+    appButton("Mark as resolved", "you dealt with it; what happens from now on is another incident", () => setIncident(i, "resolved")),
+    appButton("Mark as false alarm", "it was harmless; what happens from now on is another incident", () => setIncident(i, "false alarm")));
+  else foot.appendChild(appButton("Reopen", "it is not dealt with yet", () => setIncident(i, "open")));
   card.appendChild(foot);
   return card;
 }
@@ -1526,7 +1526,7 @@ function appQuestion(app, q) {
   if (q.folder) {
     const form = el("form", "app-row"), input = el("input", "app-folder");
     input.type = "text"; input.placeholder = "/another/folder"; input.setAttribute("aria-label", "folder of " + app.name);
-    const go = el("button", "mini", "Watch it");
+    const go = el("button", "mini", "Watch");
     form.append(input, go);
     form.addEventListener("submit", (e) => { e.preventDefault(); if (input.value.trim()) answerApp(app, "watch", input.value.trim()); });
     row.appendChild(form);
@@ -1553,14 +1553,14 @@ function appCard(app) {
     const row = el("div", "app-row");
     row.appendChild(el("code", f.watch ? null : "muted", f.path));
     row.appendChild(el("span", "muted", (f.watch ? "watched" : "not watched") + " · from " + f.source + (f.note ? " · " + f.note : "")));
-    if (f.watch) row.appendChild(appButton("stop watching", "do not scan what is written there", () => answerApp(app, "unwatch", f.path)));
-    else if (!/^holds more/.test(f.note || "")) row.appendChild(appButton("watch", "scan what is written there", () => answerApp(app, "watch", f.path)));
+    if (f.watch) row.appendChild(appButton("Stop watching", "do not scan what is written there", () => answerApp(app, "unwatch", f.path)));
+    else if (!/^holds more/.test(f.note || "")) row.appendChild(appButton("Watch", "scan what is written there", () => answerApp(app, "watch", f.path)));
     card.appendChild(row);
   }
   const foot = el("div", "app-row");
-  if (app.kind === "service") foot.appendChild(appButton("this is a web application", "watch its folders", () => answerApp(app, "kind", "web")));
-  else if (app.decided) foot.appendChild(appButton("not a web application", "stop watching its folders", () => answerApp(app, "kind", "service")));
-  foot.appendChild(appButton("forget my answers", "go back to what perch finds by itself", () => answerApp(app, "forget", "")));
+  if (app.kind === "service") foot.appendChild(appButton("Mark as web application", "watch its folders", () => answerApp(app, "kind", "web")));
+  else if (app.decided) foot.appendChild(appButton("Mark as other service", "stop watching its folders", () => answerApp(app, "kind", "service")));
+  foot.appendChild(appButton("Reset answers", "go back to what perch finds by itself", () => answerApp(app, "forget", "")));
   card.appendChild(foot);
   return card;
 }
@@ -2368,7 +2368,7 @@ function renderExclusions() {
     tr.appendChild(cell(e.reason || "", "summary"));
     tr.addEventListener("click", () => editExclusion(e, i));
     const td = el("td", "nowrap");
-    const rm = el("button", "mini", "remove");
+    const rm = el("button", "mini", "Remove");
     rm.addEventListener("click", (ev) => {
       ev.stopPropagation();
       rm.disabled = true;
@@ -2490,27 +2490,27 @@ async function loadSuggestions() {
   const cleared = d.cleared || 0;
   $("sCount").textContent = list.length ? "(" + list.length + ")" : "(none)";
 
-  // Header actions: clear all currently listed, and restore previously cleared.
+  // Header actions: dismiss all currently listed, and restore those dismissed before.
   const act = $("sActions"); act.textContent = "";
   if (list.length) {
-    const clearAll = el("button", "mini ghost", "clear all");
+    const clearAll = el("button", "mini ghost", "Dismiss all");
     clearAll.title = "dismiss every suggestion below so it stops appearing";
     clearAll.addEventListener("click", async () => {
-      if (!confirm("Clear all " + list.length + " suggestion(s)? They stop appearing until you restore them.")) return;
+      if (!confirm("Dismiss all " + list.length + " suggestion(s)? They stop appearing until you restore them.")) return;
       clearAll.disabled = true;
       const [ok, msg] = await post("/api/suggestions/dismiss", { all: true });
-      if (ok) { xMsg("cleared " + list.length + " suggestion(s)", true); loadSuggestions(); }
+      if (ok) { xMsg("dismissed " + list.length + " suggestion(s)", true); loadSuggestions(); }
       else { xMsg(msg, false); clearAll.disabled = false; }
     });
     act.appendChild(clearAll);
   }
   if (cleared > 0) {
-    const reset = el("button", "mini ghost", "restore cleared (" + cleared + ")");
-    reset.title = "forget all cleared suggestions so they can be suggested again";
+    const reset = el("button", "mini ghost", "Restore dismissed (" + cleared + ")");
+    reset.title = "forget which suggestions were dismissed, so they can be suggested again";
     reset.addEventListener("click", async () => {
       reset.disabled = true;
       const [ok, msg] = await post("/api/suggestions/dismiss", { reset: true });
-      if (ok) { xMsg("restored " + cleared + " cleared suggestion(s)", true); loadSuggestions(); }
+      if (ok) { xMsg("restored " + cleared + " dismissed suggestion(s)", true); loadSuggestions(); }
       else { xMsg(msg, false); reset.disabled = false; }
     });
     act.appendChild(reset);
@@ -2539,7 +2539,7 @@ async function loadSuggestions() {
     if (c.members && c.members.length) count += " · " + c.members.length + " paths";
     if (c.other) count += " · " + c.other + " more from other parents stay";
     card.appendChild(el("div", "sugg-count", count));
-    const add = el("button", "mini", "exclude");
+    const add = el("button", "mini", "Add exclusion");
     add.title = "add this exclusion as suggested";
     add.addEventListener("click", async () => {
       add.disabled = true;
@@ -2551,7 +2551,7 @@ async function loadSuggestions() {
       if (ok) { xMsg("added exclusion for " + c.rule, true); if (sameSuggestion(c, formSuggestion)) clearExclForm(); loadExclusions(); }
       else { xMsg(msg, false); add.disabled = false; }
     });
-    const clr = el("button", "mini ghost", "clear");
+    const clr = el("button", "mini ghost", "Dismiss");
     clr.title = "dismiss this suggestion so it stops appearing";
     clr.addEventListener("click", async () => {
       clr.disabled = true;
@@ -2560,7 +2560,7 @@ async function loadSuggestions() {
       if (c.container) body.container = c.container;
       if (parents.length) body.parent = parents;
       const [ok, msg] = await post("/api/suggestions/dismiss", body);
-      if (ok) { xMsg("cleared suggestion for " + c.rule, true); if (sameSuggestion(c, formSuggestion)) clearExclForm(); loadSuggestions(); }
+      if (ok) { xMsg("dismissed suggestion for " + c.rule, true); if (sameSuggestion(c, formSuggestion)) clearExclForm(); loadSuggestions(); }
       else { xMsg(msg, false); clr.disabled = false; }
     });
     const btns = el("div", "sugg-btns");
@@ -2589,7 +2589,7 @@ async function loadBundles() {
     const n = el("div", "sugg-count", "replaces " + b.count);
     n.title = (b.members || []).join("\n");
     card.appendChild(n);
-    const apply = el("button", "mini", "bundle");
+    const apply = el("button", "mini", "Consolidate");
     apply.addEventListener("click", async () => {
       apply.disabled = true;
       const [ok, msg] = await post("/api/exclusions/bundle", { prefix: b.prefix });
@@ -2912,11 +2912,11 @@ for (const id of ["gengine", "gshow"]) $(id).addEventListener("change", renderSi
 // trends control
 $("twindow").addEventListener("change", loadTrends);
 
-// dependencies controls (filter client-side; Rescan forces a re-collect)
+// dependencies controls (filter client-side)
 $("dq").addEventListener("input", () => soon(renderDeps));
 $("dkind").addEventListener("change", renderDeps);
 $("drefresh").addEventListener("click", loadDeps);
-// Vulnerability drill-down modal: close on ✕, backdrop click, or Escape.
+// Vulnerability drill-down modal: close on ×, backdrop click, or Escape.
 $("vulnModalClose").addEventListener("click", closeVulnDetail);
 $("vulnModal").addEventListener("click", (e) => { if (e.target === $("vulnModal")) closeVulnDetail(); });
 window.addEventListener("keydown", (e) => { if (e.key === "Escape") closeVulnDetail(); });
@@ -3078,7 +3078,7 @@ function settingRow(x) {
   input.id = "set-" + x.name;
   write(initial());
   for (const c of input.matches("div") ? input.querySelectorAll("input") : [input]) c.disabled = locked;
-  const reset = el("button", "mini", "default");
+  const reset = el("button", "mini", "Reset");
   reset.title = "use the default: " + (x.default || "not set");
   const mark = () => {
     tags.textContent = "";

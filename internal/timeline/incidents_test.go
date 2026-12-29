@@ -1,6 +1,7 @@
 package timeline
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -28,6 +29,18 @@ func TestIncidents(t *testing.T) {
 	if err := st.RecentAlerts(now.Add(-time.Hour), 100, tr.Add); err != nil {
 		t.Fatal(err)
 	}
+	mark := func() Attention {
+		w := httptest.NewRecorder()
+		NewServer(st, "127.0.0.1:0", Options{Incidents: tr}).srv.Handler.ServeHTTP(w, httptest.NewRequest("GET", "http://127.0.0.1/api/attention", nil))
+		var got map[string]Attention
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		return got["incidents"]
+	}
+	if m := mark(); m != (Attention{1, "1 incident open", true}) {
+		t.Errorf("mark: %+v", m)
+	}
 	call := func(method, body string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(method, "http://127.0.0.1/api/incidents", strings.NewReader(body))
@@ -40,6 +53,9 @@ func TestIncidents(t *testing.T) {
 	}
 	if w := call(http.MethodPost, `{"id":1,"status":"resolved"}`); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"status":"resolved"`) {
 		t.Errorf("close: %d %s", w.Code, w.Body)
+	}
+	if m := mark(); m.Count != 0 {
+		t.Errorf("still marked: %+v", m)
 	}
 	if w := call(http.MethodPost, `{"id":5,"status":"resolved"}`); w.Code != http.StatusBadRequest {
 		t.Errorf("unknown incident: %d", w.Code)

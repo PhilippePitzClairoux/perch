@@ -9,6 +9,8 @@ import (
 type Attention struct {
 	Count uint64 `json:"count"` // 0 if all is well
 	Text  string `json:"text"`
+	// Keep leaves the mark on after the page was opened, until it is dealt with.
+	Keep bool `json:"keep,omitempty"`
 }
 
 // handleAttention reports the problems by page. The console asks regularly, so
@@ -30,13 +32,13 @@ func (s *Server) handleAttention(w http.ResponseWriter, r *http.Request) {
 	s.vulnMu.Unlock()
 	lost := s.opt.Perf.Lost()
 	review := s.opt.Apps.ToReview()
-	severe := s.opt.Incidents.Severe()
+	open := s.opt.Incidents.OpenCount()
 	writeJSON(w, map[string]Attention{
-		"signatures": {failed, problem(failed, "signature", "signatures", "could not be loaded")},
-		"deps":       {critical, problem(critical, "critical vulnerability", "critical vulnerabilities", "known")},
-		"incidents":  {severe, problem(severe, "severe incident", "severe incidents", "open")},
-		"apps":       {review, problem(review, "application", "applications", "to review")},
-		"perf":       {lost, problem(lost, "event", "events", "lost")},
+		"signatures": {failed, problem(failed, "signature", "signatures", "could not be loaded"), false},
+		"deps":       {critical, problem(critical, "critical vulnerability", "critical vulnerabilities", "known"), false},
+		"incidents":  {open, problem(open, "incident", "incidents", "open"), true},
+		"apps":       {review, problem(review, "application", "applications", "to review"), false},
+		"perf":       {lost, problem(lost, "event", "events", "lost"), false},
 	})
 }
 

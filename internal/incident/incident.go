@@ -453,10 +453,10 @@ func (t *Tracker) List() []Incident {
 	return out
 }
 
-// Severe returns how many open incidents are of high or critical severity.
-func (t *Tracker) Severe() (n uint64) {
+// OpenCount returns how many incidents are open.
+func (t *Tracker) OpenCount() (n uint64) {
 	for _, g := range t.List() {
-		if g.Status == Open && rank(g.Severity) >= rank("high") {
+		if g.Status == Open {
 			n++
 		}
 	}

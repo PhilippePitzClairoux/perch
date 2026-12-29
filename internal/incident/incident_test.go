@@ -187,7 +187,7 @@ func TestStatusAndRestart(t *testing.T) {
 	tr.OnOpen = func(i Incident) { opened = append(opened, i.ID) }
 	tr.Add(alert(3, "TMP", med, "12:/tmp/x "+web, ""))
 	l := tr.List()
-	if fresh || len(l) != 1 || l[0].Alerts != 4 || len(l[0].Signals) != 3 || l[0].Signals[1].Count != 2 || l[0].Severity != "high" || tr.Severe() != 1 {
+	if fresh || len(l) != 1 || l[0].Alerts != 4 || len(l[0].Signals) != 3 || l[0].Signals[1].Count != 2 || l[0].Severity != "high" || tr.OpenCount() != 1 {
 		t.Fatalf("after a restart: %+v", l)
 	}
 	if !slices.Equal(l[0].Chain, []string{"php-fpm", "sh"}) || l[0].Links != nil {
@@ -195,7 +195,7 @@ func TestStatusAndRestart(t *testing.T) {
 	}
 
 	// What follows a closed incident is another one.
-	if err := tr.SetStatus(1, Resolved); err != nil || tr.Severe() != 0 {
+	if err := tr.SetStatus(1, Resolved); err != nil || tr.OpenCount() != 0 {
 		t.Fatal(err)
 	}
 	tr.Add(alert(4, "SHELL", high, "11:/bin/sh "+web, ""))
