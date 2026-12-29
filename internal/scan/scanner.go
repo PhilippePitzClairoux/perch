@@ -37,7 +37,7 @@ type Result struct {
 	Path   string             `json:"path"`
 	PID    uint32             `json:"pid,omitempty"`
 	Comm   string             `json:"comm,omitempty"`
-	Reason string             `json:"reason"`          // exec, sweep, module, manual
+	Reason string             `json:"reason"`          // exec, sweep, module, written, update, manual
 	Class  string             `json:"class,omitempty"` // coarse path category (SYSTEM, HOME, TMP, …)
 	Key    FileKey            `json:"-"`
 	Size   int64              `json:"size"`
@@ -706,6 +706,10 @@ func Findings(r Result) []Alert {
 	if r.Container != nil { // the same file in another container is another case
 		key = r.Container.ID + "|" + key
 	}
+	name := r.Path
+	if r.Reason == "written" {
+		name = fmt.Sprintf("%s, written by %s,", r.Path, r.Comm)
+	}
 	details := func() map[string]any {
 		d := map[string]any{"path": r.Path, "reason": r.Reason}
 		if r.Class != "" {
@@ -728,7 +732,7 @@ func Findings(r Result) []Alert {
 		d := details()
 		d["signature"], d["match"] = r.Clam, r.ClamBy
 		out = append(out, Alert{MetaClamAV, &detect.Finding{Key: key, Details: d,
-			Message: fmt.Sprintf("%s matches ClamAV signature %s", r.Path, r.Clam)}})
+			Message: fmt.Sprintf("%s matches ClamAV signature %s", name, r.Clam)}})
 	}
 	for _, m := range r.Yara {
 		// One alert per matched rule, so the specific YARA rule is the alert's
@@ -742,13 +746,13 @@ func Findings(r Result) []Alert {
 		if ns := m.Namespace; ns != "" && ns != "file" {
 			d["source"] = ns
 		}
-		msg := fmt.Sprintf("%s matches YARA rule %s", r.Path, m.Rule)
+		msg := fmt.Sprintf("%s matches YARA rule %s", name, m.Rule)
 		if desc := m.Meta["description"]; desc != "" {
 			msg += " (" + desc + ")"
 		}
 		out = append(out, Alert{meta, &detect.Finding{Key: key, Details: d, Message: msg}})
 	}
-	if r.Reason == "update" {
+	if r.Reason == "update" || r.Reason == "written" { // the rest is about programs that are started
 		return out
 	}
 	switch r.Pkg.State {

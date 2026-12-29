@@ -196,6 +196,17 @@ sim_yara() {
 	printf 'ua = "Mozilla/4.0 (Hydra)"\n' > "$W/report.py"; "$PY" "$W/report.py"
 }
 
+# YARA_MATCH:PERCH_PHP_Webshell: needs a web folder you may write to, for example
+# perch run ... -web-paths /tmp/perch-web. The page is only written, never run.
+sim_webfile() {
+	local dir=${PERCH_WEB:-/tmp/perch-web}
+	step "YARA_MATCH: write a PHP web shell to $dir (start perch with -web-paths $dir)"
+	mkdir -p "$dir/uploads"
+	printf '<?php /* perch test */ system($_GET["c"]); ?>\n' > "$dir/uploads/photo.jpg"
+	echo "waiting 5 s for the scan"; sleep 5
+	rm -f "$dir/uploads/photo.jpg"; rmdir "$dir/uploads" "$dir" 2>/dev/null
+}
+
 all="tmpexec cmdline revshell fileless webshell creds persist discovery portscan setuid listener flood"
 for s in ${@:-$all}; do "sim_$s"; done
 echo; echo "done"

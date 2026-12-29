@@ -234,6 +234,13 @@ func runMonitor(args []string) error {
 	for _, p := range protectedPrefixes {
 		cfg.SensitivePaths = append(cfg.SensitivePaths, probe.SensitivePath{Prefix: p, WriteOnly: true})
 	}
+	var webFolders []string
+	if *sf.enabled && *sf.written {
+		webFolders = folderPrefixes(splitList(*sf.webPaths))
+		for _, p := range webFolders {
+			cfg.SensitivePaths = append(cfg.SensitivePaths, probe.SensitivePath{Prefix: p, WriteOnly: true})
+		}
+	}
 	cfg.SensitivePaths = mergePaths(cfg.SensitivePaths, rules.ExpandPaths(ruleSet.Paths))
 
 	if err := procs.Seed(); err != nil {
@@ -431,6 +438,7 @@ func runMonitor(args []string) error {
 
 	// ---- scanner
 	var scanner *scan.Scanner
+	var writtenScan *scan.WrittenScanner
 	var scanWG sync.WaitGroup
 	if *sf.enabled {
 		scanner = scan.New(scan.Config{
@@ -438,7 +446,7 @@ func runMonitor(args []string) error {
 			Packages: *sf.verifyPkgs, Exclude: splitList(*sf.exclude),
 			Containers: containers, SkipContainers: !*cf.inContainers,
 		})
-		scanner.Start(ctx, func(r scan.Result) {
+		handleScan := func(r scan.Result) {
 			r.Prefer(func(signature string) bool {
 				s := subject(r.PID)
 				s.Rule, s.Signature = scan.MetaClamAV.ID, signature
@@ -454,7 +462,14 @@ func runMonitor(args []string) error {
 				engine.Raise(a.Meta, a.Finding, h)
 			}
 			respond(resp.OnScan(r))
-		})
+		}
+		scanner.Start(ctx, handleScan)
+		if *sf.written {
+			inWeb := scan.UnderAny(webFolders)
+			writtenScan = scan.NewWrittenScanner(scanner, func(path string) bool {
+				return inWeb(path) || detect.StartupFile(path)
+			}, handleScan)
+		}
 	}
 	if scanner != nil {
 		resp.SetInspect(scanner.ScanPath)
@@ -891,6 +906,9 @@ func runMonitor(args []string) error {
 		scanWG.Add(1)
 		go func() { defer scanWG.Done(); memScan.Run(ctx) }()
 	}
+	if writtenScan != nil {
+		scanWG.Go(func() { writtenScan.Run(ctx) })
+	}
 	if dir, ok := managedClamDir(*cf.stateDir, splitList(*sf.clamav)); ok && scanner != nil && *sf.clamUpdate > 0 {
 		u := &clamUpdater{
 			updater:  clamav.Updater{Dir: dir, Guard: &clamGuard{files, integMon}},
@@ -1000,6 +1018,10 @@ loop:
 					scanner.SubmitExec(x)
 				case *event.Syscall:
 					scanner.SubmitModule(x)
+				case *event.File:
+					if writtenScan != nil {
+						writtenScan.Observe(x)
+					}
 				}
 			}
 
@@ -1040,6 +1062,9 @@ loop:
 				}
 				if scanner != nil {
 					scanner.LogStats()
+				}
+				if writtenScan != nil {
+					writtenScan.LogStats()
 				}
 			}
 
@@ -1192,6 +1217,25 @@ func defaultPaths() []probe.SensitivePath {
 			continue
 		}
 		out = append(out, probe.SensitivePath{Prefix: p, WriteOnly: true})
+	}
+	return out
+}
+
+// folderPrefixes returns the prefixes of what is in the folders, also where
+// links to them lead, since the kernel reports files by their real path.
+func folderPrefixes(folders []string) []string {
+	var out []string
+	add := func(dir string) {
+		if p := strings.TrimSuffix(dir, "/") + "/"; p != "/" && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	for _, dir := range folders {
+		dir = filepath.Clean(dir)
+		add(dir)
+		if real, err := filepath.EvalSymlinks(dir); err == nil {
+			add(real)
+		}
 	}
 	return out
 }

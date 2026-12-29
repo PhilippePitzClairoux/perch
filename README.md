@@ -44,6 +44,7 @@ perch is not a manager for many machines, a firewall or a replacement for update
 - Built-in rules for reverse shells, privilege escalation, process injection, credential theft, persistence, beacons, port scans and more
 - A [rule pack for MITRE ATT&CK](rules/README.md), your own [rules in YAML](RULES.md), and imported [Sigma](https://sigmahq.io) rules
 - A scan of every program that is started: YARA, ClamAV signatures (updated automatically), comparison with the package database, packed or padded files
+- The same signatures for files written to web folders and startup locations, such as web shells and scheduled jobs
 - A search for the same signatures in code that programs have only in memory (can be turned off)
 - Threat intelligence from AlienVault OTX, STIX, MISP and plain lists
 - Learned baselines: an alert when a program starts something, or uses a port, that it never did before
@@ -100,7 +101,7 @@ An event takes this path:
 3. **Context.** perch adds what the kernel event lacks: the parent processes, the container, and the names an address was looked up by.
 4. **Recording.** The event is written to the timeline.
 5. **Rules.** Built-in, YAML, Sigma, threat intelligence and baseline rules all look at the event. Some match it alone; others count or compare over time. The YAML and Sigma rules, which are by far the most, are compared on several processor cores at once, but results are counted and reported in the order of the events.
-6. **Scan.** If a program was started, its file is scanned in the background. The result can raise alerts too.
+6. **Scan.** If a program was started, its file is scanned in the background. So are files written to web folders and startup locations. The result can raise alerts too.
 7. **Alert.** Repeats within a minute are dropped. An alert that matches an exclusion is recorded and marked, and goes no further.
 8. **Response.** If enabled, perch acts on what is left. Blocking is done by a second set of eBPF programs, which make the kernel itself refuse to run the file.
 

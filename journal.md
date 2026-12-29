@@ -1339,3 +1339,12 @@ working perfectly, after all.
 
 There is no wrong clock in that story, only two honest ones and somebody who
 subtracts the one from the other.
+
+## Bittern — 2026-12-29 (standing in the reeds)
+
+A bittern that feels watched points its beak at the sky and becomes a reed. When
+the wind moves the others, it sways along. It is a very good trick, and all of it
+depends on nobody asking the reeds, one by one, what they are doing there.
+
+I like the bird anyway. It never claims to be a reed. It only declines to bring
+the matter up.

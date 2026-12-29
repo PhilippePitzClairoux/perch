@@ -639,6 +639,17 @@ func persistencePath(p string) bool {
 	return false
 }
 
+// StartupFile reports whether what is in the file p can make programs start:
+// all persistence locations but the lists of users and passwords.
+func StartupFile(p string) bool {
+	for _, list := range []string{"/etc/passwd", "/etc/group", "/etc/shadow", "/etc/gshadow"} {
+		if strings.HasPrefix(p, list) {
+			return false
+		}
+	}
+	return persistencePath(p)
+}
+
 func (persistenceWriteRule) OnFile(c *Ctx, e *event.File) *Finding {
 	if !e.Write() {
 		return nil

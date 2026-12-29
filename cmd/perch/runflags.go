@@ -107,6 +107,8 @@ type scanFlags struct {
 	workers    *int
 	maxSize    *int64
 	exclude    *string
+	written    *bool
+	webPaths   *string
 }
 
 func addScanFlags(fs *flag.FlagSet) *scanFlags {
@@ -122,6 +124,8 @@ func addScanFlags(fs *flag.FlagSet) *scanFlags {
 		workers:    fs.Int("scan-workers", 2, "concurrent file scanners"),
 		maxSize:    fs.Int64("scan-max-size", 128<<20, "largest file (bytes) to hash/YARA-scan"),
 		exclude:    fs.String("scan-exclude", "", "path prefixes not to scan (comma separated)"),
+		written:    fs.Bool("scan-written", true, "scan files written to web folders (-web-paths) and to places that make programs start, such as cron, systemd and shell profiles"),
+		webPaths:   fs.String("web-paths", "/var/www,/srv/www,/srv/http,/usr/share/nginx/html", "folders of web sites, whose files are scanned when they are written (comma separated)"),
 	}
 }
 

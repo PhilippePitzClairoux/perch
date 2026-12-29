@@ -102,7 +102,7 @@ dedup: 5m
 
 | cluster | flags |
 |---|---|
-| **scan** (`scanFlags`) | `-scan` `-sweep` `-memory-scan` `-memory-scan-interval` `-verify-packages` `-yara` `-clamav` `-clamav-update` `-scan-workers` `-scan-max-size` `-scan-exclude` |
+| **scan** (`scanFlags`) | `-scan` `-sweep` `-memory-scan` `-memory-scan-interval` `-verify-packages` `-yara` `-clamav` `-clamav-update` `-scan-workers` `-scan-max-size` `-scan-exclude` `-scan-written` `-web-paths` |
 | **respond** (`respondFlags`) | `-respond` `-respond-preview` `-respond-min-alerts` `-respond-severity` `-respond-learn` `-kill-on` `-respond-exclude` `-protect` `-enforce` |
 | **integrity** (`integrityFlags`) | `-integrity` `-integrity-interval` `-ima` |
 | **attest** (`attestFlags`) | `-attest` `-attest-interval` `-attest-seed-file` `-attest-syslog` `-attest-syslog-insecure` |
@@ -148,6 +148,8 @@ Detailed per-flag reference:
 | `-clamav-update` | 6h | how often to look for new versions of those in `<state-dir>/clamav`; 0 = never |
 | `-verify-packages` | true | check executed system binaries against dpkg md5sums / `rpm -V` |
 | `-scan-workers` `-scan-max-size` `-scan-exclude` | 2, 128 MiB, | scanner tuning |
+| `-scan-written` | true | scan files written to web folders and startup locations, see [Written files](#written-files) |
+| `-web-paths` | `/var/www`, `/srv/www`, `/srv/http`, `/usr/share/nginx/html` | folders of web sites |
 | **threat intel** | | |
 | `-intel` | | IoC files/dirs: STIX 2.1 bundles, MISP event JSON, OTX pulse JSON, text/CSV lists |
 | `-intel-url` | | feeds to download (cached in the state dir, refreshed every `-intel-refresh`) |
@@ -243,6 +245,20 @@ perch scan -yara rules/yara -intel iocs/ /tmp /var/www /home   # executables, sc
 perch scan -yara rules/yara -procs                             # images of running processes
 perch scan -all -json /srv/upload | jq 'select(.findings)'
 ```
+
+## Written files
+
+Some files do harm without ever being started as a program: a web server includes a page, cron reads a job. perch therefore also scans files when they are **written**, in two kinds of places:
+
+- **Web folders** (`-web-paths`): every file, whatever its name, since a web shell can hide in `photo.jpg`. What is under these folders now also appears on the timeline when it is written.
+- **Startup locations:** those of `PERSISTENCE_WRITE`, such as cron, systemd units and shell profiles, but not the lists of users and passwords.
+
+A match raises the same `YARA_MATCH`, `CLAMAV_SIGNATURE_MATCH` or `INTEL_FILE_HASH` alert as for a program, and names the program that wrote the file.
+
+- **When.** A file is scanned once it was left alone for 2 seconds (at most a minute after it was reported), and again after 30 seconds if it changed meanwhile. A folder that is moved into place is scanned with all that is in it.
+- **Cost.** These scans have a queue of their own and run one after the other, so that they never delay the scan of a program that was started. Up to 50,000 files can wait; perch logs a warning if there are more.
+- **What it does not see.** Files that were there before perch started (use `perch scan -all /var/www` for these), files over `-scan-max-size`, files written from inside a container, and what a program adds later to a file that it keeps open.
+- **Turn it off.** Set `scan-written: false`.
 
 ## Process memory
 
@@ -617,6 +633,7 @@ Sample output:
 ./scripts/simulate.sh shellnet        # TCP connect to your DNS server's port 53
 ./scripts/simulate.sh yaml            # triggers for the example YAML rules (run with -rules rules)
 ./scripts/simulate.sh attack          # triggers for the ATT&CK pack (run with -rules rules)
+./scripts/simulate.sh webfile         # a web shell written to a web folder (pass -web-paths /tmp/perch-web)
 ./scripts/simulate.sh yara            # YARA_MATCH (default build; pass -yara rules/yara)
 ```
 

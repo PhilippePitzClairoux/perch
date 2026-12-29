@@ -153,3 +153,22 @@ func TestSaveSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestFolderPrefixes(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Symlink("/usr", filepath.Join(dir, "site")); err != nil {
+		t.Fatal(err)
+	}
+	got := folderPrefixes([]string{"/srv/www/", "/srv/www", dir + "/site", "/"})
+	if want := []string{"/srv/www/", dir + "/site/", "/usr/"}; !slices.Equal(got, want) {
+		t.Errorf("%q, want %q", got, want)
+	}
+}
+
+func TestWebPathsAreChecked(t *testing.T) {
+	for v, ok := range map[string]bool{"/srv/www": true, "": true, "/": false, "www": false, "/srv/..": false} {
+		if _, o, err := load(t, "-config", "", "-web-paths", v); err != nil || (o.check() == nil) != ok {
+			t.Errorf("%q: accepted %v, want %v (%v)", v, !ok, ok, err)
+		}
+	}
+}

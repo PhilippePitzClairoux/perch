@@ -36,7 +36,7 @@ var settingGroups = []struct {
 	{"Active response", []string{"respond", "respond-preview", "respond-min-alerts", "respond-severity", "respond-learn", "respond-exclude", "kill-on", "enforce"}},
 	{"Self-protection", []string{"protect", "integrity", "integrity-interval", "ima"}},
 	{"What to watch", []string{"containers", "dns", "lsm", "watch", "paths", "resolve-hosts", "browser"}},
-	{"File scanning", []string{"scan", "sweep", "memory-scan", "memory-scan-interval", "verify-packages", "scan-workers", "scan-max-size", "scan-exclude"}},
+	{"File scanning", []string{"scan", "sweep", "memory-scan", "memory-scan-interval", "verify-packages", "scan-workers", "scan-max-size", "scan-exclude", "scan-written", "web-paths"}},
 	{"Threat intelligence", []string{"intel", "intel-url", "intel-refresh", "otx-key-file", "otx-days"}},
 	{"Vulnerabilities", []string{"vuln-scan", "vuln-scan-host", "vuln-interval", "vuln-native", "vuln-allow-pull", "vuln-compose-root", "trivy-path"}},
 	{"Behaviour baselines", []string{"behavior", "behavior-min-obs", "behavior-min-age", "behavior-stall-span", "behavior-state"}},
@@ -53,7 +53,7 @@ var settingGroups = []struct {
 var oneShotFlags = []string{"config", "validate", "list-rules", "list-fields"}
 
 var listSettings = []string{"rules", "sigma", "yara", "clamav", "disable", "respond", "respond-exclude", "kill-on",
-	"watch", "paths", "scan-exclude", "intel", "intel-url", "events"}
+	"watch", "paths", "scan-exclude", "web-paths", "intel", "intel-url", "events"}
 
 // pathLists hold files and directories to load; missing ones are skipped when
 // they come from the configuration file.
@@ -138,6 +138,11 @@ func (o *runFlags) check() error {
 	for _, p := range splitList(*o.core.extraPaths) {
 		if !filepath.IsAbs(p) || len(p) >= 256 {
 			bad("paths", "%q is not an absolute path of at most 255 characters", p)
+		}
+	}
+	for _, p := range splitList(*o.scan.webPaths) {
+		if !filepath.IsAbs(p) || filepath.Clean(p) == "/" || len(p) >= 255 {
+			bad("web-paths", "%q is not the absolute path of a folder of at most 254 characters, other than /", p)
 		}
 	}
 	for name, d := range map[string]time.Duration{"integrity-interval": *o.integrity.interval, "attest-interval": *o.attest.interval,
