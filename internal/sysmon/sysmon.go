@@ -198,8 +198,9 @@ func socketOwners() map[uint64]Owner {
 				cb, _ := os.ReadFile("/proc/" + e.Name() + "/comm")
 				comm = strings.TrimSpace(string(cb))
 			}
-			// First writer wins; multiple pids can share a socket (fork).
-			if _, seen := owners[ino]; !seen {
+			// First writer wins; multiple pids can share a socket (fork). But
+			// systemd only opens sockets for the services it starts.
+			if o, seen := owners[ino]; !seen || o.Comm == "systemd" {
 				owners[ino] = Owner{PID: pid, Comm: comm}
 			}
 		}

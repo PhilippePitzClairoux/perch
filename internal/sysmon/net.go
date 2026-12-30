@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -48,33 +49,100 @@ func Connections() []Conn {
 	return out
 }
 
-// maxNamespaces is how many network namespaces Namespaces looks into.
+// maxNamespaces is how many network namespaces Bound looks into.
 const maxNamespaces = 256
 
-// Namespaces returns the TCP sockets of the other network namespaces, such as
-// those of containers, that are wanted by their name.
-func Namespaces(want func(ns string) bool) [][]Conn {
+// Namespace has the sockets of a network namespace that wait for others: TCP
+// and Unix sockets that accept connections, and UDP sockets without a fixed
+// other end.
+type Namespace struct {
+	Own   bool         // the one perch runs in, normally that of the host
+	Addrs []netip.Addr // its IPv4 addresses, unless it is the own one
+	Conns []Conn       // those of Unix sockets have the Proto unix and a path as Local
+}
+
+// Bound returns the sockets that wait for others, by network namespace.
+// Containers normally have one of their own.
+func Bound() []Namespace {
 	ents, err := os.ReadDir("/proc")
 	if err != nil {
 		return nil
 	}
-	seen := map[string]bool{}
-	var owners map[uint64]Owner
-	var out [][]Conn
+	own, _ := os.Readlink("/proc/self/ns/net")
+	owners := socketOwners()
+	out := []Namespace{{Own: true, Conns: boundIn("/proc/self/net/", owners)}}
+	seen := map[string]bool{own: true}
 	for _, e := range ents {
 		if _, err := strconv.Atoi(e.Name()); err != nil {
 			continue
 		}
 		ns, err := os.Readlink("/proc/" + e.Name() + "/ns/net")
-		if err != nil || seen[ns] || !want(ns) || len(seen) >= maxNamespaces {
+		if err != nil || seen[ns] || len(seen) > maxNamespaces {
 			continue
 		}
 		seen[ns] = true
-		if owners == nil {
-			owners = socketOwners()
-		}
 		dir := "/proc/" + e.Name() + "/net/"
-		out = append(out, append(parseNet(dir+"tcp", "tcp", true, owners), parseNet(dir+"tcp6", "tcp6", true, owners)...))
+		if conns := boundIn(dir, owners); len(conns) > 0 {
+			trie, _ := os.ReadFile(dir + "fib_trie")
+			out = append(out, Namespace{Addrs: localAddrs(string(trie)), Conns: conns})
+		}
+	}
+	return out
+}
+
+func boundIn(dir string, owners map[uint64]Owner) []Conn {
+	var out []Conn
+	for _, proto := range []string{"tcp", "tcp6", "udp", "udp6"} {
+		tcp := strings.HasPrefix(proto, "tcp")
+		for _, c := range parseNet(dir+proto, proto, tcp, owners) {
+			if tcp && c.State == "LISTEN" || !tcp && strings.HasSuffix(c.Remote, ":0") {
+				out = append(out, c)
+			}
+		}
+	}
+	b, _ := os.ReadFile(dir + "unix")
+	return append(out, parseUnix(string(b), owners)...)
+}
+
+// parseUnix returns the sockets in /proc/net/unix that accept connections.
+func parseUnix(s string, owners map[uint64]Owner) []Conn {
+	const acceptsConnections = 1 << 16 // __SO_ACCEPTCON
+	var out []Conn
+	for line := range strings.Lines(s) {
+		// Num RefCount Protocol Flags Type St Inode Path; the path may have spaces.
+		f := strings.Fields(line)
+		if len(f) < 8 {
+			continue
+		}
+		flags, err := strconv.ParseUint(f[3], 16, 32)
+		if err != nil || flags&acceptsConnections == 0 {
+			continue
+		}
+		ino, err := strconv.ParseUint(f[6], 10, 64)
+		if err != nil {
+			continue
+		}
+		c := Conn{Proto: "unix", State: "LISTEN", Local: strings.Join(f[7:], " "), UID: -1, Inode: ino}
+		if o, ok := owners[ino]; ok {
+			c.PID, c.Comm = o.PID, o.Comm
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// localAddrs returns the addresses of a namespace, from /proc/net/fib_trie.
+func localAddrs(trie string) []netip.Addr {
+	var out []netip.Addr
+	var last string
+	for line := range strings.Lines(trie) {
+		if _, a, ok := strings.Cut(line, "|-- "); ok {
+			last = strings.TrimSpace(a)
+		} else if strings.Contains(line, "/32 host LOCAL") {
+			if a, err := netip.ParseAddr(last); err == nil && !a.IsLoopback() && !slices.Contains(out, a) {
+				out = append(out, a)
+			}
+		}
 	}
 	return out
 }

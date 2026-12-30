@@ -101,7 +101,7 @@ commands:
   clamav       update | stats  (download and inspect ClamAV signature databases)
   deps         inventory system packages and container images (docker/podman/k8s); -vuln scans for CVEs
   incidents    list the incidents that alerts were combined into (-id N for the signals of one)
-  apps         list the applications that accept connections, and their folders
+  apps         list the exposed applications: all that bind sockets, and their folders
   browser      list URLs visited from browsers (Chrome/Chromium/Edge/Brave/Vivaldi/Opera, Firefox)
   vulndb       sync | info  (manage the offline OSV database for the embedded scanner)
   rules        keygen | sign | verify  (signed provenance for rule packs)

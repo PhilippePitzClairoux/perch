@@ -4,7 +4,7 @@ import (
 	"cmp"
 	"io"
 	"io/fs"
-	"net"
+	"net/netip"
 	"os"
 	"path"
 	"path/filepath"
@@ -12,12 +12,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/perch/perch/internal/event"
 	"github.com/perch/perch/internal/sysmon"
 )
 
-// Process is a program that accepts connections.
+// Process is a program that waits for others at a socket.
 type Process struct {
 	PID       int
 	UID       int
@@ -27,8 +28,7 @@ type Process struct {
 	Unit      string // systemd unit, if it has one
 	Session   bool   // it belongs to a user who is signed in, not to the system
 	Container *event.Containment
-	Ports     []int
-	Public    bool // reachable from other computers, as far as the program is concerned
+	Sockets   []Socket
 }
 
 // App is an application.
@@ -43,8 +43,10 @@ type App struct {
 	Program    string      `json:"program"`
 	Command    string      `json:"command"`
 	PIDs       []int       `json:"pids,omitempty"` // none if it is not running
-	Ports      []int       `json:"ports"`
-	Public     bool        `json:"public"`
+	Sockets    []Socket    `json:"sockets"`
+	Reach      string      `json:"reach"` // the farthest of the sockets
+	First      time.Time   `json:"first"`
+	Last       time.Time   `json:"last"`
 	Folders    []Folder    `json:"folders"`
 	Status     string      `json:"status"`
 	Review     []*Question `json:"review,omitempty"`
@@ -64,16 +66,67 @@ type Folder struct {
 // container is not to be trusted to name a sensible number.
 const maxFolders = 32
 
-// listening returns the programs that accept TCP connections. Those in
-// containers are asked for through pids, since their ports are not in the list
-// of the host.
+// maxSockets is the same for sockets.
+const maxSockets = 128
+
+// From where a socket can be reached, as far as the program is concerned: a
+// firewall is not considered.
+const (
+	ReachNetwork   = "network"   // other computers
+	ReachContainer = "container" // this computer and other containers
+	ReachComputer  = "computer"  // programs on this computer
+	ReachFile      = "file"      // programs on this computer that may open the file
+)
+
+var reaches = []string{ReachNetwork, ReachContainer, ReachComputer, ReachFile}
+
+// Socket is one that a program has bound, and at which it waits for others.
+type Socket struct {
+	Proto string `json:"proto"` // tcp, udp or unix
+	// Address is empty for all addresses.
+	Address string `json:"address,omitempty"`
+	Port    int    `json:"port,omitempty"`
+	Path    string `json:"path,omitempty"` // of a Unix socket; @ stands for one without a file
+	Reach   string `json:"reach"`
+	// Publishes is the port of the container that is reached through this one.
+	Publishes int `json:"publishes,omitempty"`
+}
+
+func socketOf(c sysmon.Conn, own bool) (Socket, bool) {
+	if c.Proto == "unix" {
+		return Socket{Proto: "unix", Path: c.Local, Reach: ReachFile}, true
+	}
+	ap, err := netip.ParseAddrPort(c.Local)
+	if err != nil {
+		return Socket{}, false
+	}
+	s := Socket{Proto: strings.TrimSuffix(c.Proto, "6"), Port: int(ap.Port())}
+	s.Address, s.Reach = reach(ap.Addr().Unmap())
+	if s.Reach == ReachNetwork && !own {
+		s.Reach = ReachContainer
+	}
+	return s, true
+}
+
+func reach(ip netip.Addr) (address, reach string) {
+	switch {
+	case ip.IsUnspecified():
+		return "", ReachNetwork
+	case ip.IsLoopback():
+		return ip.String(), ReachComputer
+	}
+	return ip.String(), ReachNetwork
+}
+
+// listening returns the programs that wait for others at a socket.
 func listening(container func(pid uint32) *event.Containment) []Process {
 	byPID := map[int]*Process{}
-	seen := map[string]bool{} // network namespaces
-	add := func(conns []sysmon.Conn) {
-		for _, c := range conns {
-			host, port, err := net.SplitHostPort(c.Local)
-			if err != nil || c.State != "LISTEN" || c.PID == 0 {
+	at := map[netip.Addr][]*Process{} // those in containers, by address
+	for _, ns := range sysmon.Bound() {
+		var here []*Process
+		for _, c := range ns.Conns {
+			sock, ok := socketOf(c, ns.Own)
+			if !ok || c.PID == 0 {
 				continue
 			}
 			p := byPID[c.PID]
@@ -83,28 +136,98 @@ func listening(container func(pid uint32) *event.Containment) []Process {
 				}
 				p.Container = container(uint32(c.PID))
 				byPID[c.PID] = p
+				here = append(here, p)
 			}
-			if n, _ := strconv.Atoi(port); !slices.Contains(p.Ports, n) {
-				p.Ports = append(p.Ports, n)
-			}
-			if ip := net.ParseIP(host); ip != nil && !ip.IsLoopback() {
-				p.Public = true
-			}
+			p.add(sock)
+		}
+		for _, a := range ns.Addrs {
+			at[a] = append(at[a], here...)
 		}
 	}
-	own, _ := os.Readlink("/proc/self/ns/net")
-	seen[own] = true
-	add(sysmon.Connections())
-	for _, s := range sysmon.Namespaces(func(ns string) bool { return !seen[ns] }) {
-		add(s)
-	}
-	out := make([]Process, 0, len(byPID))
+	var out []Process
 	for _, p := range byPID {
-		slices.Sort(p.Ports)
-		out = append(out, *p)
+		if !publish(p, at) {
+			out = append(out, *p)
+		}
+	}
+	// Only now, since publish adds to others.
+	for i := range out {
+		out[i].Sockets = byPID[out[i].PID].Sockets
 	}
 	slices.SortFunc(out, func(a, b Process) int { return cmp.Compare(a.PID, b.PID) })
 	return out
+}
+
+func (p *Process) add(s Socket) {
+	if len(p.Sockets) < maxSockets && !slices.Contains(p.Sockets, s) {
+		p.Sockets = append(p.Sockets, s)
+	}
+}
+
+// publish reports whether p only passes on connections to a container, for
+// which Docker starts a program per port. The port is then one of the
+// container, so that it is clear which application can be reached.
+func publish(p *Process, at map[netip.Addr][]*Process) bool {
+	if p.Container != nil || path.Base(p.Exe) != "docker-proxy" || !installed(p.Exe) {
+		return false
+	}
+	arg := func(name string) string {
+		if i := slices.Index(p.Args, name); i >= 0 && i+1 < len(p.Args) {
+			return p.Args[i+1]
+		}
+		return ""
+	}
+	ip, _ := netip.ParseAddr(arg("-container-ip"))
+	port, _ := strconv.Atoi(arg("-container-port"))
+	for _, to := range at[ip] {
+		if to != p && slices.ContainsFunc(to.Sockets, func(s Socket) bool {
+			return s.Proto == arg("-proto") && s.Port == port && s.Reach == ReachContainer
+		}) {
+			for _, s := range p.Sockets {
+				if s.Proto != "unix" {
+					s.Publishes = port
+					to.add(s)
+				}
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// ports returns the ports of a protocol, without those published elsewhere.
+func ports(sockets []Socket, proto string) []int {
+	out := []int{}
+	for _, s := range sockets {
+		if s.Proto == proto && s.Publishes == 0 && !slices.Contains(out, s.Port) {
+			out = append(out, s.Port)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// has reports whether there is a socket of a protocol, and one that is
+// reachable from outside.
+func has(sockets []Socket, proto string) (any, public bool) {
+	for _, s := range sockets {
+		if s.Proto == proto {
+			any = true
+			public = public || s.Reach == ReachNetwork || s.Reach == ReachContainer
+		}
+	}
+	return any, public
+}
+
+// farthest returns from where an application can be reached at most.
+func farthest(sockets []Socket) string {
+	best := len(reaches) - 1
+	for _, s := range sockets {
+		if i := slices.Index(reaches, s.Reach); i >= 0 {
+			best = min(best, i)
+		}
+	}
+	return reaches[best]
 }
 
 func readProcess(pid int) *Process {
@@ -160,10 +283,10 @@ func rootOf(p *Process) (fs.FS, func()) {
 	return r.FS(), func() { r.Close() }
 }
 
-// app describes the application of p, or returns nil if it is not one to list.
+// app describes the application of p.
 func (f *finder) app(p *Process) *App {
 	command := strings.Join(p.Args, " ")
-	a := &App{Kind: KindAsk, Unit: p.Unit, Program: p.Exe, Command: command, PIDs: []int{p.PID}, Ports: p.Ports, Public: p.Public}
+	a := &App{Kind: KindAsk, Unit: p.Unit, Program: p.Exe, Command: command, PIDs: []int{p.PID}, Sockets: p.Sockets}
 	name := path.Base(p.Exe)
 	var sources []Source
 	if i := slices.IndexFunc(f.defs, func(d *Definition) bool { return d.matches(name, command) }); i >= 0 {
@@ -176,9 +299,12 @@ func (f *finder) app(p *Process) *App {
 			a.Kind, sources = KindService, nil
 		}
 	}
-	// Programs that a user opened listen for each other all the time.
-	if p.Unit == "" && p.Container == nil && (p.Session && a.Definition == "" && installed(p.Exe) || a.Kind == KindAsk && !p.Public) {
-		return nil
+	// Programs that a user opened listen for each other all the time, and those
+	// that only talk over UDP are no web applications. No need to ask.
+	tcp, public := has(p.Sockets, "tcp")
+	unix, _ := has(p.Sockets, "unix")
+	if a.Kind == KindAsk && (!tcp && (p.Session || !unix) || !public && p.Unit == "" && p.Container == nil) {
+		a.Kind, sources = KindService, nil
 	}
 	a.Decided = a.Kind != KindAsk
 	if a.Kind != KindService {

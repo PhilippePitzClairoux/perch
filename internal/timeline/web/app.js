@@ -1534,20 +1534,32 @@ function appQuestion(app, q) {
   box.appendChild(row);
   return box;
 }
+const APP_REACH = { network: "other computers", container: "container network", computer: "this computer", file: "socket file" };
+function socketName(s) {
+  if (s.proto === "unix") return s.path;
+  const at = s.address ? (s.address.includes(":") ? `[${s.address}]` : s.address) + ":" : "";
+  return `${s.proto} ${at}${s.port}` + (s.publishes ? ` → ${s.publishes} in the container` : "");
+}
 function appCard(app) {
   const card = el("div", "app"), head = el("div", "app-row");
   head.appendChild(el("span", "app-name", app.name));
   const status = { "watched": "ok", "partly watched": "part", "not watched": "off" }[app.status];
   head.appendChild(el("span", "badge" + (status ? " app-" + status : ""), app.status === "no need" ? "nothing to watch" : app.status));
   if ((app.review || []).length) head.appendChild(el("span", "badge app-part", "to review"));
-  if (!(app.pids || []).length) head.appendChild(el("span", "badge", "not running"));
+  if (!(app.pids || []).length) head.appendChild(el("span", "badge", "not listening now"));
   card.appendChild(head);
   const where = app.container ? "container " + app.container : app.unit || app.program;
-  const ports = app.ports || [];
-  const facts = [where, ports.length ? (ports.length > 1 ? "ports " : "port ") + ports.join(", ") + (app.public ? "" : " (this computer only)") : ""];
-  const line = el("div", "muted", facts.filter(Boolean).join(" · "));
+  const line = el("div", "muted", where + (app.first ? " · first seen " + fmtTime(app.first) : ""));
   line.title = app.command;
   card.appendChild(line);
+  for (const [reach, text] of Object.entries(APP_REACH)) {
+    const names = [...new Set((app.sockets || []).filter((s) => s.reach === reach).map(socketName))];
+    if (!names.length) continue;
+    const row = el("div", "app-row");
+    row.appendChild(el("span", "badge" + (reach === "network" ? " app-part" : ""), text));
+    row.appendChild(el("span", null, names.slice(0, 12).join(", ") + (names.length > 12 ? ` and ${names.length - 12} more` : ""))).title = names.join("\n");
+    card.appendChild(row);
+  }
   for (const q of app.review || []) card.appendChild(appQuestion(app, q));
   if (app.kind !== "service") for (const f of app.folders || []) {
     const row = el("div", "app-row");
@@ -1568,14 +1580,16 @@ function renderApps() {
   if (!appData) return;
   const list = $("alist"); list.textContent = "";
   if (!appData.enabled) { $("ameta").textContent = "Applications are not looked for. Turn on “applications” in the Settings tab."; return; }
-  const q = $("aq").value.trim().toLowerCase(), review = $("areview").checked, services = $("aservices").checked;
-  const want = appData.apps.filter((a) => (!review || (a.review || []).length) && (services || a.kind !== "service") &&
-    (!q || [a.name, a.unit, a.container, a.program, ...(a.ports || []), ...(a.folders || []).map((f) => f.path)].some((v) => String(v || "").toLowerCase().includes(q))));
+  const q = $("aq").value.trim().toLowerCase(), review = $("areview").checked, reach = $("areach").value;
+  // Nearly every desktop program has a socket file, so those are only shown on request.
+  const quiet = (a) => !reach && !q && !review && a.reach === "file" && !(a.review || []).length;
+  const want = appData.apps.filter((a) => (!review || (a.review || []).length) && (!reach || a.reach === reach) && !quiet(a) &&
+    (!q || [a.name, a.unit, a.container, a.program, ...(a.sockets || []).map(socketName), ...(a.folders || []).map((f) => f.path)].some((v) => String(v || "").toLowerCase().includes(q))));
   for (const a of want) list.appendChild(appCard(a));
-  const n = appData.apps.filter((a) => (a.review || []).length).length, other = appData.apps.filter((a) => a.kind === "service").length;
-  $("ameta").textContent = `${want.length} of ${appData.apps.length} applications, ${n} to review` + (services || !other ? "" : `, ${other} other service${other === 1 ? "" : "s"} hidden`);
+  const n = appData.apps.filter((a) => (a.review || []).length).length, hidden = appData.apps.filter(quiet).length;
+  $("ameta").textContent = `${want.length} of ${appData.apps.length} applications, ${n} to review` + (hidden ? `, ${hidden} with only socket files hidden` : "");
 }
-for (const [id, ev] of [["aq", "input"], ["areview", "change"], ["aservices", "change"]]) $(id).addEventListener(ev, renderApps);
+for (const [id, ev] of [["aq", "input"], ["areview", "change"], ["areach", "change"]]) $(id).addEventListener(ev, renderApps);
 
 // -------------------------------------------------------------- trends
 const SVGNS = "http://www.w3.org/2000/svg";

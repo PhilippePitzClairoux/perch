@@ -1,5 +1,5 @@
-// Package apps finds the applications that accept network connections on this
-// computer, and the folders they run from. What it knows about an application
+// Package apps finds the applications that wait for others at a socket on this
+// computer, from where they can be reached, and the folders they run from. What it knows about an application
 // is in YAML files, see definitions/ and docs/reference.md.
 package apps
 

@@ -1,7 +1,9 @@
 package apps
 
 import (
+	"fmt"
 	"io/fs"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/perch/perch/internal/event"
+	"github.com/perch/perch/internal/sysmon"
 )
 
 func defs(t *testing.T) []*Definition {
@@ -20,6 +23,13 @@ func defs(t *testing.T) []*Definition {
 		t.Fatal(err)
 	}
 	return ds
+}
+
+func tcp(ports ...int) (out []Socket) {
+	for _, p := range ports {
+		out = append(out, Socket{Proto: "tcp", Port: p, Reach: ReachNetwork})
+	}
+	return out
 }
 
 // firstArg stands in for the scanner, which knows the options of interpreters.
@@ -58,21 +68,23 @@ func TestShippedDefinitions(t *testing.T) {
 		{"packaged", "/usr/sbin/cupsd", "/", "cupsd -l", false, false, " service"},
 		{"self-written", "/srv/shop/server", "/", "./server", false, false, " ask /srv/shop"},
 		{"home", "/home/me/server", "/home/me", "./server", false, false, " ask /home/me"},
-		{"desktop", "/opt/editor/code", "/home/me", "code", false, true, "left out"},
-		{"loopback helper", "/usr/bin/python3", "/home/me/x", "python3 lsp.py", false, true, "left out"},
-		{"own tool", "/home/me/.local/bin/tool", "/home/me/x", "tool", false, true, "left out"},
+		{"desktop", "/opt/editor/code", "/home/me", "code", false, true, " service"},
+		{"loopback helper", "/usr/bin/python3", "/home/me/x", "python3 lsp.py", false, true, "python service"},
+		{"own tool", "/home/me/.local/bin/tool", "/home/me/x", "tool", false, true, " service"},
 		{"in a container", "/usr/local/bin/node", "/usr/src/app", "node index.js", true, false, "node ask /usr/src/app"},
 	} {
-		p := &Process{PID: 1, Public: !tc.session, Exe: tc.exe, Dir: tc.dir, Args: strings.Fields(tc.command), Session: tc.session}
+		sockets := tcp(80)
+		if tc.session {
+			sockets[0].Reach = ReachComputer
+		}
+		p := &Process{PID: 1, Sockets: sockets, Exe: tc.exe, Dir: tc.dir, Args: strings.Fields(tc.command), Session: tc.session}
 		if tc.container {
 			p.Container = &event.Containment{ID: "0123456789ab", Name: "web"}
 		}
-		got := "left out"
-		if a := f.app(p); a != nil {
-			got = a.Definition + " " + a.Kind
-			for _, f := range a.Folders {
-				got += " " + f.Path
-			}
+		a := f.app(p)
+		got := a.Definition + " " + a.Kind
+		for _, f := range a.Folders {
+			got += " " + f.Path
 		}
 		if got != tc.want {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
@@ -169,7 +181,7 @@ func TestReview(t *testing.T) {
 		}
 	}
 	now := time.Now()
-	*procs = []Process{{PID: 7, Exe: app + "/server", Dir: app, Args: []string{"./server"}, Ports: []int{8080}, Public: true, Unit: "shop.service"}}
+	*procs = []Process{{PID: 7, Exe: app + "/server", Dir: app, Args: []string{"./server"}, Sockets: tcp(8080), Unit: "shop.service"}}
 	m.Refresh(now)
 
 	// The best guess applies before there is an answer, but does not alert.
@@ -188,12 +200,12 @@ func TestReview(t *testing.T) {
 	}
 
 	// New ports and folders are noted on the first day, and asked about later.
-	(*procs)[0].Ports = []int{8080, 8081, 40000}
+	(*procs)[0].Sockets = tcp(8080, 8081, 40000)
 	m.Refresh(now.Add(time.Hour))
-	(*procs)[0].Ports = []int{4444, 8080, 8081, 41000}
+	(*procs)[0].Sockets = append(tcp(4444, 8080, 8081, 41000), Socket{Proto: "udp", Port: 53, Reach: ReachNetwork})
 	m.Refresh(now.Add(48 * time.Hour))
 	a = only(t, m)
-	if len(a.Review) != 1 || !strings.Contains(a.Review[0].Text, "port 4444,") {
+	if len(a.Review) != 1 || !strings.Contains(a.Review[0].Text, "port 4444, UDP port 53,") {
 		t.Fatalf("review %+v", a.Review)
 	}
 	if err := m.Answer(Answer{Key: a.Key, What: AnswerAccept}); err != nil || m.ToReview() != 0 {
@@ -227,7 +239,7 @@ func TestReview(t *testing.T) {
 
 func TestBroadFolder(t *testing.T) {
 	m, procs, folders, _ := managerFixture(t)
-	*procs = []Process{{PID: 7, Exe: "/usr/bin/python3", Dir: "/home/nobody-here", Args: []string{"flask", "run"}, Unit: "x.service"}}
+	*procs = []Process{{PID: 7, Exe: "/usr/bin/python3", Dir: "/home/nobody-here", Args: []string{"flask", "run"}, Unit: "x.service", Sockets: tcp(80)}}
 	(*procs)[0].Args = []string{"python3", "-m", "flask", "run"}
 	m.Refresh(time.Now())
 	a := only(t, m)
@@ -258,5 +270,81 @@ func TestLinksOutOfContainer(t *testing.T) {
 	}}
 	if a := f.app(&Process{Exe: "/usr/sbin/nginx", Container: &event.Containment{ID: "c"}}); len(a.Folders) != 0 {
 		t.Errorf("followed the link: %+v", a.Folders)
+	}
+}
+
+func TestSocketOf(t *testing.T) {
+	for _, tc := range []struct {
+		proto, local string
+		own          bool
+		want         Socket
+	}{
+		{"tcp", "0.0.0.0:80", true, Socket{Proto: "tcp", Port: 80, Reach: ReachNetwork}},
+		{"tcp6", "[::]:80", true, Socket{Proto: "tcp", Port: 80, Reach: ReachNetwork}},
+		{"tcp6", "[::ffff:127.0.0.1]:80", true, Socket{Proto: "tcp", Address: "127.0.0.1", Port: 80, Reach: ReachComputer}},
+		{"udp", "192.0.2.1:53", true, Socket{Proto: "udp", Address: "192.0.2.1", Port: 53, Reach: ReachNetwork}},
+		{"tcp", "0.0.0.0:80", false, Socket{Proto: "tcp", Port: 80, Reach: ReachContainer}},
+		{"unix", "/run/x y.sock", true, Socket{Proto: "unix", Path: "/run/x y.sock", Reach: ReachFile}},
+	} {
+		if got, ok := socketOf(sysmon.Conn{Proto: tc.proto, Local: tc.local}, tc.own); !ok || got != tc.want {
+			t.Errorf("%s %s: %+v", tc.proto, tc.local, got)
+		}
+	}
+}
+
+// Everything with a socket is listed, but only what may be a web application
+// is asked about.
+func TestAllSockets(t *testing.T) {
+	m, procs, _, _ := managerFixture(t)
+	udp := func(port int) Socket { return Socket{Proto: "udp", Port: port, Reach: ReachNetwork} }
+	*procs = []Process{
+		{PID: 1, Exe: "/home/u/game", Session: true, Sockets: []Socket{udp(40000)}},
+		{PID: 2, Exe: "/usr/bin/chat", Session: true, Sockets: []Socket{{Proto: "unix", Path: "@chat", Reach: ReachFile}}},
+		{PID: 3, Exe: "/home/u/helper", Session: true, Sockets: []Socket{{Proto: "tcp", Address: "127.0.0.1", Port: 9000, Reach: ReachComputer}}},
+		{PID: 4, Exe: "/srv/api/run", Dir: "/srv/api", Unit: "api.service", Sockets: []Socket{{Proto: "unix", Path: "/run/api.sock", Reach: ReachFile}}},
+		{PID: 5, Exe: "/home/u/mesh", Sockets: []Socket{udp(5353)}},
+	}
+	names := func() (out []string) {
+		for _, a := range m.List() {
+			out = append(out, a.Name+" "+a.Reach+" "+a.Kind)
+		}
+		return out
+	}
+	m.Refresh(time.Now())
+	if got, want := names(), []string{"run file ask", "mesh network service", "helper computer service", "chat file service"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	m.Refresh(time.Now()) // the socket of the game is still there
+	if got := names(); len(got) != 5 || !slices.Contains(got, "game network service") {
+		t.Errorf("second time: %q", got)
+	}
+}
+
+// A published port belongs to the application in the container.
+func TestPublish(t *testing.T) {
+	ip := netip.MustParseAddr("172.17.0.2")
+	web := &Process{PID: 9, Container: &event.Containment{ID: "c"}, Sockets: []Socket{{Proto: "tcp", Port: 80, Reach: ReachContainer}}}
+	at := map[netip.Addr][]*Process{ip: {web}}
+	proxy := func(exe, port string) *Process {
+		return &Process{Exe: exe, Sockets: tcp(8080), Args: []string{"docker-proxy", "-proto", "tcp", "-host-ip", "0.0.0.0", "-host-port", "8080",
+			"-container-ip", "172.17.0.2", "-container-port", port}}
+	}
+	if publish(proxy("/tmp/docker-proxy", "80"), at) || publish(proxy("/usr/bin/docker-proxy", "81"), at) {
+		t.Error("a program hides behind a container")
+	}
+	if !publish(proxy("/usr/bin/docker-proxy", "80"), at) || farthest(web.Sockets) != ReachNetwork || web.Sockets[1].Publishes != 80 {
+		t.Errorf("sockets %+v", web.Sockets)
+	}
+}
+
+// An update does not ask about UDP ports that it had not looked at before.
+func TestUDPAfterUpdate(t *testing.T) {
+	r := &record{App: App{Kind: KindWeb}, First: time.Now().Add(-72 * time.Hour), KnownPorts: []int{80}}
+	m, procs, _, _ := managerFixture(t)
+	*procs = []Process{{PID: 1, Exe: "/usr/sbin/nginx", Unit: "nginx.service", Sockets: append(tcp(80), Socket{Proto: "udp", Port: 443, Reach: ReachNetwork})}}
+	m.records["nginx @ nginx.service"] = r
+	m.Refresh(time.Now())
+	if len(r.KnownUDP) != 1 || strings.Contains(fmt.Sprintf("%+v", only(t, m).Review), "443") {
+		t.Errorf("%+v", r)
 	}
 }

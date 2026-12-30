@@ -127,7 +127,7 @@ func addScanFlags(fs *flag.FlagSet) *scanFlags {
 		maxSize:    fs.Int64("scan-max-size", 128<<20, "largest file (bytes) to hash/YARA-scan"),
 		exclude:    fs.String("scan-exclude", "", "path prefixes not to scan (comma separated)"),
 		written:    fs.Bool("scan-written", true, "scan files written to web folders (-web-paths) and to places that make programs start, such as cron, systemd and shell profiles"),
-		apps:       fs.Bool("applications", true, "find the applications that accept connections, and scan what is written to the folders of web applications"),
+		apps:       fs.Bool("applications", true, "find the applications that bind sockets, and scan what is written to the folders of web applications"),
 		appDefs:    fs.String("application-definitions", "", "folder with your own YAML definitions of applications (default <state-dir>/applications)"),
 		webPaths:   fs.String("web-paths", "/var/www,/srv/www,/srv/http,/usr/share/nginx/html", "folders of web sites, whose files are scanned when they are written (comma separated)"),
 	}

@@ -61,7 +61,10 @@ type record struct {
 	Folders map[string]bool `json:"folders,omitempty"` // as answered: watch it or not
 	// Known are the folders and ports it is known to use.
 	KnownFolders []string `json:"known_folders,omitempty"`
-	KnownPorts   []int    `json:"known_ports,omitempty"`
+	KnownPorts   []int    `json:"known_ports,omitempty"` // TCP
+	KnownUDP     []int    `json:"known_udp,omitempty"`
+	// UDP is set once UDP ports are noted. Older versions did not look at them.
+	UDP bool `json:"udp,omitempty"`
 }
 
 const (
@@ -92,12 +95,13 @@ type Manager struct {
 	find   finder
 	listen func() []Process // replaced in tests
 
-	mu      sync.Mutex
-	records map[string]*record
-	watched map[string][]string // folders by container ID, "" for the host
-	servers map[uint32]bool     // processes of web applications
-	told    []string
-	saved   time.Time
+	mu       sync.Mutex
+	records  map[string]*record
+	watched  map[string][]string // folders by container ID, "" for the host
+	servers  map[uint32]bool     // processes of web applications
+	told     []string
+	fleeting map[string]bool // see lasting
+	saved    time.Time
 }
 
 // New returns a manager that remembers what is in cfg.File.
@@ -148,11 +152,8 @@ func (m *Manager) Run(ctx context.Context, interval time.Duration) {
 // Refresh looks at what is running now.
 func (m *Manager) Refresh(now time.Time) {
 	found := map[string]*App{}
-	for _, p := range m.listen() {
+	for _, p := range m.lasting(m.listen()) {
 		a := m.find.app(&p)
-		if a == nil {
-			continue
-		}
 		if old := found[a.Key]; old != nil {
 			old.merge(a)
 		} else {
@@ -181,6 +182,10 @@ func (m *Manager) Refresh(now time.Time) {
 			changed = true
 		}
 		r.App, r.Last = *a, now
+		if !r.UDP {
+			_, _, udp := r.news()
+			r.KnownUDP, r.UDP, changed = append(r.KnownUDP, udp...), true, true
+		}
 		if now.Sub(r.First) < settling {
 			changed = r.accept() || changed
 		}
@@ -192,15 +197,40 @@ func (m *Manager) Refresh(now time.Time) {
 	}
 }
 
-func (a *App) merge(b *App) {
-	a.PIDs = append(a.PIDs, b.PIDs...)
-	a.Public = a.Public || b.Public
-	for _, p := range b.Ports {
-		if !slices.Contains(a.Ports, p) {
-			a.Ports = append(a.Ports, p)
+// lasting leaves out UDP sockets with a port that the kernel chose, unless they
+// were there the last time too. Programs open one to ask for something, such as
+// the address of a server, and close it again.
+func (m *Manager) lasting(procs []Process) []Process {
+	now, out := map[string]bool{}, procs[:0:0]
+	for _, p := range procs {
+		var keep []Socket
+		for _, s := range p.Sockets {
+			if s.Proto == "udp" && s.Port >= firstEphemeral && s.Publishes == 0 {
+				id := fmt.Sprint(p.PID, s)
+				if now[id] = true; !m.fleeting[id] {
+					continue
+				}
+			}
+			keep = append(keep, s)
+		}
+		if p.Sockets = keep; len(keep) > 0 {
+			out = append(out, p)
 		}
 	}
-	slices.Sort(a.Ports)
+	m.fleeting = now
+	return out
+}
+
+func (a *App) merge(b *App) {
+	a.PIDs = append(a.PIDs, b.PIDs...)
+	if a.Kind == KindService && b.Kind != KindService {
+		a.Kind, a.Decided = b.Kind, b.Decided
+	}
+	for _, s := range b.Sockets {
+		if len(a.Sockets) < maxSockets && !slices.Contains(a.Sockets, s) {
+			a.Sockets = append(a.Sockets, s)
+		}
+	}
 	for _, f := range b.Folders {
 		if len(a.Folders) < maxFolders && !slices.ContainsFunc(a.Folders, func(g Folder) bool { return g.Path == f.Path }) {
 			a.Folders = append(a.Folders, f)
@@ -210,31 +240,34 @@ func (a *App) merge(b *App) {
 
 // accept notes the present folders and ports as known.
 func (r *record) accept() (changed bool) {
-	f, p := r.news()
-	r.KnownFolders, r.KnownPorts = append(r.KnownFolders, f...), append(r.KnownPorts, p...)
-	return len(f)+len(p) > 0
+	f, tcp, udp := r.news()
+	r.KnownFolders, r.KnownPorts, r.KnownUDP = append(r.KnownFolders, f...), append(r.KnownPorts, tcp...), append(r.KnownUDP, udp...)
+	return len(f)+len(tcp)+len(udp) > 0
 }
 
 // news returns the folders and ports that are not known.
-func (r *record) news() (folders []string, ports []int) {
+func (r *record) news() (folders []string, tcp, udp []int) {
 	for _, f := range r.App.Folders {
 		if _, answered := r.Folders[f.Path]; !answered && !slices.Contains(r.KnownFolders, f.Path) {
 			folders = append(folders, f.Path)
 		}
 	}
-	for _, p := range r.App.Ports {
-		if p < firstEphemeral && !slices.Contains(r.KnownPorts, p) {
-			ports = append(ports, p)
-		}
+	unknown := func(proto string, known []int) []int {
+		return slices.DeleteFunc(ports(r.App.Sockets, proto), func(p int) bool { return p >= firstEphemeral || slices.Contains(known, p) })
 	}
-	return folders, ports
+	return folders, unknown("tcp", r.KnownPorts), unknown("udp", r.KnownUDP)
 }
 
 // view returns the application with the answers applied, or the best guess
 // where there is none.
 func (r *record) view() App {
 	a := r.App
-	a.Folders, a.Review = slices.Clone(a.Folders), nil
+	a.Folders, a.Review, a.First, a.Last = slices.Clone(a.Folders), nil, r.First, r.Last
+	a.Sockets = slices.SortedFunc(slices.Values(a.Sockets), func(x, y Socket) int {
+		return cmp.Or(cmp.Compare(slices.Index(reaches, x.Reach), slices.Index(reaches, y.Reach)), cmp.Compare(x.Proto, y.Proto),
+			cmp.Compare(x.Port, y.Port), cmp.Compare(x.Address, y.Address), cmp.Compare(x.Path, y.Path))
+	})
+	a.Reach = farthest(a.Sockets)
 	if r.Kind != "" {
 		a.Kind, a.Decided = r.Kind, true
 	}
@@ -320,10 +353,13 @@ func (r *record) questions(a *App) []*Question {
 		out = append(out, &Question{Text: "perch could not find the folder of this application. Where is it?", Folder: true,
 			Options: []Answer{{What: AnswerKind, Value: KindService, Label: "No folders"}}})
 	}
-	if folders, ports := r.news(); len(folders)+len(ports) > 0 && len(a.PIDs) > 0 {
+	if folders, tcp, udp := r.news(); len(folders)+len(tcp)+len(udp) > 0 && len(a.PIDs) > 0 {
 		var what []string
-		for _, p := range ports {
+		for _, p := range tcp {
 			what = append(what, "port "+strconv.Itoa(p))
+		}
+		for _, p := range udp {
+			what = append(what, "UDP port "+strconv.Itoa(p))
 		}
 		what = append(what, folders...)
 		out = append(out, &Question{Text: "It now uses " + strings.Join(what, ", ") + ", which it did not before. Is that expected?",
@@ -399,7 +435,8 @@ func (m *Manager) save() {
 	}
 }
 
-// List returns the applications: first those to review, then those that run.
+// List returns the applications: first those to review, then those that run,
+// the most exposed ones first.
 func (m *Manager) List() []App {
 	if m == nil {
 		return nil
@@ -436,7 +473,7 @@ func (m *Manager) List() []App {
 	}
 	slices.SortFunc(out, func(a, b App) int {
 		return cmp.Or(-cmp.Compare(len(a.Review), len(b.Review)), -cmp.Compare(min(len(a.PIDs), 1), min(len(b.PIDs), 1)),
-			cmp.Compare(rankKind(a.Kind), rankKind(b.Kind)), cmp.Compare(a.Name, b.Name), cmp.Compare(a.Key, b.Key))
+			cmp.Compare(slices.Index(reaches, a.Reach), slices.Index(reaches, b.Reach)), cmp.Compare(rankKind(a.Kind), rankKind(b.Kind)), cmp.Compare(a.Name, b.Name), cmp.Compare(a.Key, b.Key))
 	})
 	return out
 }

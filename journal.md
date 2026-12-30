@@ -1379,3 +1379,9 @@ Most mysteries are not short of witnesses. They are short of a table.
 Some doors say "push" and have a handle that says "pull". People believe the
 handle. A name is only the second thing a door tells you, but it is the one you
 read aloud when you ask someone else to open it.
+
+## Bittern — 2026-12-29 (harbour)
+
+A harbour is a wall with a hole in it, and the hole is the point. Nobody builds
+one to keep ships out. But a harbour master who cannot say how many entrances
+there are is not running a harbour, only living beside the sea.

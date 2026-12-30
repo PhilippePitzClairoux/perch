@@ -1,11 +1,15 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -28,6 +32,7 @@ func appDefinitions(dir, stateDir string) string {
 // the console. It is also the way to try out a definition.
 func runApps(args []string) error {
 	fs := flag.NewFlagSet("apps", flag.ExitOnError)
+	files := fs.Bool("files", false, "also list those that only use socket files (Unix sockets)")
 	jsonOut := fs.Bool("json", false, "JSON output")
 	dir := fs.String("definitions", appDefinitions("", "/var/lib/perch"), "folder with your own YAML definitions")
 	fs.Parse(args)
@@ -46,18 +51,27 @@ func runApps(args []string) error {
 	containers.Seed()
 	m := apps.New(apps.Config{Definitions: defs, Container: containers.Of, Script: scan.ScriptArgs})
 	m.Refresh(time.Now())
+	time.Sleep(time.Second) // tells lasting UDP sockets from those of a moment
+	m.Refresh(time.Now())
 	list := m.List()
+	if !*files && !*jsonOut {
+		n := len(list)
+		list = slices.DeleteFunc(list, func(a apps.App) bool { return a.Reach == apps.ReachFile && len(a.Review) == 0 })
+		if n -= len(list); n > 0 {
+			defer fmt.Fprintf(os.Stderr, "%d more only use socket files, see -files\n", n)
+		}
+	}
 	if *jsonOut {
 		return json.NewEncoder(os.Stdout).Encode(list)
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "APPLICATION\tDEFINITION\tRUNS AS\tPORTS\tFOLDERS\tSTATUS")
+	fmt.Fprintln(w, "APPLICATION\tDEFINITION\tRUNS AS\tREACHABLE FROM\tSOCKETS\tFOLDERS\tSTATUS")
 	for _, a := range list {
 		var folders []string
 		for _, f := range a.Folders {
 			folders = append(folders, f.Path)
 		}
-		where := a.Unit
+		where := cmp.Or(a.Unit, a.Program)
 		if a.Container != "" {
 			where = "container " + a.Container
 		}
@@ -65,7 +79,32 @@ func runApps(args []string) error {
 		if len(a.Review) > 0 {
 			status += ", to review"
 		}
-		fmt.Fprintf(w, "%q\t%s\t%s\t%s\t%q\t%s\n", a.Name, a.Definition, where, strings.Trim(fmt.Sprint(a.Ports), "[]"), folders, status)
+		fmt.Fprintf(w, "%q\t%s\t%s\t%s\t%s\t%q\t%s\n", a.Name, a.Definition, where, reachNames[a.Reach], socketNames(a.Sockets), folders, status)
 	}
 	return w.Flush()
+}
+
+var reachNames = map[string]string{apps.ReachNetwork: "other computers", apps.ReachContainer: "container network", apps.ReachComputer: "this computer", apps.ReachFile: "socket file"}
+
+func socketNames(sockets []apps.Socket) string {
+	var out []string
+	for _, s := range sockets {
+		name := fmt.Sprintf("%s/%d", s.Proto, s.Port)
+		if s.Address != "" {
+			name = s.Proto + "/" + net.JoinHostPort(s.Address, strconv.Itoa(s.Port))
+		}
+		if s.Proto == "unix" {
+			name = strconv.Quote(s.Path)
+		}
+		if s.Publishes != 0 {
+			name += fmt.Sprintf(" (to %d)", s.Publishes)
+		}
+		if !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	if more := len(out) - 6; more > 0 {
+		out = append(out[:6], fmt.Sprintf("%d more", more))
+	}
+	return strings.Join(out, ", ")
 }
