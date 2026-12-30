@@ -74,6 +74,7 @@ function signIn() {
   if (!loginDone) {
     sessionStorage.removeItem("perch-session"); sessionStorage.removeItem("perch-user");
     document.body.classList.add("locked");
+    document.title = "perch (signed out)";
     $("login").classList.remove("hidden");
     $("loginUser").focus();
     loginDone = new Promise((resolve) => { $("login").finish = resolve; });
@@ -102,7 +103,7 @@ $("loginForm").addEventListener("submit", async (ev) => {
       document.body.classList.remove("locked");
       $("login").classList.add("hidden");
       showAccount();
-      const done = $("login").finish; loginDone = null; done();
+      const done = $("login").finish; loginDone = null; done(); loadAttention();
     } else msg.textContent = (await r.text()).trim();
   } catch { msg.textContent = "connection lost — is perch running?"; }
   $("loginPass").value = ""; btn.disabled = false;
@@ -316,32 +317,43 @@ window.addEventListener("popstate", () => setView(pageOfAddress(), true));
 // --- marks on the pages with a problem. Opening a page settles its mark until
 // there is more of the problem, unless it is one to deal with (keep).
 let attention = {}; // by page: {count, text, keep}
+const countText = (n) => (n > 999 ? "999+" : String(n));
+// mark shows on a tab how much there is to look at, 0 for nothing.
+function mark(tab, n, title) {
+  tab.classList.toggle("attention", n > 0);
+  if (n > 0) tab.dataset.count = countText(n); else delete tab.dataset.count;
+  tab.title = title;
+}
 function showAttention() {
   let seen = {};
   try { seen = JSON.parse(localStorage.getItem("perch-seen")) || {}; } catch { /* as if nothing was */ }
-  const before = JSON.stringify(seen);
+  const before = JSON.stringify(seen), fresh = {};
+  let total = 0;
   for (const t of pages) {
     const v = t.dataset.view, a = attention[v];
     if (!a) continue;
-    if (v === view || a.count < seen[v]) seen[v] = a.count;
-    const on = a.count > (a.keep ? 0 : seen[v] || 0);
-    t.classList.toggle("attention", on);
-    t.title = on ? a.text : "";
+    // Nobody has seen a page that is open in a browser tab in the background.
+    if (v === view && !document.hidden || a.count < seen[v]) seen[v] = a.count;
+    fresh[v] = Math.max(0, a.count - (a.keep ? 0 : seen[v] || 0));
+    total += fresh[v];
+    mark(t, fresh[v], fresh[v] ? a.text : "");
   }
   for (const m of menus) {
     const marked = [...m.querySelectorAll("[data-view].attention")];
-    m.firstElementChild.classList.toggle("attention", marked.length > 0);
-    m.firstElementChild.title = marked.map((t) => t.title).join("\n");
+    mark(m.firstElementChild, marked.reduce((n, t) => n + fresh[t.dataset.view], 0), marked.map((t) => t.title).join("\n"));
   }
+  document.title = (total ? `(${countText(total)}) ` : "") + "perch"; // the name of the browser tab
   if (JSON.stringify(seen) !== before) try { localStorage.setItem("perch-seen", JSON.stringify(seen)); } catch { /* it will be marked again */ }
 }
 async function loadAttention() {
-  if (document.hidden || loginDone) return;
+  if (loginDone) return;
   // Not through api: this must neither ask to sign in nor keep the session alive.
   const headers = { "X-Perch-Background": "1", "X-Perch-Session": sessionStorage.getItem("perch-session") || "" };
-  try { const r = await fetch("/api/attention", { headers }); if (r.ok) { attention = await r.json(); showAttention(); } } catch { /* next time */ }
+  try { const r = await fetch("/api/attention", { headers }); if (r.ok) { attention = await r.json(); showAttention(); } else if (r.status === 401) document.title = "perch (signed out)"; } catch { /* next time */ }
 }
+// Also in the background, where the browser tab tells about it.
 setInterval(loadAttention, 15000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) loadAttention(); });
 
 // liveRefresh keeps slow views, such as a search through millions of events,
 // from loading all the time: it waits ten times as long as the last one took.

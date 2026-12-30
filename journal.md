@@ -1392,3 +1392,8 @@ You find a leaf in the river and want to know which tree it fell from. The river
 will not tell you. But if someone tied a thread to every leaf as it fell, it
 would not matter how many bends there were, or that one of them has silted up
 since.
+
+## Bittern — 2026-12-29 (the number on the door)
+
+A bell says: something. A number says: how much of it. With a bell you go and
+look at once, or never. With a number you can finish your tea.
