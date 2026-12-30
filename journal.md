@@ -1385,3 +1385,10 @@ read aloud when you ask someone else to open it.
 A harbour is a wall with a hole in it, and the hole is the point. Nobody builds
 one to keep ships out. But a harbour master who cannot say how many entrances
 there are is not running a harbour, only living beside the sea.
+
+## Bittern — 2026-12-29 (upstream)
+
+You find a leaf in the river and want to know which tree it fell from. The river
+will not tell you. But if someone tied a thread to every leaf as it fell, it
+would not matter how many bends there were, or that one of them has silted up
+since.

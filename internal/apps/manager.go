@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/perch/perch/internal/event"
+	"github.com/perch/perch/internal/proc"
 	"github.com/perch/perch/internal/store"
 )
 
@@ -87,6 +88,9 @@ type Config struct {
 	Script func(exe string, args []string) []string
 	// OnFolders is called with the folders to watch when they have changed.
 	OnFolders func([]string)
+	// OnPorts is called with the ports of all processes and when these were
+	// looked up, each time (may be nil).
+	OnPorts func(map[uint32][]proc.Port, time.Time)
 }
 
 // Manager keeps the list of applications.
@@ -152,7 +156,12 @@ func (m *Manager) Run(ctx context.Context, interval time.Duration) {
 // Refresh looks at what is running now.
 func (m *Manager) Refresh(now time.Time) {
 	found := map[string]*App{}
-	for _, p := range m.lasting(m.listen()) {
+	start := time.Now()
+	procs := m.listen()
+	if m.cfg.OnPorts != nil {
+		m.cfg.OnPorts(portsOf(procs), start)
+	}
+	for _, p := range m.lasting(procs) {
 		a := m.find.app(&p)
 		if old := found[a.Key]; old != nil {
 			old.merge(a)

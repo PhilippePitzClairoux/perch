@@ -31,7 +31,7 @@ REVERSE_SHELL SHELL_NETWORK SCRIPT_INLINE_SOCKET AWK_SHELL_OR_SOCKET OPENSSL_ENC
 - Go up the parents to the program that let the attacker in, often a web server or a document. That hole must be closed too.
 @isolate
 
-SERVER_SPAWNED_SHELL SERVER_SPAWNS_DOWNLOADER SIGMA-818f7b24 SIGMA-c0d3734d SIGMA-d292e0af SIGMA-904f6442 T1190:
+SERVER_SPAWNED_SHELL EXPOSED_APP_SHELL SERVER_SPAWNS_DOWNLOADER SIGMA-818f7b24 SIGMA-c0d3734d SIGMA-d292e0af SIGMA-904f6442 T1190:
 - Read the command. Listing files, `whoami`, `id`, `curl` or `wget` point to an attacker; a fixed helper program such as a converter is usually part of the application.
 @web
 - Look for scripts that were added to the website: `search op: (create or rename or open) and summary: "mode=write" and pid: {ppid}`.

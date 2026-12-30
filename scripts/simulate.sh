@@ -60,6 +60,13 @@ sim_webshell() {
 	"$W/nginx" -c 'sh -c "id >/dev/null"; true'
 }
 
+sim_exposedshell() {
+	step "EXPOSED_APP_SHELL: a program with an open port on loopback leads to a shell, three processes down"
+	"$PY" -c 'import socket, subprocess, sys
+s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen()
+subprocess.run([sys.executable, "-c", "import subprocess; subprocess.run([\"timeout\", \"5\", \"sh\", \"-c\", \"id >/dev/null; true\"])"])'
+}
+
 sim_creds() {
 	step "CREDENTIAL_ACCESS: read /etc/shadow (attempt is enough)"
 	cat /etc/shadow >/dev/null 2>&1
@@ -207,6 +214,6 @@ sim_webfile() {
 	rm -f "$dir/uploads/photo.jpg"; rmdir "$dir/uploads" "$dir" 2>/dev/null
 }
 
-all="tmpexec cmdline revshell fileless webshell creds persist discovery portscan setuid listener flood"
+all="tmpexec cmdline revshell fileless webshell exposedshell creds persist discovery portscan setuid listener flood"
 for s in ${@:-$all}; do "sim_$s"; done
 echo; echo "done"

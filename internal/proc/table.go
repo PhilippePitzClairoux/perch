@@ -41,6 +41,12 @@ type Process struct {
 	// Detection state.
 	LastOutbound time.Time // last outbound TCP connect
 	MemfdAt      time.Time // last memfd_create
+	// Listening is set while the process itself waits for others at a port.
+	Listening *Listener
+	// Origin is the closest process above that did so when this one, or the
+	// program that it was before, was started. It is still known when the
+	// processes in between are gone.
+	Origin *Listener
 }
 
 // Cmdline returns the argv joined by spaces.
@@ -256,6 +262,9 @@ func (t *Table) Observe(ev event.Event) (prev Process, known bool) {
 			np.Exe, np.Deleted, np.Args, np.SUID = parent.Exe, parent.Deleted, parent.Args, parent.SUID
 			np.LastOutbound = parent.LastOutbound
 			np.Setup = parent.Setup
+			if np.Origin = parent.Origin; parent.Listening != nil {
+				np.Origin = parent.Listening
+			}
 		}
 		t.procs[h.PID] = np
 	case *event.Exec:
@@ -270,6 +279,9 @@ func (t *Table) Observe(ev event.Event) (prev Process, known bool) {
 		p.Exe, p.Deleted, p.Args, p.ExecAt = e.Filename, false, e.Args, h.Time
 		p.Container, p.Setup = h.Container, e.RuncInit
 		p.Exited = false
+		if p.Listening != nil { // a socket is normally closed by exec
+			p.Origin, p.Listening = p.Listening, nil
+		}
 	case *event.Exit:
 		if known {
 			p = t.replace(p)
@@ -287,6 +299,17 @@ func (t *Table) Observe(ev event.Event) (prev Process, known bool) {
 				p.Comm = h.Comm
 			}
 		}
+	}
+	if e, ok := ev.(*event.Net); ok && e.Dir == event.NetListen && e.SrcPort != 0 {
+		p := t.replace(t.procs[h.PID])
+		var ports []Port
+		if p.Listening != nil {
+			ports = p.Listening.Ports
+		}
+		if n := (Port{"tcp", e.SrcPort, e.Src.IsLoopback()}); !slices.Contains(ports, n) && len(ports) < maxPorts {
+			ports = append(slices.Clone(ports), n)
+		}
+		p.Listening = &Listener{PID: p.PID, Exe: p.Exe, Comm: p.Comm, Ports: ports, At: h.Time}
 	}
 	return prev, known
 }

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/perch/perch/internal/event"
+	"github.com/perch/perch/internal/proc"
 	"github.com/perch/perch/internal/sysmon"
 )
 
@@ -155,6 +156,26 @@ func listening(container func(pid uint32) *event.Containment) []Process {
 		out[i].Sockets = byPID[out[i].PID].Sockets
 	}
 	slices.SortFunc(out, func(a, b Process) int { return cmp.Compare(a.PID, b.PID) })
+	return out
+}
+
+// Ports returns the ports of all programs that wait for others right now, by
+// process. UDP ports that the kernel chose are left out: nearly always, those
+// belong to a program that asked for something itself.
+func Ports() map[uint32][]proc.Port {
+	return portsOf(listening(func(uint32) *event.Containment { return nil }))
+}
+
+func portsOf(procs []Process) map[uint32][]proc.Port {
+	out := map[uint32][]proc.Port{}
+	for _, p := range procs {
+		for _, s := range p.Sockets {
+			if s.Proto == "unix" || s.Publishes != 0 || s.Proto == "udp" && s.Port >= firstEphemeral {
+				continue
+			}
+			out[uint32(p.PID)] = append(out[uint32(p.PID)], proc.Port{Proto: s.Proto, Number: uint16(s.Port), Local: s.Reach == ReachComputer})
+		}
+	}
 	return out
 }
 

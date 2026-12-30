@@ -248,6 +248,9 @@ func runMonitor(args []string) error {
 	if err := procs.Seed(); err != nil {
 		slog.Warn("seeding process table from /proc failed", "err", err)
 	}
+	// Programs that open a port from now on are seen by the sensors.
+	seeding := time.Now()
+	procs.SetListening(apps.Ports(), seeding)
 	containers := container.NewResolver(procs)
 	containers.Seed()
 	engine.SetPrivate(containers.Private)
@@ -456,6 +459,7 @@ func runMonitor(args []string) error {
 				}
 				return nil
 			},
+			OnPorts: procs.SetListening,
 			OnFolders: func(folders []string) {
 				if !*sf.enabled || !*sf.written {
 					return

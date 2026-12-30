@@ -655,6 +655,7 @@ sudo perch -rules rules/
 | `REVERSE_SHELL` | CRIT | shell/interpreter whose stdin **and** stdout are inet sockets (resolved via `/proc/<pid>/fd` + `/proc/<pid>/net/*`) | T1059.004 |
 | `SHELL_NETWORK` | HIGH | shell opens an outbound TCP connection (bash `/dev/tcp`), or a process connects out then execs an interactive shell in the same pid | T1059.004 |
 | `SERVER_SPAWNED_SHELL` | HIGH | nginx/apache/php-fpm/java/postgres/… spawns a shell or netcat (web shell) | T1505.003 |
+| `EXPOSED_APP_SHELL` | HIGH/MED | a shell anywhere below a program with an open TCP or UDP port, see [below](#shells-below-an-open-port) (MED if only this computer can reach the port and it is no known web application) | T1190, T1059.004 |
 | `SUSPICIOUS_CMDLINE` | var | ~25 regexes: `nc -e`, `/dev/tcp`, `curl \| sh`, base64 → sh, `pty.spawn`, history/log wiping, firewall off, miners, `LD_PRELOAD=/tmp`, … | T1059 |
 | `EXEC_FROM_TMP` | MED/HIGH | exec from `/tmp`, `/var/tmp`, `/dev/shm` (HIGH for shm or hidden names) | T1036.005 |
 | `FILELESS_EXEC` | CRIT | exec via `/proc/self/fd/N`, `/dev/fd/N`, a memfd image or a deleted file | T1620 |
@@ -707,6 +708,16 @@ Sample output:
 ```
 
 Unit tests for the rule logic and event decoding (no root needed): `go test ./...`. Benchmarks for the hot path: `go test -run ^$ -bench . ./internal/probe ./internal/rules`.
+
+### Shells below an open port
+
+`EXPOSED_APP_SHELL` asks one question of every shell that starts: is there a program with an open port among its parents, however far up? If so, the alert names the program, its ports and the whole chain, for example `server > worker > python3 > bash`.
+
+- **How ports are known.** A TCP port counts from the moment it is opened. UDP ports, and TCP ports opened in unusual ways, are found when perch starts and then once a minute (with `applications: true`). UDP ports from 32768 and Unix sockets do not count.
+- **Broken chains.** If a process in between ends, so that the shell gets another parent, it is still traced back to the program. The missing part is shown as `…`.
+- **Severity.** High if other computers can reach a port (a firewall is not considered), or if you marked the program as a web application. Otherwise medium.
+- **No alert** for shells below programs that are there to start them (sshd, systemd, cron, container engines, supervisord, terminals, tmux), if they are installed in a system folder; for a shell that another shell starts, as the first one was reported; and where `SERVER_SPAWNED_SHELL` was raised already.
+- **Expect some noise** from development servers, editors, game launchers and build servers, which start shells on purpose. Exclude the rule for the direct parent of the shell, or for its command line.
 
 ## Layout
 

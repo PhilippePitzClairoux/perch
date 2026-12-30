@@ -22,6 +22,7 @@ func DefaultRules() []Rule {
 		&reverseShellRule{},
 		&shellOutboundRule{},
 		&webShellRule{},
+		&exposedShellRule{},
 		&suspiciousCmdlineRule{},
 		&tmpExecRule{},
 		&filelessExecRule{},
