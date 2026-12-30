@@ -57,6 +57,9 @@ func (f *Filter) where() (string, []any) {
 	if f.Comm != "" {
 		add(`comm LIKE ? ESCAPE '\'`, strings.ReplaceAll(likeEscaper.Replace(f.Comm), "*", "%"))
 	}
+	if f.Device != "" {
+		add("json_extract(CAST(raw AS TEXT), '$.device') = ?", f.Device)
+	}
 	if !f.Since.IsZero() {
 		add("ts >= ?", f.Since.UnixNano())
 	}

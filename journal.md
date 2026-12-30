@@ -1397,3 +1397,10 @@ since.
 
 A bell says: something. A number says: how much of it. With a bell you go and
 look at once, or never. With a number you can finish your tea.
+
+## Bittern — 2026-12-29 (lighthouses)
+
+Two lighthouses can see each other on a clear night. Neither guides the other;
+they are both already where they should be. Still, the keepers look across before
+they sleep. It is not much of a conversation. It has only one word, and the word
+matters most on the night it is not said.

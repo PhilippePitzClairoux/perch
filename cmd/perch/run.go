@@ -45,6 +45,7 @@ import (
 	"github.com/perch/perch/internal/localcert"
 	"github.com/perch/perch/internal/localname"
 	"github.com/perch/perch/internal/netmon"
+	"github.com/perch/perch/internal/network"
 	"github.com/perch/perch/internal/output"
 	"github.com/perch/perch/internal/perfmon"
 	"github.com/perch/perch/internal/probe"
@@ -697,6 +698,7 @@ func runMonitor(args []string) error {
 		go func() { defer integWG.Done(); perf.Run(ctx) }()
 	}
 
+	var node *network.Node // this device in a network of others
 	// ---- timeline (durable record of every event/alert + local web console)
 	// -gui implies recording, since the console reads from the database.
 	if *tf.enabled || guiOn {
@@ -735,6 +737,9 @@ func runMonitor(args []string) error {
 		if file == "" && cfg.Dir != "" {
 			file = cfg.Dir
 		}
+		if *cf.network {
+			node = &network.Node{Files: network.At(*cf.stateDir), StateDir: *cf.stateDir, Info: deviceInfo, Local: tlStore, Incidents: incidents}
+		}
 		if guiOn && *tf.addr != "" {
 			var auth timeline.Authenticator
 			if *tf.guiAuth {
@@ -769,7 +774,12 @@ func runMonitor(args []string) error {
 			} else {
 				go trustConsole(ctx, nil)
 			}
+			var devices timeline.Network
+			if node != nil {
+				devices = node
+			}
 			srv := timeline.NewServer(tlStore, *tf.addr, timeline.Options{
+				Network:        devices,
 				Name:           name,
 				Cert:           cert,
 				ExclusionsPath: exclPath, TimelinePath: file, DismissedPath: dismissedPath,
@@ -814,6 +824,13 @@ func runMonitor(args []string) error {
 		if err := tlStore.RecentAlerts(time.Now().Add(-7*24*time.Hour), 50000, incidents.Add); err != nil {
 			slog.Warn("the timeline could not be searched for incidents", "err", err)
 		}
+	}
+	var nodeWG sync.WaitGroup
+	defer nodeWG.Wait() // before the timeline is closed
+	if node != nil {
+		nodeCtx, stopNode := context.WithCancel(ctx)
+		defer stopNode()
+		nodeWG.Go(func() { node.Run(nodeCtx) })
 	}
 	incidents.OnOpen = func(i incident.Incident) {
 		slog.Warn("incident", "id", i.ID, "severity", i.Severity, "title", i.Title)

@@ -30,7 +30,7 @@ perch sees each step as it happens:
 
 - **Show behaviour, not only known malware.** Names and checksums are easy to change; what an attack has to do is not.
 - **Be understandable.** Every alert can be traced to a rule you can read, and is explained for people who are not security experts. Nothing is decided by a model that cannot give its reason.
-- **Keep your data on your computer.** Recordings stay in a local database. perch goes online to download signatures, threat intelligence and vulnerability data. It sends out its own data only if you set up a heartbeat to another machine, and that covers perch's state, not your activity.
+- **Keep your data on your computer.** Recordings stay in a local database. perch goes online to download signatures, threat intelligence and vulnerability data. It sends out its own data only if you set it up: a heartbeat to another machine covers perch's state, not your activity, and a [network of your devices](docs/reference.md#network-of-devices) sends alerts and incidents to your main device.
 - **Do no harm.** Detecting is the default. Killing, quarantining and blocking are off until you ask for them.
 - **Be hard to switch off quietly.** An attacker with full control of the kernel can defeat any monitor on the same machine. perch tries to make that difficult, and to make sure it is noticed.
 - **Stay light and self-contained.** Filtering happens in the kernel, so only relevant events reach the program. The console shows what perch itself costs.
@@ -55,6 +55,7 @@ perch is not a manager for many machines, a firewall or a replacement for update
 
 - A web console with a searchable timeline of every event, alert and response
 - Incidents, which combine alerts of all kinds into a story if they share programs, files, servers, a container or the moment
+- A network of your devices: one main device shows the alerts and incidents of all, over an encrypted connection
 - Views of processes, connections, contacted hosts, DNS lookups and trends
 - A list of all applications that bind sockets, from where they can be reached, and their folders. perch asks about those it is not sure of, and you can [add others in YAML](docs/reference.md#add-an-application)
 - An inventory of packages and container images, with their known vulnerabilities
@@ -193,6 +194,7 @@ On disk, the settings are in `/etc/perch/perch.yml`. Everything else is in `/var
 | [rules/README.md](rules/README.md) | the shipped rules: how to use, tune and add them |
 | [RULES.md](RULES.md) | the rule language |
 | [SECURITY-TESTING.md](SECURITY-TESTING.md) | attacks tried against perch, and what was fixed |
+| [docs/network-plan.md](docs/network-plan.md) | the network of devices: what works, what comes next, and its limits |
 | [docs/kernel-module.md](docs/kernel-module.md) | whether a kernel module would help against rootkits |
 
 To work on perch, start with the [map of the source code](docs/reference.md#layout) and [how to add a rule](docs/reference.md#adding-a-rule). `make test` runs the tests.

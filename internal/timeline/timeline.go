@@ -59,6 +59,9 @@ type Record struct {
 	// Container is where the process ran; nil on the host.
 	Container *event.Containment `json:"container,omitempty"`
 	Raw       json.RawMessage    `json:"raw,omitempty"`
+	// Device is the ID of the device that sent the record, Origin its place there.
+	Device string  `json:"device,omitempty"`
+	Origin *Origin `json:"origin,omitempty"`
 
 	search string // lowercased haystack, not serialised
 }
@@ -127,6 +130,7 @@ type Store struct {
 	// log is the database (Dir mode). It replaces the file fields and buf:
 	// nothing recorded stays in memory.
 	log    *store.Log
+	dir    string       // of it
 	warned atomic.Int64 // when a failed write was last reported
 }
 
@@ -181,7 +185,7 @@ func New(cfg Config) (*Store, error) {
 		if err != nil {
 			return nil, err
 		}
-		s.log, s.buf, s.max = lg, nil, 0
+		s.log, s.dir, s.buf, s.max = lg, cfg.Dir, nil, 0
 		s.seq = lg.MaxSeq()
 		return s, nil
 	}
@@ -310,9 +314,9 @@ func (r *Record) index() {
 	r.search = strings.ToLower(b.String())
 }
 
-func (s *Store) append(r Record) {
+func (s *Store) append(r Record) error {
 	if s == nil {
-		return
+		return nil
 	}
 	s.mu.Lock()
 	s.seq++
@@ -327,7 +331,7 @@ func (s *Store) append(r Record) {
 	line, err := json.Marshal(r)
 	s.mu.Unlock()
 	if err != nil {
-		return
+		return err
 	}
 	if s.log != nil {
 		ct := ""
@@ -344,11 +348,12 @@ func (s *Store) append(r Record) {
 		if last := s.warned.Load(); err != nil && time.Now().Unix()-last >= 60 && s.warned.CompareAndSwap(last, time.Now().Unix()) {
 			slog.Error("timeline: events are not being saved", "err", err)
 		}
-		return
+		return err
 	}
 	if s.f != nil {
 		s.writeLine(line)
 	}
+	return nil
 }
 
 // DiskStats reports the on-disk database's size and span (store mode only).
@@ -467,6 +472,7 @@ type Filter struct {
 	PID         uint32
 	HasPID      bool
 	Comm        string // exact, but * matches anything
+	Device      string // its ID
 	Container   string // "host", "any", or a container's ID, name or image
 	Since       time.Time
 	Until       time.Time

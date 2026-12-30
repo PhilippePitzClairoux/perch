@@ -211,7 +211,7 @@ button.mini:hover { border-color: var(--crit); color: var(--crit); }
 .sugg-count { grid-area: count; color: var(--muted); }
 .sugg-btns { grid-area: btn; align-self: center; display: flex; flex-direction: column; gap: 6px; }
 .sugg .mini:hover { border-color: var(--accent); color: var(--accent); }
-#view-apps > p, #view-incidents > p { margin: 10px 16px 0; }
+#view-apps > p, #view-incidents > p, #view-devices > p { margin: 10px 16px 0; }
 .cards { flex: 1; overflow: auto; min-height: 0; padding: 10px 16px 16px; }
 .app { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
 .app-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }

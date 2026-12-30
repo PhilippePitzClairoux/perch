@@ -63,6 +63,7 @@ type coreFlags struct {
 	inContainers *bool
 	lsm          *bool
 	dns          *bool
+	network      *bool
 }
 
 func addCoreFlags(fs *flag.FlagSet) *coreFlags {
@@ -89,6 +90,7 @@ func addCoreFlags(fs *flag.FlagSet) *coreFlags {
 		resolveHosts: fs.Bool("resolve-hosts", true, "show the names of contacted remote hosts in the Hosts/Trends views, learned from the DNS answers that programs receive; perch sends no DNS requests for this"),
 		trackBrowser: fs.Bool("browser", false, "track URLs visited from browsers: read the users' browser history (Chrome/Chromium/Edge/Brave/Vivaldi/Opera, Firefox) and serve them in the GUI (sensitive personal data; off by default)"),
 		lsm:          fs.Bool("lsm", true, "observe through the BPF LSM where the kernel has it; =false uses fentry and kprobes, which also see what another security module (AppArmor, SELinux) then denies"),
+		network:      fs.Bool("network", true, "take part in the network of devices, once it is set up with perch network create or join"),
 		dns:          fs.Bool("dns", true, "record which program looks up which name in DNS, and the answer; =false keeps this out of the timeline, but rules on DNS then cannot fire or name the program"),
 		inContainers: fs.Bool("containers", true, "watch processes in containers too; =false ignores them entirely, blocklist included"),
 	}

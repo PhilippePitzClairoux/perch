@@ -199,6 +199,7 @@ const pathOf = (s) => (/^\/\S+/.exec(s || "") || [""])[0];
 
 // goTimeline opens the Timeline with only these filters.
 function goTimeline(...filters) {
+  if (view !== "timeline") $("device").value = "";
   resetTimeline();
   for (const f of filters) addFilter(f, true);
   $("closeDetail").click();
@@ -379,6 +380,7 @@ function refresh() {
   else if (view === "signatures") return loadSignatures();
   else if (view === "exclusions") return loadExclusions();
   else if (view === "perf") return loadPerf();
+  else if (view === "devices") return loadDevices();
   else if (view === "settings") return loadSettings();
 }
 
@@ -540,6 +542,7 @@ function tlQuery() {
   const kind = $("kind").value; if (kind) p.set("kind", kind);
   const sev = $("sev").value; if (sev) p.set("min_severity", sev);
   const ct = $("container").value; if (ct) p.set("container", ct);
+  const device = $("device").value; if (device) p.set("device", device);
   if ($("deep").checked) p.set("deep", "1");
   if ($("hideExcl").checked) p.set("excluded", "0");
   p.set("limit", $("limit").value);
@@ -570,7 +573,8 @@ async function loadTimeline(whileTyping) {
   for (const r of data.records) {
     const tr = el("tr");
     const timeTd = cell("", "nowrap");
-    if (r.kind === "alert") {
+    const here = !$("device").value; // exclusions are those of this device
+    if (r.kind === "alert" && here) {
       const box = tr.pickBox = el("input", "pick"); box.type = "checkbox"; tr.seq = r.seq;
       box.title = "select this alert to make one exclusion for several; Shift selects all in between";
       box.setAttribute("aria-label", "select this alert");
@@ -593,20 +597,21 @@ async function loadTimeline(whileTyping) {
     tr.appendChild(withFilter(findCell(r.comm || "", "", ["comm", r.comm]), "comm", r.comm));
     if (r.deleted) tr.lastChild.append(" ", deletedBadge(true));
     const sumTd = find(el("td", "summary"), () => recordValues(r));
+    if (r.device) sumTd.append(el("span", "badge", deviceName(r.device)), " ");
     if (r.container) { sumTd.appendChild(containerBadge(r.container)); sumTd.appendChild(document.createTextNode(" ")); }
     sumTd.appendChild(document.createTextNode(r.summary || ""));
     tr.appendChild(sumTd);
     if (r.excluded) tr.classList.add("excluded-row");
     tr.addEventListener("click", (ev) => { if ((ev.ctrlKey || ev.metaKey) && tr.pickBox) pickAlert(r, !picked.has(r.seq)); else selectRecord(r, tr); });
     tr.pick = () => selectRecord(r, tr);
-    if (r.kind === "alert") tr.menu = () => [{ label: "Add exclusion…", fn: () => prefillExclusionFromRecord(r) },
+    if (r.kind === "alert" && here) tr.menu = () => [{ label: "Add exclusion…", fn: () => prefillExclusionFromRecord(r) },
       ...((r.type || "").startsWith("MEMORY_MATCH") ? [{ label: "Do not scan the memory of this program…", fn: () => prefillExclusionFromRecord(r, true) }] : []),
       ...(picked.size > 1 ? [{ label: `Add one exclusion for all ${picked.size} selected…`, fn: () => prefillFromPicked() }] : [])];
-    else if (causeOf(r)) tr.menu = () => [{ label: "Add exclusion for the alerts behind this…", fn: () => prefillFromCause(r) }];
+    else if (causeOf(r) && here) tr.menu = () => [{ label: "Add exclusion for the alerts behind this…", fn: () => prefillFromCause(r) }];
     if (selected === r.seq) tr.classList.add("sel");
     rows.appendChild(tr);
   }
-  shownAlerts = data.records.filter((r) => r.kind === "alert");
+  shownAlerts = data.records.filter((r) => r.kind === "alert" && !r.device);
   showPicked();
   loadStats();
 }
@@ -754,7 +759,9 @@ function selectRecord(r, tr) {
   copyBtn.title = "copy this record's JSON to the clipboard";
   copyBtn.addEventListener("click", () => copyRecordJSON(r, copyBtn));
   body.appendChild(copyBtn);
-  if (r.kind === "alert") {
+  if (r.device) {
+    // Exclusions are made on the device itself.
+  } else if (r.kind === "alert") {
     const ex = el("button", "mini", "Add exclusion…");
     ex.title = "open the Exclusions tab with an add form prefilled from this alert";
     ex.addEventListener("click", () => prefillExclusionFromRecord(r));
@@ -776,6 +783,7 @@ function selectRecord(r, tr) {
     kv.appendChild(find(d, [["rule", r.type, label]]));
     d.appendChild(filterButtons({ field: "type", value: r.type, label }));
   }
+  if (r.device) add("device", deviceName(r.device));
   add("seq", r.seq); add("time", fmtTime(r.time)); add("severity", r.severity, "severity");
   if (r.excluded) add("excluded", "yes — " + (r.raw && r.raw.excluded_by ? r.raw.excluded_by : "operator exclusion"));
   if (r.deleted) {
@@ -1226,7 +1234,7 @@ async function prefillFromCause(r) {
 }
 
 async function loadStats() {
-  let s; try { s = await (await api("/api/stats")).json(); } catch { return; }
+  let s; try { s = await (await api("/api/stats?device=" + encodeURIComponent($("device").value))).json(); } catch { return; }
   const box = $("stats"); box.textContent = "";
   // onClick, when given, makes the chip a one-click filter pivot.
   const chip = (label, val, onClick) => {
@@ -1432,7 +1440,8 @@ async function loadIncidents() {
   try {
     const r = await api("/api/incidents");
     if (!r.ok) throw new Error();
-    incidentData = (await r.json()).incidents || [];
+    const d = await r.json();
+    incidentData = [...(d.incidents || []), ...(d.others || [])].sort((a, b) => (a.status !== "open") - (b.status !== "open") || (a.last < b.last ? 1 : -1));
   } catch { $("imeta").textContent = "connection lost"; return; }
   renderIncidents();
 }
@@ -1445,6 +1454,7 @@ function incidentCard(i) {
   head.appendChild(el("span", "badge sev-" + i.severity, i.severity));
   head.appendChild(el("span", "app-name", `#${i.id} ${i.title}`));
   if (i.status !== "open") head.appendChild(el("span", "badge", i.status));
+  if (i.device) head.appendChild(el("span", "badge", i.device));
   if (i.container) head.appendChild(containerBadge(i.container));
   card.appendChild(head);
   const n = (i.signals || []).length;
@@ -1463,8 +1473,9 @@ function incidentCard(i) {
     card.appendChild(t);
   }
   const more = el("details"), table = el("table", "signals"), body = el("tbody");
-  more.open = openIncidents.has(i.id);
-  more.addEventListener("toggle", () => { if (more.open) openIncidents.add(i.id); else openIncidents.delete(i.id); });
+  const key = (i.device || "") + "#" + i.id;
+  more.open = openIncidents.has(key);
+  more.addEventListener("toggle", () => { if (more.open) openIncidents.add(key); else openIncidents.delete(key); });
   more.appendChild(el("summary", null, "signals"));
   for (const s of i.signals || []) {
     const tr = el("tr", s.excluded ? "excluded-signal" : null);
@@ -1478,14 +1489,15 @@ function incidentCard(i) {
     if (s.why && s.why !== "same chain of programs") what.appendChild(el("div", "muted", "↳ " + s.why));
     tr.appendChild(what);
     const go = el("td", "nowrap");
-    go.appendChild(appButton("Show on timeline", "show these alerts on the timeline", () =>
+    if (!i.device) go.appendChild(appButton("Show on timeline", "show these alerts on the timeline", () =>
       goTimeline({ field: "type", value: s.rule }, ...(s.pid ? [{ field: "pid", value: s.pid }] : []))));
     tr.insertBefore(go, what);
     body.appendChild(tr);
   }
   table.appendChild(body); more.appendChild(table); card.appendChild(more);
   const foot = el("div", "app-row");
-  if (i.status === "open") foot.append(
+  if (i.device) foot.appendChild(el("span", "muted", `close it on ${i.device}`));
+  else if (i.status === "open") foot.append(
     appButton("Mark as resolved", "you dealt with it; what happens from now on is another incident", () => setIncident(i, "resolved")),
     appButton("Mark as false alarm", "it was harmless; what happens from now on is another incident", () => setIncident(i, "false alarm")));
   else foot.appendChild(appButton("Reopen", "it is not dealt with yet", () => setIncident(i, "open")));
@@ -1502,6 +1514,53 @@ function renderIncidents() {
 }
 $("iq").addEventListener("input", renderIncidents);
 $("iclosed").addEventListener("change", renderIncidents);
+
+// ------------------------------------------------------------- devices
+let deviceData = { role: "", devices: [] };
+const deviceName = (id) => (deviceData.devices.find((d) => d.id === id) || { name: id }).name;
+async function fetchDevices() {
+  const r = await api("/api/devices");
+  if (!r.ok) throw new Error();
+  deviceData = await r.json();
+  // Only the main device has the records of others.
+  const sel = $("device"), main = deviceData.role === "main";
+  sel.classList.toggle("hidden", !main);
+  if (document.activeElement === sel) return;
+  const value = main ? sel.value : "";
+  $("deviceList").replaceChildren(...deviceData.devices.map((d) => { const o = el("option", null, d.name); o.value = d.id; return o; }));
+  sel.value = value;
+  if (sel.selectedIndex < 0) sel.value = "";
+}
+async function loadDevices() {
+  try { await fetchDevices(); } catch { $("vmeta").textContent = "connection lost"; return; }
+  const d = deviceData, list = $("vlist"); list.textContent = "";
+  $("vmeta").textContent = d.role === "main" ? `${d.name} is the main device, ${d.devices.length - 1} other${d.devices.length === 2 ? "" : "s"}` :
+    d.role === "member" ? `${d.name} is a member of a network` : "This device is in no network.";
+  if (d.problem) list.appendChild(el("div", "app-question", d.problem));
+  for (const x of d.devices) {
+    const card = el("div", "app"), head = el("div", "app-row");
+    head.append(el("span", "app-name", x.name), el("span", "badge " + (x.online ? "app-ok" : "app-off"), x.online ? "online" : "not heard of"));
+    if (x.main) head.appendChild(el("span", "badge", "main device"));
+    if (x.self) head.appendChild(el("span", "badge", "this device"));
+    card.appendChild(head);
+    card.appendChild(el("div", "muted", ["last heard of " + (x.last ? fmtTime(x.last) : "never"), "joined " + fmtTime(x.joined), x.address, x.kernel, x.version && "perch " + x.version, "ID " + x.id].filter(Boolean).join(" · ")));
+    if (x.skew) card.appendChild(el("div", null, `Its clock is ${Math.abs(x.skew)} seconds ${x.skew > 0 ? "ahead" : "behind"}, so its times are off.`));
+    if (d.role === "main") {
+      if (!x.self) card.appendChild(el("div", null, `${x.incidents} open incident${x.incidents === 1 ? "" : "s"}`));
+      const foot = el("div", "app-row");
+      foot.appendChild(appButton("Show on timeline", "its alerts and responses", () => { goTimeline(); $("device").value = x.id; loadTimeline(); }));
+      card.appendChild(foot);
+    }
+    list.appendChild(card);
+  }
+  const help = { "": ["On the main device, preferably one that is always on:", "sudo perch network create", "sudo perch network invite", "Then run the command that this prints on the other device."],
+    main: ["To add a device, run this here, then what it prints on the other device:", "sudo perch network invite"], member: [] }[d.role];
+  if (help.length) {
+    const card = el("div", "app");
+    for (const line of help) card.appendChild(el(line.startsWith("sudo") ? "code" : "div", null, line));
+    list.appendChild(card);
+  }
+}
 
 // -------------------------------------------------------- applications
 let appData = null; // {enabled, apps}
@@ -2895,11 +2954,11 @@ $("kqlHelpBtn").addEventListener("click", () => {
 });
 $("rows").addEventListener("mouseover", (e) => hoverFilter(e.target.closest("td")));
 $("rows").addEventListener("mouseleave", () => hoverFilter(null));
-for (const id of ["kind", "sev", "container", "limit"]) $(id).addEventListener("change", loadTimeline);
+for (const id of ["kind", "sev", "container", "device", "limit"]) $(id).addEventListener("change", loadTimeline);
 $("hideExcl").addEventListener("change", loadTimeline);
 $("deep").addEventListener("change", loadTimeline);
 $("clear").addEventListener("click", () => {
-  resetTimeline(); $("hideExcl").checked = false; $("limit").value = "200"; loadTimeline();
+  resetTimeline(); $("device").value = ""; $("hideExcl").checked = false; $("limit").value = "200"; loadTimeline();
 });
 // Export the current (filtered) view. The server streams a file download.
 async function exportView(format) {
@@ -3186,7 +3245,7 @@ const PREFS = "perch-prefs";
 const prefFields = [...document.querySelectorAll(".filters input[id], .filters select[id], #live, #interval, #sMin, #bMin, #bpagesize, #setChanged")];
 const isCheck = (e) => e.type === "checkbox";
 const prefDefault = (e) => (isCheck(e) ? e.defaultChecked : e.options ? ([...e.options].find((o) => o.defaultSelected) || e.options[0]).value : e.defaultValue);
-const madeOptions = { container: "containerList", buser: "buser", bbrowser: "bbrowser" }; // choices that are only known once data arrives
+const madeOptions = { container: "containerList", device: "deviceList", buser: "buser", bbrowser: "bbrowser" }; // choices that are only known once data arrives
 function readPrefs() {
   const p = {};
   for (const e of prefFields) {
@@ -3248,4 +3307,6 @@ restorePrefs();
 for (const ev of ["input", "change", "click", "keydown", "mousedown"]) window.addEventListener(ev, () => setTimeout(savePrefs), true);
 window.addEventListener("pagehide", savePrefs);
 
-Promise.resolve(setView(pageOfAddress(), true)).then(loadAttention);
+// The names of the devices first, since the Timeline shows them.
+fetchDevices().catch(() => {}).then(() => setView(pageOfAddress(), true)).then(loadAttention);
+setInterval(() => { if (!document.hidden && !loginDone) fetchDevices().catch(() => {}); }, 60000);

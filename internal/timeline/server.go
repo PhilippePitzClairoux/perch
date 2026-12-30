@@ -107,6 +107,9 @@ type Options struct {
 	// Incidents combines alerts, for /api/incidents (optional).
 	Incidents *incident.Tracker
 
+	// Network has the records of other devices (optional).
+	Network Network
+
 	// Apps lists the applications for /api/apps (optional).
 	Apps *apps.Manager
 }
@@ -217,6 +220,7 @@ func NewServer(store *Store, addr string, opt Options) *Server {
 	mux.HandleFunc("/api/hosts", s.handleHosts)
 	mux.HandleFunc("/api/apps", s.handleApps)
 	mux.HandleFunc("/api/incidents", s.handleIncidents)
+	mux.HandleFunc("/api/devices", s.handleDevices)
 	mux.HandleFunc("/api/dns", s.handleDNS)
 	mux.HandleFunc("/api/signatures", s.handleSignatures)
 	mux.HandleFunc("/api/rule", s.handleRule)
@@ -512,11 +516,18 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if _, ok := sortColumns[q.Get("sort")]; ok {
 		f.Sort = q.Get("sort")
 	}
-	writeJSON(w, s.store.Query(f))
+	st, device, ok := s.forDevice(w, r)
+	if !ok {
+		return
+	}
+	f.Device = device
+	writeJSON(w, st.Query(f))
 }
 
 func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, s.store.Stats())
+	if st, _, ok := s.forDevice(w, r); ok {
+		writeJSON(w, st.Stats())
+	}
 }
 
 // handleExport streams the records matching the current filter as CSV
@@ -530,20 +541,25 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	if f.Limit <= 0 || f.Limit > 100000 {
 		f.Limit = 100000
 	}
+	st, device, ok := s.forDevice(w, r)
+	if !ok {
+		return
+	}
+	f.Device = device
 	stamp := time.Now().Format("20060102-150405")
 	if q.Get("format") == "ndjson" {
 		w.Header().Set("Content-Type", "application/x-ndjson")
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=perch-timeline-%s.ndjson", stamp))
 		enc := json.NewEncoder(w)
-		s.store.Each(f, func(rec *Record) bool { return enc.Encode(rec) == nil })
+		st.Each(f, func(rec *Record) bool { return enc.Encode(rec) == nil })
 		return
 	}
 	w.Header().Set("Content-Type", "text/csv")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=perch-timeline-%s.csv", stamp))
 	cw := csv.NewWriter(w)
 	defer cw.Flush()
-	cw.Write([]string{"seq", "time", "kind", "type", "severity", "pid", "ppid", "uid", "comm", "mitre", "excluded", "summary", "container", "container_image", "deleted"})
-	s.store.Each(f, func(rec *Record) bool {
+	cw.Write([]string{"seq", "time", "kind", "type", "severity", "pid", "ppid", "uid", "comm", "mitre", "excluded", "summary", "container", "container_image", "deleted", "device"})
+	st.Each(f, func(rec *Record) bool {
 		excl := ""
 		if rec.Excluded {
 			excl = "true"
@@ -562,7 +578,7 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 			rec.Kind, csvSafe(rec.Type), rec.Severity,
 			u32(rec.PID), u32(rec.PPID), strconv.FormatUint(uint64(rec.UID), 10),
 			csvSafe(rec.Comm), csvSafe(strings.Join(rec.MITRE, " ")), excl, csvSafe(rec.Summary),
-			csvSafe(ct), csvSafe(image), deleted,
+			csvSafe(ct), csvSafe(image), deleted, rec.Device,
 		}) == nil
 	})
 }
@@ -1197,7 +1213,7 @@ func (s *Server) handleIncidents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, map[string]any{"incidents": s.opt.Incidents.List()})
+	writeJSON(w, map[string]any{"incidents": s.opt.Incidents.List(), "others": s.otherIncidents()})
 }
 
 // handleApps lists the applications, or takes an answer about one (POST).

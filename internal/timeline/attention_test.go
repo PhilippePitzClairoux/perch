@@ -17,7 +17,7 @@ func TestAttention(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != 200 {
 		t.Fatalf("status %d, %v", w.Code, err)
 	}
-	if got["deps"].Count != 2 || got["signatures"].Count != 0 || got["perf"].Count != 0 || got["apps"].Count != 0 || got["incidents"].Count != 0 || len(got) != 5 {
+	if got["deps"].Count != 2 || got["signatures"].Count != 0 || got["perf"].Count != 0 || got["apps"].Count != 0 || got["incidents"].Count != 0 || len(got) != 6 {
 		t.Errorf("got %+v", got)
 	}
 }

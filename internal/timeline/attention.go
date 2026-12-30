@@ -3,6 +3,8 @@ package timeline
 import (
 	"fmt"
 	"net/http"
+
+	"github.com/perch/perch/internal/incident"
 )
 
 // Attention is a problem that the console marks on the page about it.
@@ -33,8 +35,18 @@ func (s *Server) handleAttention(w http.ResponseWriter, r *http.Request) {
 	lost := s.opt.Perf.Lost()
 	review := s.opt.Apps.ToReview()
 	open := s.opt.Incidents.OpenCount()
+	for _, i := range s.otherIncidents() {
+		if i.Status == incident.Open {
+			open++
+		}
+	}
+	devices := Attention{Text: "no problem"}
+	if p := s.devices().Problem; p != "" {
+		devices = Attention{Count: 1, Text: p}
+	}
 	writeJSON(w, map[string]Attention{
 		"signatures": {failed, problem(failed, "signature", "signatures", "could not be loaded"), false},
+		"devices":    devices,
 		"deps":       {critical, problem(critical, "critical vulnerability", "critical vulnerabilities", "known"), false},
 		"incidents":  {open, problem(open, "incident", "incidents", "open"), true},
 		"apps":       {review, problem(review, "application", "applications", "to review"), false},

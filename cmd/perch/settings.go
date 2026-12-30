@@ -43,6 +43,7 @@ var settingGroups = []struct {
 	{"Web console", []string{"gui", "gui-auth", "gui-user", "gui-name", "gui-tls", "gui-trust", "timeline-addr"}},
 	{"Timeline storage", []string{"timeline", "timeline-max", "timeline-keep-bytes", "timeline-segment-size", "timeline-max-age", "timeline-archive",
 		"timeline-dir", "timeline-file", "timeline-compress", "timeline-max-size"}},
+	{"Network of devices", []string{"network"}},
 	{"Heartbeat", []string{"attest", "attest-interval", "attest-seed-file", "attest-syslog", "attest-syslog-insecure"}},
 	{"Terminal output", []string{"json", "events", "pid", "stats", "top", "v"}},
 	{"Files", []string{"state-dir", "control"}},

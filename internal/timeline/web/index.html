@@ -52,6 +52,7 @@
     <div class="menu">
       <button class="tab menu-title" aria-expanded="false">System</button>
       <div class="menu-items">
+        <button class="tab" data-view="devices">Devices</button>
         <button class="tab" data-view="perf">Performance</button>
         <button class="tab" data-view="settings">Settings</button>
       </div>
@@ -99,6 +100,11 @@
       <option value="host">host only</option>
       <option value="any">containers only</option>
       <optgroup label="container" id="containerList"></optgroup>
+    </select>
+    <select id="device" class="hidden" aria-label="device" title="Other devices send their alerts and responses; their events stay with them">
+      <option value="">this device</option>
+      <option value="all">all devices</option>
+      <optgroup label="device" id="deviceList"></optgroup>
     </select>
     <select id="limit">
       <option>100</option><option selected>200</option><option>500</option><option>1000</option>
@@ -214,6 +220,13 @@
   </div>
   <div id="imeta" class="meta" role="status"></div>
   <div id="ilist" class="suggestions cards"></div>
+</section>
+
+<!-- ========================== DEVICES ========================== -->
+<section class="view hidden" id="view-devices">
+  <p class="muted">Several devices with perch can form a network. They send their alerts, responses and incidents to one main device, which shows them all. Events and the browsing history stay on each device.</p>
+  <div id="vmeta" class="meta" role="status"></div>
+  <div id="vlist" class="suggestions cards"></div>
 </section>
 
 <!-- ======================== APPLICATIONS ======================= -->

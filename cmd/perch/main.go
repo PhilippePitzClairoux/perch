@@ -57,6 +57,8 @@ func main() {
 		err = runIncidents(args)
 	case "apps", "applications":
 		err = runApps(args)
+	case "network", "net":
+		err = runNetwork(args)
 	case "browser", "browse", "history":
 		err = runBrowser(args)
 	case "vulndb":
@@ -102,6 +104,7 @@ commands:
   deps         inventory system packages and container images (docker/podman/k8s); -vuln scans for CVEs
   incidents    list the incidents that alerts were combined into (-id N for the signals of one)
   apps         list the exposed applications: all that bind sockets, and their folders
+  network      create | invite | join | status | remove | leave  (send the alerts of several devices to a main one)
   browser      list URLs visited from browsers (Chrome/Chromium/Edge/Brave/Vivaldi/Opera, Firefox)
   vulndb       sync | info  (manage the offline OSV database for the embedded scanner)
   rules        keygen | sign | verify  (signed provenance for rule packs)
